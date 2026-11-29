@@ -1,0 +1,15 @@
+{
+  "extraKnownMarketplaces": {
+    "charlouze-skills": {
+      "source": {
+        "source": "github",
+        "repo": "charlouze/charlouze-skills"
+      },
+      "autoUpdate": true
+    }
+  },
+  "enabledPlugins": {
+    "mattpocock-skills@claude-plugins-official": true,
+    "charlouze-skills@charlouze-skills": true
+  }
+}
