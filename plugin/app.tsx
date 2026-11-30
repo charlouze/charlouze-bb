@@ -16,11 +16,15 @@ import { sendText } from "./composer";
 import type { rpcContract } from "./server";
 import {
   questionKey,
+  type Adr,
   type Answer,
   type CurrentSeries,
   type CurrentSeriesQuestion,
   type GrillingView,
+  type PendingQuestion,
   type SettledDecision,
+  type SuggestedSubQuestion,
+  type Term,
 } from "./grilling/reader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -106,6 +110,11 @@ function SeriesBanner() {
       {/* Une seule clé pour tout ce qui tient à la question : deux frères de même clé laisseraient l'ancien à l'écran. */}
       <Fragment key={shownKey}>
         <Discussion question={question} />
+        <SuggestedSubQuestions
+          question={question}
+          disabled={sending}
+          onChoose={(suggested) => void submit(suggested.message)}
+        />
         <AnswerForm
           question={question}
           onAnswer={(value) => void answer(value)}
@@ -203,6 +212,37 @@ function Discussion({ question }: { question: CurrentSeriesQuestion }) {
   );
 }
 
+/** Les sous-questions suggérées : en choisir une envoie le message de discussion que donne la vue (D17). */
+function SuggestedSubQuestions({
+  question,
+  disabled,
+  onChoose,
+}: {
+  question: CurrentSeriesQuestion;
+  disabled: boolean;
+  onChoose: (suggested: SuggestedSubQuestion) => void;
+}) {
+  if (question.suggestedSubQuestions.length === 0) return null;
+  return (
+    <ul aria-label={`Sous-questions suggérées pour ${questionKey(question.number)}`} className="flex flex-wrap gap-1.5">
+      {question.suggestedSubQuestions.map((suggested) => (
+        <li key={suggested.text}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled}
+            onClick={() => onChoose(suggested)}
+            className="h-auto whitespace-normal py-1 text-left"
+          >
+            {suggested.text}
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
  * « Oui » ou une réponse libre, puis « Discuter » ; le texte libre repart vide à chaque question (la clé du parent
  * le remonte).
@@ -281,6 +321,12 @@ function GrillingTab({ threadId }: { threadId: string }) {
             return <SettledSection key={section.kind} decisions={section.decisions} />;
           case "currentSeries":
             return <CurrentSeriesSection key={section.kind} questions={section.questions} />;
+          case "pending":
+            return <PendingSection key={section.kind} questions={section.questions} />;
+          case "terms":
+            return <TermsSection key={section.kind} terms={section.terms} />;
+          case "adrs":
+            return <AdrsSection key={section.kind} adrs={section.adrs} />;
         }
       })}
     </div>
@@ -328,6 +374,52 @@ function CurrentSeriesSection({ questions }: { questions: CurrentSeriesQuestion[
             title={question.title}
             answer={question.unsentAnswer === null ? "" : answerText(question.unsentAnswer)}
           />
+        </li>
+      ))}
+    </TabSectionList>
+  );
+}
+
+/** En attente : chaque question en attente et ce qu'elle attend (D21). */
+function PendingSection({ questions }: { questions: PendingQuestion[] }) {
+  return (
+    <TabSectionList title="En attente">
+      {questions.map((question, index) => (
+        <li key={index} className="px-2 py-1">
+          <span className="font-medium">{question.title}</span>
+          <span className="block text-muted-foreground">attend {question.waitsFor}</span>
+        </li>
+      ))}
+    </TabSectionList>
+  );
+}
+
+/** Termes : chaque terme avec sa définition, réglé ou en discussion (D21). */
+function TermsSection({ terms }: { terms: Term[] }) {
+  return (
+    <TabSectionList title="Termes">
+      {terms.map((term, index) => (
+        <li key={index} className="px-2 py-1">
+          <span className="font-medium">{term.name}</span>{" "}
+          <span className="text-xs text-muted-foreground">{term.status === "agreed" ? "réglé" : "en discussion"}</span>
+          <span className="block">{term.definition}</span>
+          {term.avoid.length === 0 ? null : (
+            <span className="block text-muted-foreground">À éviter : {term.avoid.join(", ")}</span>
+          )}
+        </li>
+      ))}
+    </TabSectionList>
+  );
+}
+
+/** ADR : chaque ADR proposée (D21). */
+function AdrsSection({ adrs }: { adrs: Adr[] }) {
+  return (
+    <TabSectionList title="ADR">
+      {adrs.map((adr, index) => (
+        <li key={index} className="px-2 py-1">
+          <span className="font-medium">{adr.title}</span>
+          <span className="block text-muted-foreground">{adr.summary}</span>
         </li>
       ))}
     </TabSectionList>

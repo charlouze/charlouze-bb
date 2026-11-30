@@ -46,6 +46,18 @@ Une question qui a une réponse autre que « en suspens ».
 _Avoid_: validé
 _Code_: `settled`, « Réglé » dans l'interface
 
+**Question en attente** :
+Une question que l'agent ne peut pas encore poser, avec ce qu'elle attend.
+_Code_: `pending`, « En attente » dans l'interface
+
+**Sous-question suggérée** :
+Un raccourci, proposé par l'agent, pour discuter d'une question.
+_Code_: `suggestedSubQuestion`
+
+**Fichier d'état** :
+Ce que l'agent tient pour le plugin, sur une consigne du plugin.
+_Code_: `stateFile`
+
 **Série en cours** :
 Les dernières séries d'un grilling, qui se suivent sans message de réponse entre elles, tant que l'humain n'y a pas répondu.
 _Code_: `currentSeries`, « Série en cours » dans l'interface
