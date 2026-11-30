@@ -1,0 +1,67 @@
+Q1 : entendu. #13 passe avant #12, et sa change spec ouvre elle-même la base dont elle a besoin. Il n'y a aucun prérequis côté framework : #129 et #131 ne concernent que la revue.
+
+Q2 : je me range à un seul contexte. La raison n'est pas ton désaccord. Le seul vrai conflit de mots était *élément*, et Q3 l'a réglé. Découper un petit plugin personnel en plusieurs contextes ajouterait une carte, des relations et des termes empruntés sans rien éviter. Un seul contexte est aussi `cœur` d'office. La contrepartie est de garder les termes distincts d'une surface à l'autre, et un deuxième conflit apparaît déjà (Q10).
+
+---
+
+❓ **Q9** - **Nom et frontière du contexte** : je propose **Mise en lumière** (`docs/contexts/mise-en-lumiere/`), le mot de la carte #1.
+- Il couvre ce que le plugin montre et envoie dans bb pour suivre le flux du framework.
+- Il laisse au framework le flux lui-même (questions, décisions, écriture des docs) et à bb les threads, le composer et le panneau.
+
+Les autres noms possibles, « Plugin bb » ou « Atelier », décrivent l'outil plutôt que ce qu'il fait.
+
+➡️ Oui : « Mise en lumière », contexte seul et `cœur`, avec cette frontière.
+
+---
+
+❓ **Q10** - **Conflit sur « Réponse »** : pour le grilling, la *Réponse* est ce que l'humain donne à une question : « Oui », une autre option, une réponse libre, ou « en suspens ». La revue a déjà un champ « Ma réponse », le changement que l'agent rédige pour un fil GitHub (#5). Comme les deux surfaces partagent un seul glossaire, #13 définit *Réponse* le premier. Pour #12, il faudra nommer l'autre autrement, par exemple *Changement demandé*, d'après le bouton « Demander ce changement ».
+
+➡️ Oui : *Réponse* appartient au grilling, et je laisse une note à #12 pour renommer « Ma réponse ».
+
+---
+
+❓ **Q11** - **La base que #13 ouvre** : seulement ce que le grilling utilise :
+- le paquet du plugin, pour claude-code seulement ;
+- la consigne injectée ;
+- le panneau avec le seul onglet « Grilling » ;
+- les conventions du fichier d'état : emplacement, format, version, réécriture complète.
+
+Rien de la revue : pas d'onglet « Pile », pas de lecture GitHub, pas de `gh` côté hôte. #12 ajoutera tout cela le moment venu.
+
+➡️ Oui, la base minimale pour le grilling, rien en avance.
+
+---
+
+❓ **Q12** - **Pas d'écran générique** : l'écran de la question est construit pour le grilling, sans viser un « écran d'élément » commun avec la revue. Quand #12 arrivera, il factorisera ce qui se répète vraiment.
+
+➡️ Oui : un écran propre au grilling, factorisé plus tard si besoin.
+
+---
+
+❓ **Q13** - **L'ADR de #5 part avec #13** : « Le plugin se branche sur le framework par ses instructions et un fichier d'état interne, sans outil ni changement du framework ». #13 est désormais la première change spec qui applique cette décision. Son `ADRs` la porte donc, et #12 la reprend sans la réécrire.
+
+➡️ Oui, l'ADR est rédigée dans la change spec de #13.
+
+---
+
+❓ **Q14** - **À qui appartient une conversation libre** : le message envoyé depuis le composer porte le préfixe « Sur Q5, pas encore une réponse : … ». Les messages de l'agent qui suivent, jusqu'au prochain message de l'humain, sont rattachés à Q5 et s'affichent sous elle. Un message tapé sans préfixe reste un message ordinaire du thread.
+
+➡️ Oui, avec cette règle de rattachement.
+
+---
+
+❓ **Q15** - **Une série en cours survit au rechargement** : des réponses données mais pas encore envoyées (« Série en cours ») sont conservées côté plugin, pour chaque thread. Recharger la page ou changer de thread ne les fait pas perdre. Elles sont effacées dès que la série part.
+
+➡️ Oui, elles sont conservées jusqu'à l'envoi.
+
+---
+
+❓ **Q16** - **Sections vides masquées** : un `/grilling` lancé seul, sans `domain-modeling`, ne produit ni termes ni ADR. Les sections *Termes* et *ADR* de l'onglet ne s'affichent que si elles ont du contenu. De même, *En attente* et les sous-questions suggérées n'apparaissent pas sans fichier d'état.
+
+➡️ Oui, une section vide est masquée.
+
+---
+
+Réglé jusqu'ici, et que seul `/to-spec` écrira : les termes *Question* (à éviter : élément), *Série* (à éviter : round, lot), *Réponse*, *En suspens*, *Framework*, *Plugin*, *Fichier d'état*, et l'ADR de Q13 si tu l'acceptes.
+
+Pas encore vérifié : comment le SDK conserve des données par thread côté plugin, ce qu'il faut savoir pour Q15. Je le regarderai à la rédaction de la spec, ce n'est pas à toi de trancher.

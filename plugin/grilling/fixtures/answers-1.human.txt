@@ -1,0 +1,24 @@
+> **Q1**
+
+on récupère ici ce dont on a besoin de 12 car on va faire 13 avant 12... 12 a des blocker à résoudre qui bloque l'avancement. le grilling il est figé par mattpocock et donc on a rien à ajouter dans le framework !
+> **Q2**
+
+c'est pas un seul context ce plugin ?
+> **Q3**
+
+ok
+> **Q4**
+
+ok
+> **Q5**
+
+ok
+> **Q6**
+
+ok
+> **Q7**
+
+ok
+> **Q8**
+
+ok

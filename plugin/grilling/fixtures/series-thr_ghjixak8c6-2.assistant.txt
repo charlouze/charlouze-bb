@@ -1,0 +1,15 @@
+L'exploration a changé le point de départ. Le marketplace de bb propose déjà un plugin **« GitHub »** (2 208 installations, pas installé ici). Il a un panneau avec un onglet Issues et un onglet PR. Il ouvre le détail d'un ticket avec ses commentaires et permet de modifier labels et assignés. Il ajoute aussi un bouton « Send agent », les mentions `#` dans le composer et une commande `bb github issues`. Il passe par la session `gh` de la machine et suit les projets dont le remote `origin` est sur GitHub.
+
+Autres faits utiles : bb stocke le remote de chaque projet (`gitRemoteUrl`). Le plugin intégré pour les PR passe lui aussi par `gh`, et les panneaux d'un plugin ne sont pas liés à un projet.
+
+La question suivante passe donc avant les quatre autres :
+
+❓ **Q5** - **Construire ou installer** : Le plugin « GitHub » du marketplace couvre déjà la lecture des tickets, et bien plus. Il y a deux options :
+- (a) l'installer (`bb plugin search issue`, puis l'installer) et ne rien construire ici ;
+- (b) construire notre propre plugin, ce qui n'a de sens que pour un besoin qu'il ne couvre pas. Par exemple : afficher les tickets selon tes rôles de triage (`needs-triage`, `ready-for-agent`…), ou regrouper les tickets d'une change spec avec leurs bloqueurs.
+
+➡️ Oui à (a) : installe-le et essaie-le d'abord. Si un manque précis apparaît, on revient ici pour construire seulement ce manque. Le plus probable serait alors une vue des tickets par rôle de triage ou par change spec, que le plugin générique ne connaît pas.
+
+Q1 à Q4 restent ouvertes, mais elles n'ont de sens que si tu choisis (b). Avec (a), le grilling s'arrête ici, sans terme ni ADR à transmettre à `/to-spec`.
+
+Je n'ai pas installé ni testé le plugin « GitHub » : ce que j'en dis vient de sa fiche sur le marketplace.

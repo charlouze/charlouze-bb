@@ -1,0 +1,29 @@
+Ticket pris : « Le branchement du plugin bb sur guided-review » (grilling). J'ai relu la recherche sur le SDK, les deux prototypes et la skill `guided-review`. Un sous-agent vérifie en parallèle ce que l'UI d'un plugin peut envoyer à l'agent. La question de la navigation attend sa réponse.
+
+Ce qui cadre la question : `guided-review` se lance toujours **dans une session neuve**, tapée par l'humain. Donc les instructions injectées à la construction de la session seraient bien présentes dès le départ. En revanche, rien ne signale qu'une skill tourne.
+
+---
+
+❓ **Q1** - **Le contrat entre la skill et le plugin**: quelle voie porte l'écran d'un élément (#3) et l'état de la pile (#4) ?
+
+- **A. Des outils du plugin** (`registerTool`) que l'agent appelle, avec des arguments structurés : la pile et ses couches, l'élément (extrait, notes par ligne, enjeu, avis, questions suggérées), le verdict. La skill dit en une phrase : « si ces outils sont là, présente par eux ». Dans Claude Code natif, les outils sont absents, donc la skill fait comme aujourd'hui. Leur présence suffit à savoir qu'on est dans bb.
+- **B. Des blocs de code** (```` ```guided-review-item {json} ```` ````) que le plugin rend via `experimental_codeFenceRenderer`. Pas d'outil, mais dans Claude Code natif l'agent afficherait du JSON brut, sauf s'il sait qu'il est dans bb : il faut donc des instructions injectées en plus.
+- **C. Observation passive** : le plugin lit le journal (sortie de `notes`, messages de l'agent) et en déduit l'état. Rien à changer côté skill, mais on ne peut pas en tirer l'écran structuré de #3, et ça casse au moindre changement de formulation.
+
+➡️ A. C'est le seul signal explicite et fiable, il reste invisible en natif, et chaque appel donne au plugin l'état exact sans rien deviner.
+
+---
+
+❓ **Q2** - **Qui mène le déroulé**: la skill reste-t-elle seule maîtresse de la revue (lecture de la pile par `notes`, ordre des éléments, verdicts, soumission par son script), le plugin se contentant d'afficher ce que l'agent lui passe et de recueillir les gestes de l'humain ?
+
+L'autre voie : le plugin lit lui-même la pile côté hôte (`gh`, ou le script de la skill) et pilote l'agent élément par élément. Il redevient alors un second moteur de revue, couplé aux détails internes de la skill.
+
+➡️ Oui, la skill mène, le plugin affiche et recueille. C'est la note de la carte : il met en lumière le flux, il ne le refait pas.
+
+---
+
+❓ **Q3** - **Le lancement**: l'humain lance-t-il la revue comme aujourd'hui, en tapant `/guided-review <PR>` dans un thread bb neuf, sans bouton de lancement dans le plugin pour l'instant ?
+
+Un bouton « Revoir la pile » (depuis la carte, une PR, la fin d'un `/implement-spec`) relève de « La suite de la revue », encore dans le brouillard.
+
+➡️ Oui : `/guided-review` tapé, comme aujourd'hui. Avec Q1 = A, le plugin n'a pas besoin de détecter le lancement : le premier appel d'outil le lui annonce.

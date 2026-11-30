@@ -1,0 +1,26 @@
+Le dépôt est vide pour l'instant : juste la configuration des skills, sans code ni glossaire. Un sous-agent étudie en ce moment comment un plugin bb s'affiche et parle à GitHub. Les questions sur l'authentification et l'endroit où afficher les tickets attendent son rapport. Voici les questions que je peux déjà poser.
+
+❓ **Q1** - **Nature du produit** : Ce dépôt est vide. « charlouze-bb » me fait penser à un ou plusieurs plugins pour bb. Voir les tickets GitHub, ce serait donc un plugin bb (Plugin SDK) dont l'affichage apparaît dans l'interface de bb. L'autre option serait une application ou une commande à part, hors de bb.
+
+➡️ Oui : un plugin bb, premier contexte du dépôt (par exemple `tickets`).
+
+---
+
+❓ **Q2** - **Quels tickets** : Lesquels voit-on ?
+- (a) ceux du dépôt GitHub lié au projet bb ouvert, déduit de son remote `origin` ;
+- (b) ceux de plusieurs dépôts choisis par l'utilisateur ;
+- (c) tous ceux qui me concernent (assignés à moi, ou que j'ai ouverts), tous dépôts confondus.
+
+➡️ (a) : le dépôt du projet bb ouvert, et rien d'autre.
+
+---
+
+❓ **Q3** - **Terme : Ticket ou Issue** : Tu dis « ticket », et GitHub dit « issue ». Je propose **Ticket** comme terme du domaine : une demande de travail suivie dans le tracker d'un projet. « issue » resterait le mot de GitHub, cantonné à l'adaptateur. Ça vaut aussi pour les pull requests : elles ne sont pas des Tickets, même si l'API GitHub les renvoie parmi les issues.
+
+➡️ Oui : on dit « Ticket », on évite « issue » hors de l'adaptateur GitHub, et les pull requests sont exclues.
+
+---
+
+❓ **Q4** - **Lecture seule ou actions** : Par « voir », j'entends en lecture seule : une liste des tickets ouverts (numéro, titre, labels, assigné), puis le détail d'un ticket (description et commentaires). Pas de création, de modification, de commentaire ni de fermeture depuis bb. Pour agir, un lien ouvre le ticket sur GitHub.
+
+➡️ Oui : lecture seule, une liste et un détail, plus un lien vers GitHub. Les actions viendront plus tard, si le besoin se confirme.

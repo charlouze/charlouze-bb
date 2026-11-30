@@ -1,0 +1,47 @@
+Q15 : c'est noté, la série en cours survivra au rechargement.
+
+Sur la discussion en side agent (Q10 et Q14), j'ai un avis, que je défends en Q18.
+
+---
+
+❓ **Q17** - **Le nom du contexte** : trois pistes.
+- **Flux** (`docs/contexts/flux/`) : le mot de la carte, « le flux charlouze-skills ». Le contexte, c'est ce flux tel qu'on le suit dans bb.
+- **Cockpit** : l'endroit d'où l'on mène le flux. Plus imagé, mais le mot ne décrit pas le domaine.
+- **Pilotage** : même idée que Cockpit, en français.
+
+➡️ Oui pour **Flux**. C'est court, on l'emploie déjà, et le nom dit le sujet plutôt que l'outil.
+
+---
+
+❓ **Q18** - **Discuter une question dans le thread, pas dans un side agent** : ton idée est qu'un agent à part discute de Qn puis rapporte la meilleure réponse, pour ne pas encombrer le grilling. Je reste sur la discussion dans le thread (Q14), pour trois raisons.
+1. **La discussion sert l'arbre.** Ce qui se dit sur Q5 change souvent d'autres questions. On vient de le voir : ta remarque sur Q1 a fait tomber la moitié de la base de #12. Un side agent qui ne rapporte qu'une réponse perd ce qui fait bouger la frontière.
+2. **La décision reste à l'humain.** `grilling` lui laisse les décisions. Une « réponse parfaite » rédigée à côté serait une recommandation de plus, à relire de toute façon.
+3. **Ça coûte plus cher.** Dans Claude Code, un sous-agent ne converse pas : il fait un tour, puis rend la main. Il faudrait un second thread bb avec le contexte du grilling et un retour de sa conclusion dans le thread principal. C'est une mécanique de plus, pour un encombrement qui ne gêne pas en pratique.
+
+Si l'encombrement finit par gêner, un bouton « Discuter à part » pourra venir plus tard. Ce sera une issue à trier.
+
+➡️ Oui : la discussion se fait dans le thread, avec le préfixe « Sur Qn », et le side agent est écarté pour l'instant.
+
+---
+
+❓ **Q19** - **Les termes du glossaire de Flux** : je propose ceux-ci, dans les mots de l'utilisateur et sans détail d'implémentation.
+- **Framework** : charlouze-skills et mattpocock-skills, les plugins Claude Code qui portent le flux. *À éviter* : skills.
+- **Plugin** : le plugin bb qui met le flux en lumière. *À éviter* : extension. À ne pas confondre avec un plugin Claude Code.
+- **Grilling** : une session où l'agent pose des séries de questions jusqu'à épuiser l'arbre de décisions. *À éviter* : interview.
+- **Série** : les questions que l'agent pose en un message, et que l'humain renvoie en un message. *À éviter* : round, lot.
+- **Question** : une décision posée dans une série, avec sa recommandation. *À éviter* : élément.
+- **Recommandation** : la réponse que l'agent propose. « Oui » l'accepte.
+- **Réponse** : ce que l'humain donne à une question : « Oui », une autre option, une réponse libre, ou « en suspens ».
+- **En suspens** : une réponse qui reporte la question, que l'agent reposera.
+- **Décision réglée** : une question dont la réponse est lue. *À éviter* : validé.
+- **Question en attente** : une question que l'agent ne peut pas encore poser, et ce qu'elle attend.
+- **Sous-question suggérée** : un raccourci, proposé par l'agent, pour discuter d'une question.
+- **Fichier d'état** : ce que l'agent tient pour le plugin, sur une consigne du plugin.
+
+*Terme* et *ADR* gardent le sens du framework. Je ne les redéfinis pas.
+
+➡️ Oui, avec ces termes et ces définitions.
+
+---
+
+Pas encore vérifié : si bb sait dupliquer un thread avec son contexte, ce qui n'aurait d'importance que pour un futur bouton « Discuter à part ».
