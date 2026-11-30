@@ -1,0 +1,266 @@
+<!doctype html>
+<!--
+  PROTOTYPE jetable, ticket « Le grilling vu dans bb » (charlouze/charlouze-bb#8).
+  Quatre variantes d'une session de grilling dans bb, via ?variant=A|B|C|D.
+  Données factices (un grilling sur les remises d'une boutique, série 2), aucun appel réseau.
+  Ouvrir le fichier dans un navigateur ; ← → changent de variante (hors des champs de saisie).
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE · le grilling vu dans bb</title>
+<style>
+  :root { --bg:#16171b; --panel:#1d1f24; --panel2:#24262c; --line:#30333a; --fg:#d8dbe2; --dim:#8b909c;
+          --acc:#7c9cff; --ok:#4fbf7f; --chg:#e0a243; --wait:#b07cff; }
+  * { box-sizing:border-box }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex }
+  code, pre, .mono { font-family:ui-monospace,Consolas,monospace; font-size:12.5px }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:var(--panel2); color:var(--fg); border-radius:6px; padding:5px 10px }
+  button:disabled { opacity:.4; cursor:default }
+  button.ok { border-color:var(--ok); color:var(--ok) } button.primary { background:var(--acc); border-color:var(--acc); color:#111 }
+  button.chip { border-radius:14px; padding:3px 10px; font-size:13px } button.chip.on { border-color:var(--acc); color:var(--acc) }
+  textarea, input[type=text] { width:100%; font:inherit; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px }
+  textarea { min-height:44px }
+  a { color:var(--acc); cursor:pointer; text-decoration:none }
+  .side { width:200px; background:var(--panel); border-right:1px solid var(--line); padding:12px; flex:none }
+  .side h4 { margin:14px 0 6px; color:var(--dim); font-size:11px; text-transform:uppercase }
+  .side .t { padding:5px 8px; border-radius:6px; color:var(--dim) } .side .t.on { background:var(--panel2); color:var(--fg) }
+  #app { flex:1; display:flex; min-width:0 }
+  .col { display:flex; flex-direction:column; min-width:0 } .scroll { overflow:auto; flex:1 }
+  .head { padding:10px 16px; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center }
+  .badge { font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid var(--line); color:var(--dim); white-space:nowrap }
+  .b-ok { border-color:var(--ok); color:var(--ok) } .b-cur { border-color:var(--acc); color:var(--acc) }
+  .b-wait { border-color:var(--wait); color:var(--wait) } .b-chg { border-color:var(--chg); color:var(--chg) }
+  .msg { margin:10px 16px } .msg .who { font-size:12px; color:var(--dim); margin-bottom:2px }
+  .user { text-align:right } .user .bubble { display:inline-block; background:var(--panel2); padding:6px 10px; border-radius:10px; text-align:left; white-space:pre-wrap }
+  .agent .bubble { white-space:pre-wrap }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; margin:10px 16px; padding:12px }
+  .rec { border-left:3px solid var(--acc); padding-left:8px; margin:8px 0 }
+  .stake { color:var(--dim); font-size:13px }
+  .composer { border-top:1px solid var(--line); padding:10px 16px; display:flex; gap:8px; align-items:flex-end }
+  .note { margin:6px 16px; font-size:12px; color:var(--chg) }
+  .panel { width:380px; flex:none; border-left:1px solid var(--line); background:var(--panel) }
+  .tabs { display:flex; border-bottom:1px solid var(--line) } .tabs div { padding:8px 12px; color:var(--dim) } .tabs div.on { color:var(--fg); box-shadow:inset 0 -2px var(--acc) }
+  .sec { padding:8px 12px } .sec h5 { margin:6px 0; font-size:11px; text-transform:uppercase; color:var(--dim) }
+  .node { padding:5px 8px; border-radius:6px; margin:3px 0; border:1px solid var(--line) }
+  .node .a { color:var(--dim); font-size:12.5px } .node.clic { cursor:pointer } .node.clic:hover { background:var(--panel2) }
+  .node.cur { border-color:var(--acc) } .node.ok { opacity:.85 } .node.wait { border-style:dashed; color:var(--dim) }
+  .dep { font-size:11.5px; color:var(--wait) }
+  .wall { font-family:system-ui; white-space:pre-wrap }
+  /* barre de variantes */
+  #switcher { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:#fff; color:#111; border-radius:20px;
+              padding:4px 6px; display:flex; gap:6px; align-items:center; box-shadow:0 4px 16px #0008; z-index:9; font-size:13px }
+  #switcher button { background:#eee; color:#111; border:0; border-radius:14px; padding:3px 10px }
+  #state { position:fixed; left:12px; bottom:12px; width:300px; max-height:40vh; overflow:auto; background:#0d0e10; border:1px dashed #555;
+           border-radius:8px; padding:8px; font-size:11px; z-index:8 }
+  #state summary { cursor:pointer; color:var(--dim) }
+</style>
+</head>
+<body>
+<div class="side">
+  <b>bb</b> <span class="badge">charlouze/boutique</span>
+  <h4>Threads</h4>
+  <div class="t on">grill-with-docs · remises</div>
+  <div class="t">Revue guidée · pile #41</div>
+  <div class="t">Wayfinder · catalogue</div>
+</div>
+<div id="app"></div>
+<div id="switcher"></div>
+<details id="state"><summary>État (prototype) · réponses et message envoyé</summary><pre id="statepre"></pre></details>
+
+<script>
+// ---------- données factices : un arbre de décisions en cours de grilling ----------
+// status : settled | round | waiting ; waits : ids des prérequis non réglés
+const Q = {
+  q1: { n: 1, title: "Remise par ligne ou par panier", status: "settled", answer: "Par ligne : chaque produit a sa remise." },
+  q2: { n: 2, title: "Cumul de remises sur un produit", status: "settled", answer: "Non : la plus forte s'applique." },
+  q3: { n: 3, title: "Remises sur les produits soldés", status: "settled", answer: "Non." },
+  q4: { n: 4, title: "Arrondi au centime", status: "round", after: ["q1"],
+        body: "Une remise de 15 % sur 3 × 3,33 € donne 8,4915 €. On arrondit chaque ligne au centime avant de sommer, ou seulement le total du panier ?",
+        options: ["Par ligne", "Sur le total"], rec: 0,
+        why: "La facture PDF arrondit déjà par ligne : arrondir sur le total ferait différer panier et facture de quelques centimes.",
+        suggest: ["Que fait la facture PDF aujourd'hui ?", "Combien d'écart sur un gros panier ?"],
+        replies: { "Que fait la facture PDF aujourd'hui ?": "Elle arrondit chaque ligne (src/facture/pdf.ts:52), puis imprime un total calculé ailleurs.",
+                   "Combien d'écart sur un gros panier ?": "Au plus un demi-centime par ligne : 20 centimes sur 40 lignes." } },
+  q5: { n: 5, title: "Code promo et remise", status: "round", after: ["q1"],
+        body: "Tu as parlé de « remise » pour le code BIENVENUE10. Une remise, d'après q1, porte sur une ligne ; le code promo porte sur le panier. Est-ce un terme à part, « code promo » ?",
+        options: ["Terme à part : code promo", "C'est une remise"], rec: 0, term: true,
+        why: "Deux mots pour deux règles : sinon « remise » voudra dire deux choses dans le glossaire.",
+        suggest: ["Qu'est-ce qui change dans le code si c'est une remise ?", "D'autres codes que BIENVENUE10 ?"],
+        replies: { "Qu'est-ce qui change dans le code si c'est une remise ?": "remiseDe() cherche par SKU : un code panier n'y a pas de place, il faudrait un second chemin.",
+                   "D'autres codes que BIENVENUE10 ?": "Trois dans la base : BIENVENUE10, NOEL5, FIDELE (src/promo/codes.ts)." } },
+  q6: { n: 6, title: "Expiration d'une remise", status: "round", after: [],
+        body: "La remise d'un client a-t-elle une date de fin, facultative ?",
+        options: ["Oui, date de fin facultative", "Non, elle dure jusqu'à ce qu'on la retire"], rec: 0,
+        why: "Le service client crée aujourd'hui des remises « pour un mois » et pense à les retirer à la main.",
+        suggest: ["Que se passe-t-il pour un panier ouvert quand elle expire ?"],
+        replies: { "Que se passe-t-il pour un panier ouvert quand elle expire ?": "C'est une question qui dépend de celle-ci : elle viendra à la série suivante (q8)." } },
+  q7: { n: 7, title: "Cumul code promo et remises de ligne", status: "waiting", waits: ["q5"],
+        body: "Un code promo s'applique-t-il après les remises de ligne, sur le total déjà remisé ?", options: ["Oui, après", "Non, l'un ou l'autre"], rec: 0,
+        why: "C'est l'ordre que suit la caisse en magasin.", suggest: [], replies: {} },
+  q8: { n: 8, title: "Remise expirée pendant le panier", status: "waiting", waits: ["q6"],
+        body: "Si la remise expire pendant que le client remplit son panier, le prix change-t-il au paiement, avec un avertissement ?", options: ["Oui, avec un avertissement", "Non, le prix vu est garanti"], rec: 0,
+        why: "Garantir le prix vu impose de le figer quelque part.", suggest: [], replies: {} },
+  q9: { n: 9, title: "Invalider le cache à l'expiration", status: "waiting", waits: ["q6", "x1"] },
+};
+const EXPLO = { x1: { title: "Comment le cache des remises est-il invalidé ?", running: true } };
+const TERMS = [
+  { t: "Remise", def: "Réduction propre à un client sur un produit, appliquée à une ligne du panier.", st: "réglé" },
+  { t: "Taux de remise", def: "Part du prix retirée, entre 0 et 100 %.", st: "réglé" },
+  { t: "Code promo", def: "", st: "en discussion", q: "q5" },
+];
+const ADR = [{ title: "Arrondir au centime par ligne", q: "q4", when: 0 }];
+
+// ---------- état ----------
+const S = { round: 2, cur: "q4", answers: {}, discuss: {}, sent: [], composer: "", aqTab: 0 };
+const roundIds = () => Object.keys(Q).filter((k) => Q[k].status === "round");
+const label = (k) => `Q${Q[k].n}`;
+function answer(k, text, rec) { S.answers[k] = { text, rec }; render(); }
+function nextOpen() { const r = roundIds(); const i = r.indexOf(S.cur); return r.slice(i + 1).concat(r.slice(0, i)).find((k) => !S.answers[k]) ?? S.cur; }
+function ask(k, text) { (S.discuss[k] ??= []).push({ me: text, agent: Q[k].replies[text] ?? "(réponse de l'agent, dans le fil, sur cette question)" }); render(); }
+
+// le message que l'agent reçoit : un tour ordinaire, au format que grilling attend
+function composed() {
+  return roundIds().map((k) => {
+    const a = S.answers[k];
+    if (!a) return `${label(k)} : en suspens, on y revient.`;
+    return a.rec ? `${label(k)} : oui.` : `${label(k)} : non. ${a.text}`;
+  }).join("\n");
+}
+// simule le tour suivant : la série se règle, l'arbre avance
+function send() {
+  const msg = composed(); S.sent.push(msg);
+  for (const k of roundIds()) if (S.answers[k]) { Q[k].status = "settled"; Q[k].answer = S.answers[k].text; }
+  for (const k of Object.keys(Q)) if (Q[k].status === "waiting") {
+    Q[k].waits = Q[k].waits.filter((w) => w.startsWith("x") ? EXPLO[w].running : Q[w].status !== "settled");
+    if (!Q[k].waits.length && Q[k].body) Q[k].status = "round";
+  }
+  const t = TERMS.find((x) => x.q === "q5");
+  if (Q.q5.status === "settled") Object.assign(t, S.answers.q5.rec
+    ? { st: "réglé", def: "Code saisi au paiement qui réduit le total du panier. À éviter : remise panier." }
+    : { st: "réglé", def: "(fondu dans Remise)" });
+  if (Q.q4.status === "settled" && S.answers.q4.rec) ADR[0].proposed = true;
+  S.answers = {}; S.round++; S.cur = roundIds()[0]; render();
+}
+
+// ---------- morceaux communs ----------
+function questionScreen(k, { discuss = true } = {}) {
+  const q = Q[k], a = S.answers[k];
+  return `<div class="card">
+    <div style="display:flex;gap:8px;align-items:center"><span class="badge b-cur">${label(k)}</span><b>${q.title}</b>
+      ${q.term ? `<span class="badge b-chg">terme</span>` : ""}</div>
+    <p>${q.body}</p>
+    <div class="rec">➡️ Recommandé : <b>${q.options[q.rec]}</b><div class="stake">${q.why}</div></div>
+    ${discuss && (S.discuss[k] ?? []).length ? `<div style="margin:8px 0">${S.discuss[k].map((d) =>
+      `<div class="msg user" style="margin:4px 0"><span class="bubble">${d.me}</span></div><div class="msg agent" style="margin:4px 0"><span class="who">agent</span><div class="bubble">${d.agent}</div></div>`).join("")}</div>` : ""}
+    ${discuss && q.suggest.length ? `<div class="stake">Avant de répondre :</div><div style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 10px">${q.suggest.map((s) =>
+      `<button class="chip" onclick="ask('${k}', ${JSON.stringify(s).replace(/"/g, "&quot;")})">${s}</button>`).join("")}</div>` : ""}
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="ok${a?.rec ? " primary" : ""}" onclick="answer('${k}', ${JSON.stringify(q.options[q.rec]).replace(/"/g, "&quot;")}, true); S.cur = nextOpen(); render()">Oui</button>
+      ${q.options.map((o, i) => i === q.rec ? "" : `<button class="chip${a && !a.rec && a.text === o ? " on" : ""}" onclick="answer('${k}', ${JSON.stringify(o).replace(/"/g, "&quot;")}, false)">${o}</button>`).join("")}
+    </div>
+    <div style="margin-top:8px"><input type="text" placeholder="Une autre réponse…" value="${a && !a.rec && !q.options.includes(a.text) ? a.text : ""}"
+      onkeydown="if(event.key==='Enter'&&this.value){answer('${k}', this.value, false)}"></div>
+  </div>`;
+}
+function roundStepper() {
+  const r = roundIds();
+  if (!r.length) return `<div class="card">La frontière est vide : plus de question. <span class="stake">(l'agent demande de confirmer la compréhension partagée)</span></div>`;
+  const n = r.filter((k) => S.answers[k]).length;
+  return `<div style="padding:10px 16px 0;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <span class="stake">Série ${S.round} ·</span>
+      ${r.map((k) => `<button class="chip${k === S.cur ? " on" : ""}" onclick="S.cur='${k}';render()">${S.answers[k] ? "✓" : "○"} ${label(k)} ${Q[k].title}</button>`).join("")}
+    </div>
+    ${questionScreen(S.cur)}
+    <div style="padding:0 16px 10px;display:flex;gap:10px;align-items:center">
+      <button class="primary" ${n ? "" : "disabled"} onclick="send()">Envoyer la série (${n}/${r.length})</button>
+      <span class="stake">${n < r.length ? "les questions sans réponse partent « en suspens »" : "toutes répondues"}</span>
+    </div>`;
+}
+function pastMsgs() {
+  return `<div class="msg user"><span class="bubble">/grill-with-docs les remises client</span></div>
+    <div class="msg agent"><span class="who">agent</span><div class="bubble stake">Série 1 · Q1 à Q3 (repliée)</div></div>
+    <div class="msg user"><span class="bubble">Q1 : oui.\nQ2 : oui.\nQ3 : non.</span></div>
+    ${S.sent.map((m, i) => `<div class="msg agent"><span class="who">agent</span><div class="bubble stake">Série ${i + 2} (repliée)</div></div>
+      <div class="msg user"><span class="bubble">${m}</span></div>`).join("")}`;
+}
+function wall() {
+  return roundIds().map((k) => `❓ <b>${label(k)}</b> - <b>${Q[k].title}</b> : ${Q[k].body}\n\n➡️ ${Q[k].options[Q[k].rec]}. ${Q[k].why}`).join("\n\n———\n\n");
+}
+function composer(ph = "Écrire à l'agent…") {
+  return `<div class="composer"><textarea id="comp" placeholder="${ph}" oninput="S.composer=this.value">${S.composer}</textarea><button onclick="S.composer='';render()">Envoyer</button></div>`;
+}
+function treePanel({ clickable }) {
+  const st = (s) => Object.keys(Q).filter((k) => Q[k].status === s);
+  const node = (k, cls, extra) => `<div class="node ${cls} ${clickable ? "clic" : ""}" ${clickable ? `onclick="${clickable(k)}"` : ""}>
+      <b>${label(k)}</b> ${Q[k].title}${extra}</div>`;
+  return `<div class="panel col"><div class="tabs"><div class="on">Grilling</div><div>Pile</div><div>Carte</div></div><div class="scroll">
+    <div class="sec"><h5>Réglé</h5>${st("settled").map((k) => node(k, "ok", `<div class="a">✓ ${Q[k].answer}</div>`)).join("")}</div>
+    <div class="sec"><h5>Série ${S.round} en cours</h5>${st("round").map((k) => node(k, k === S.cur ? "cur" : "",
+        S.answers[k] ? `<div class="a">répondu, non envoyé : ${S.answers[k].rec ? "oui" : S.answers[k].text}</div>` : `<div class="a">➡️ ${Q[k].options[Q[k].rec]}</div>`)).join("") || `<div class="stake">vide</div>`}</div>
+    <div class="sec"><h5>En attente</h5>${st("waiting").map((k) => `<div class="node wait"><b>${label(k)}</b> ${Q[k].title}
+        <div class="dep">attend ${Q[k].waits.map((w) => w.startsWith("x") ? "l'exploration" : label(w)).join(", ")}</div></div>`).join("")}
+      ${Object.values(EXPLO).filter((x) => x.running).map((x) => `<div class="node wait">🔎 ${x.title}<div class="dep">sous-agent en cours</div></div>`).join("")}</div>
+    <div class="sec"><h5>Termes</h5>${TERMS.map((t) => `<div class="node"><b>${t.t}</b> <span class="badge ${t.st === "réglé" ? "b-ok" : "b-chg"}">${t.st}</span>
+        <div class="a">${t.def || `voir ${label(t.q)}`}</div></div>`).join("")}</div>
+    <div class="sec"><h5>ADR</h5>${ADR.map((d) => d.proposed ? `<div class="node"><b>${d.title}</b> <span class="badge b-chg">proposé</span><div class="a">difficile à défaire, surprenant, vrai arbitrage (${label(d.q)})</div></div>`
+        : `<div class="stake">aucun pour l'instant</div>`).join("")}
+      <div class="stake" style="margin-top:8px">Termes et ADR restent dans la conversation : seul /to-spec les écrit.</div></div>
+  </div></div>`;
+}
+
+// ---------- variantes ----------
+const VARIANTS = {
+  A: ["AskUserQuestion natif, sans plugin", () => {
+    const r = roundIds().slice(0, 4), k = r[Math.min(S.aqTab, r.length - 1)];
+    return `<div class="col" style="flex:1"><div class="head"><b>grill-with-docs · remises</b></div>
+      <div class="scroll">${pastMsgs()}</div>
+      ${r.length ? `<div class="card" style="margin:0 16px 12px">
+        <div class="tabs">${r.map((x, i) => `<div class="${x === k ? "on" : ""}" style="cursor:pointer" onclick="S.aqTab=${i};render()">${S.answers[x] ? "✓ " : ""}${Q[x].title.slice(0, 18)}</div>`).join("")}</div>
+        <p>${Q[k].body}</p>
+        ${Q[k].options.map((o, i) => `<div><label><input type="radio" name="o" ${S.answers[k]?.text === o ? "checked" : ""} onchange="answer('${k}', ${JSON.stringify(o).replace(/"/g, "&quot;")}, ${i === Q[k].rec})"> ${o}${i === Q[k].rec ? " (Recommandé)" : ""}</label></div>`).join("")}
+        <div><label><input type="radio" name="o"> Autre…</label></div>
+        <div style="margin-top:10px"><button class="primary" onclick="send()">Valider</button></div>
+      </div>
+      <div class="note">La carte remplace le composer : pas de discussion d'une question avant d'y répondre, pas d'arbre, au plus quatre questions.</div>` : composer()}</div>`;
+  }],
+  B: ["une question = un élément, dans le thread", () => `<div class="col" style="flex:1">
+      <div class="head"><b>grill-with-docs · remises</b><span class="badge b-cur">série ${S.round}</span></div>
+      <div class="scroll">${pastMsgs()}${roundStepper()}</div>
+      ${composer(roundIds().length ? `Discuter de ${label(S.cur)}…` : "Écrire à l'agent…")}</div>`],
+  C: ["texte de Claude Code + arbre dans le panneau", () => `<div class="col" style="flex:1">
+      <div class="head"><b>grill-with-docs · remises</b></div>
+      <div class="scroll">${pastMsgs()}<div class="msg agent"><span class="who">agent</span><div class="bubble wall">${wall()}</div></div></div>
+      ${composer("> **Q4** …")}</div>
+      ${treePanel({ clickable: (k) => `S.composer += '> **${label(k)}** ${Q[k].title}\\n\\n'; render()` })}`],
+  D: ["élément dans le thread + arbre et termes dans le panneau", () => `<div class="col" style="flex:1">
+      <div class="head"><b>grill-with-docs · remises</b><span class="badge b-cur">série ${S.round} · ${roundIds().filter((k) => S.answers[k]).length}/${roundIds().length}</span></div>
+      <div class="scroll">${pastMsgs()}${roundStepper()}</div>
+      ${composer(roundIds().length ? `Discuter de ${label(S.cur)}…` : "Écrire à l'agent…")}</div>
+      ${treePanel({ clickable: (k) => Q[k].status === "round" ? `S.cur='${k}';render()`
+          : Q[k].status === "settled" ? `S.composer='Je reviens sur ${label(k)} (${Q[k].title}) : ';render()` : "" })}`],
+};
+
+// ---------- rendu et barre de variantes ----------
+let variant = new URLSearchParams(location.search).get("variant") ?? "A";
+if (!VARIANTS[variant]) variant = "A";
+function go(d) {
+  const keys = Object.keys(VARIANTS);
+  variant = keys[(keys.indexOf(variant) + d + keys.length) % keys.length];
+  const u = new URL(location.href); u.searchParams.set("variant", variant); history.replaceState(null, "", u); render();
+}
+function render() {
+  document.getElementById("app").innerHTML = VARIANTS[variant][1]();
+  document.getElementById("switcher").innerHTML =
+    `<button onclick="go(-1)">←</button><b>${variant}</b> (${VARIANTS[variant][0]})<button onclick="go(1)">→</button>`;
+  document.getElementById("statepre").textContent = JSON.stringify({ variant, serie: S.round, courant: S.cur, reponses: S.answers,
+    "message à l'agent": composed().split("\n"), envoyes: S.sent }, null, 2);
+}
+addEventListener("keydown", (e) => {
+  if (["INPUT", "TEXTAREA"].includes(e.target.tagName)) return;
+  if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1);
+});
+render();
+</script>
+</body>
+</html>
