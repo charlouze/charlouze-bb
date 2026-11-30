@@ -1,0 +1,239 @@
+<!doctype html>
+<!--
+  PROTOTYPE jetable, ticket « Où j'en suis dans la pile » (charlouze/charlouze-bb#4).
+  Quatre variantes de l'état de la pile autour de l'écran d'élément retenu au ticket #3, via ?variant=A|B|C|D.
+  Retenu : la ligne de A (sans son dépliant, un clic ouvre l'onglet) + l'onglet « Pile » de B.
+  Données factices, aucun appel réseau. Ouvrir le fichier dans un navigateur ; ← → changent de variante.
+  L'écran d'élément est simplifié (ni discussion ni panneau de code) : seul compte ici ce qui dit où on en est.
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE · où j'en suis dans la pile</title>
+<style>
+  :root { --bg:#16171b; --panel:#1d1f24; --panel2:#24262c; --line:#30333a; --fg:#d8dbe2; --dim:#8b909c;
+          --acc:#7c9cff; --ok:#4fbf7f; --chg:#e0a243; --add:#1f3a2a; --del:#3d2226; --hl:#3a3420; --skip:#5a5f6a; }
+  * { box-sizing:border-box }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex }
+  .mono, code { font-family:ui-monospace,Consolas,monospace; font-size:12.5px }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:var(--panel2); color:var(--fg); border-radius:6px; padding:5px 10px }
+  button.ok { border-color:var(--ok); color:var(--ok) } button.chg { border-color:var(--chg); color:var(--chg) }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#111 }
+  a { color:var(--acc); cursor:pointer; text-decoration:none }
+  .side { width:220px; background:var(--panel); border-right:1px solid var(--line); padding:12px; flex:none }
+  .side h4 { margin:14px 0 6px; color:var(--dim); font-size:11px; text-transform:uppercase }
+  .side .t { padding:5px 8px; border-radius:6px; color:var(--dim) } .side .t.on { background:var(--panel2); color:var(--fg) }
+  #app { flex:1; display:flex; min-width:0 }
+  .col { display:flex; flex-direction:column; min-width:0 } .scroll { overflow:auto; flex:1 }
+  .badge { font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid var(--line); color:var(--dim); white-space:nowrap }
+  .b-decision { border-color:#b07cff; color:#b07cff } .b-note { border-color:var(--acc); color:var(--acc) } .b-check { border-color:var(--ok); color:var(--ok) }
+  .code { background:var(--panel); border:1px solid var(--line); border-radius:6px; overflow:hidden }
+  .code .file { padding:5px 10px; background:var(--panel2); color:var(--dim); font-size:12px }
+  .ln { display:flex; white-space:pre; font-family:ui-monospace,Consolas,monospace; font-size:12.5px } .ln .n { width:38px; text-align:right; padding-right:8px; color:#5a5f6a; flex:none }
+  .ln.add { background:var(--add) } .ln.del { background:var(--del) } .ln.hl { box-shadow:inset 3px 0 var(--chg); background:var(--hl) }
+  .opinion { border-left:3px solid var(--acc); padding-left:8px }
+  .dim { color:var(--dim) } .small { font-size:12px }
+  .ev-REQUEST_CHANGES { color:var(--chg) } .ev-APPROVE { color:var(--ok) } .ev-COMMENT { color:var(--acc) }
+  .seg { height:6px; border-radius:3px; background:var(--line); overflow:hidden; display:flex }
+  .seg i { display:block; height:100% }
+  #switcher { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:#fff; color:#111; border-radius:20px;
+              padding:4px 6px; display:flex; gap:6px; align-items:center; box-shadow:0 4px 16px #0008; z-index:9; font-size:13px }
+  #switcher button { background:#eee; color:#111; border:0; border-radius:14px; padding:3px 10px }
+  #state { position:fixed; right:12px; bottom:12px; width:300px; max-height:40vh; overflow:auto; background:#0d0e10; border:1px dashed #555;
+           border-radius:8px; padding:8px; font-size:11.5px; z-index:8 }
+  #state summary { cursor:pointer; color:var(--dim) }
+</style>
+</head>
+<body>
+<div class="side" id="side"></div>
+<div id="app"></div>
+<div id="switcher"></div>
+<details id="state"><summary>État (prototype)</summary><pre id="statepre"></pre></details>
+
+<script>
+// ---------- données factices : ce que `notes`, les corps de PR et les reviews postées donnent ----------
+const it = (id, kind, label, text, extra = {}) => ({ id, kind, label, text, ...extra });
+const STACK = [
+  { pr: 41, title: "Modèle Remise", items: [
+      it("a1", "decision", "Décision à trancher", "Stocker le taux en pour-mille entier plutôt qu'en flottant."),
+      it("a2", "note", "Point d'attention 🤖 1/1", "La migration remplit le taux des remises existantes à 0."),
+      it("a3", "check", "Vérification manuelle", "Créer une remise depuis l'admin et la relire.") ] },
+  { pr: 42, title: "Calcul des remises au panier", items: [
+      it("b1", "note", "Point d'attention 🤖 1/3", "Arrondir chaque ligne au centime avant de sommer, plutôt que le total.", { file: "src/panier/total.ts", hl: 18,
+        code: [[" ",14,"export function total(panier: Panier): Centimes {"],["+",16,"    const brut = l.prix * l.qte;"],["+",17,"    const remise = remiseDe(l, panier.client);"],["+",18,"    return Math.round(brut * (1 - remise.taux));"],["+",20,"  return lignes.reduce((s, c) => s + c, 0);"]],
+        stake: "Sur 40 lignes, le total peut différer de 20 centimes d'un arrondi global.", opinion: "J'accepterais : la facture PDF imprime un montant par ligne." }),
+      it("b2", "note", "Point d'attention 🤖 2/3", "Le taux est plafonné à 100 % au calcul, pas à la saisie.", { file: "src/panier/remise.ts", hl: 12,
+        code: [[" ",9,"  const r = client.remises.find((r) => r.sku === ligne.sku);"],["+",10,"  if (!r) return AUCUNE;"],["+",12,"  return { ...r, taux: Math.min(r.taux, 1) };"]],
+        stake: "L'export comptable lit le modèle, pas le panier : il affichera 120 %.", opinion: "Je demanderais de plafonner aussi dans le modèle (couche #41)." }),
+      it("b3", "note", "Point d'attention 🤖 3/3", "Le cache est indexé par SKU seul, pas par client.", { file: "src/panier/cache.ts", hl: 39,
+        code: [["+",38,"export function remiseEnCache(ligne: Ligne, client: Client) {"],["+",39,"  if (!cache.has(ligne.sku)) cache.set(ligne.sku, remiseDe(ligne, client));"],["+",40,"  return cache.get(ligne.sku)!;"]],
+        stake: "Deux clients sur un même SKU : le second reçoit la remise du premier.", opinion: "C'est un bug : je demanderais une clé client:sku." }),
+      it("b4", "check", "Vérification manuelle", "Deux articles remisés : le total affiché égale celui de la facture PDF.", { run: "npm run dev, puis /panier avec le client démo « Alice »",
+        stake: "Aucun test ne compare l'écran et le PDF.", opinion: "Regarde le centime." }) ] },
+  { pr: 43, title: "Affichage des remises", items: [
+      it("c1", "note", "Point d'attention 🤖 1/2", "Le libellé de remise est tronqué à 24 caractères."),
+      it("c2", "note", "Point d'attention 🤖 2/2", "Le badge reprend la couleur d'erreur du design system."),
+      it("c3", "check", "Vérification manuelle", "Afficher un panier remisé sur mobile.") ] },
+  { pr: 44, title: "Export comptable des remises", skipped: "couche brouillon : ticket arrêté (#57), revue après relance", items: [] },
+];
+// état de départ : #41 relue et sa review postée, on est au 2e élément de #42
+const S = {
+  verdicts: { a1: "ok", a2: "change", a3: "ok", b1: "ok" },
+  reviews: { 41: { event: "REQUEST_CHANGES", url: "#pullrequestreview-2214" } },
+  layer: 1, cur: 1, open: false, tab: true, between: false,
+};
+const START = JSON.stringify(S);
+
+// ---------- dérivés ----------
+const live = () => STACK.filter((l) => !l.skipped);
+const L = () => STACK[S.layer];
+const done = (l) => l.items.filter((i) => S.verdicts[i.id]).length;
+const changes = (l) => l.items.filter((i) => S.verdicts[i.id] === "change").length;
+const totalItems = () => live().reduce((s, l) => s + l.items.length, 0);
+const totalDone = () => live().reduce((s, l) => s + done(l), 0);
+function layerState(l) {
+  if (l.skipped) return { k: "skip", t: "ignorée" };
+  if (S.reviews[l.pr]) return { k: "posted", t: "review postée" };
+  if (l === L() && !S.finished) return { k: "cur", t: done(l) === l.items.length ? "à soumettre" : "en revue" };
+  return { k: "todo", t: "à venir" };
+}
+const color = { skip: "var(--skip)", posted: "var(--ok)", cur: "var(--acc)", todo: "var(--line)" };
+const evLabel = { REQUEST_CHANGES: "changements demandés", APPROVE: "approuvée", COMMENT: "commentée" };
+const reviewLink = (l) => S.reviews[l.pr] ? `<a href="${S.reviews[l.pr].url}" class="ev-${S.reviews[l.pr].event}">${evLabel[S.reviews[l.pr].event]} ↗</a>` : "";
+const next = () => S.finished ? "Toutes les couches relues : <code>/rework-stack #42</code>" : done(L()) === L().items.length ? `Soumettre la review de #${L().pr}` : `Élément ${S.cur + 1} / ${L().items.length} de #${L().pr}`;
+function bar(l, w = 60) {
+  if (l.skipped) return `<div class="seg" style="width:${w}px;background:repeating-linear-gradient(45deg,var(--line) 0 4px,transparent 4px 8px)"></div>`;
+  return `<div class="seg" style="width:${w}px">${l.items.map((i) => `<i style="flex:1;margin-right:1px;background:${S.verdicts[i.id] === "ok" ? "var(--ok)" : S.verdicts[i.id] ? "var(--chg)" : i === l.items[S.cur] && l === L() ? "var(--acc)" : "transparent"}"></i>`).join("")}</div>`;
+}
+
+// ---------- actions ----------
+function verdict(v) {
+  S.verdicts[L().items[S.cur].id] = v;
+  const n = L().items.findIndex((i) => !S.verdicts[i.id]);
+  S.cur = n < 0 ? L().items.length : n; // prochain élément sans verdict, puisqu'on peut en avoir sauté
+  render();
+}
+function submit() {
+  const l = L();
+  S.reviews[l.pr] = { event: changes(l) ? "REQUEST_CHANGES" : "COMMENT", url: "#review-" + l.pr };
+  const n = STACK.findIndex((x, i) => i > S.layer && !x.skipped);
+  if (n < 0) S.finished = true; else { S.layer = n; S.cur = 0; S.between = true; }
+  render();
+}
+
+// ---------- l'écran d'élément du ticket #3, simplifié ----------
+function itemScreen() {
+  if (S.finished) return `<h2>Revue terminée</h2><p>${next()}</p>`;
+  const l = L(), i = l.items[S.cur];
+  if (!i) return `<h2 style="font-size:19px">Couche #${l.pr} : ${l.items.length} éléments tranchés</h2>
+    <p class="dim">${changes(l)} changement(s) demandé(s) ; la review partira sous ton nom.</p><button class="primary" onclick="submit()">Poster la review de #${l.pr}</button>`;
+  const body = i.code ? `<div class="code"><div class="file">${i.file}</div>${i.code.map(([t, n, s]) =>
+      `<div class="ln ${t === "+" ? "add" : ""} ${n === i.hl ? "hl" : ""}"><span class="n">${n}</span>${t} ${s.replace(/</g, "&lt;")}</div>`).join("")}</div>`
+    : i.run ? `<div class="code mono" style="padding:14px">▶ ${i.run}</div>` : `<div class="code dim" style="padding:14px">(extrait annoté)</div>`;
+  return `<h2 style="margin:4px 0 12px;font-size:19px"><span class="badge b-${i.kind}">${i.label}</span> ${i.text}</h2>${body}
+    <div style="display:flex;gap:24px;margin-top:14px"><div style="flex:1"><div class="dim small">Enjeu</div>${i.stake ?? "…"}</div>
+    <div style="flex:1"><div class="dim small">Mon avis</div><div class="opinion">${i.opinion ?? "…"}</div></div></div>
+    <div class="dim small" style="margin-top:16px;border-top:1px solid var(--line);padding-top:8px">Discussion sur cet élément…</div>
+    <div style="margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel)">
+      <button class="ok" onclick="verdict('ok')">Accepter</button> <button class="chg" onclick="verdict('change')">Demander un changement</button></div>`;
+}
+const screen = (extraTop = "") => `${extraTop}<div class="scroll" style="padding:20px 32px 90px">${itemScreen()}</div>`;
+
+// ---------- Variante A : une ligne sous l'en-tête du thread (experimental_threadHeaderRow), dépliable ----------
+function VariantA() {
+  const row = `<div style="padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel);font-size:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+    ${STACK.map((l) => `<span style="display:inline-flex;gap:6px;align-items:center;${l === L() && !S.finished ? "color:var(--fg)" : "color:var(--dim)"}">
+      #${l.pr} ${bar(l, 40)}</span>`).join(`<span class="dim">›</span>`)}
+    <span style="margin-left:auto">${next()}</span>
+    <a onclick="S.open=!S.open;render()">${S.open ? "▴" : "▾"} détail</a></div>`;
+  const detail = S.open ? `<div style="padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel2);font-size:12.5px">
+    <table style="border-collapse:collapse;width:100%">${STACK.map((l) => `<tr style="${l.skipped ? "color:var(--skip)" : ""}">
+      <td style="padding:3px 8px 3px 0"><a href="#">#${l.pr}</a> ${l.title}</td>
+      <td>${l.skipped ? l.skipped : `${done(l)} / ${l.items.length} tranchés${changes(l) ? `, ${changes(l)} changement(s)` : ""}`}</td>
+      <td style="text-align:right">${reviewLink(l) || layerState(l).t}</td></tr>`).join("")}</table></div>` : "";
+  return `<div class="col" style="flex:1">${screen(row + detail)}</div>`;
+}
+
+// ---------- Variante B : un onglet de panneau « Pile », toujours ouvert à côté ----------
+function VariantB() {
+  const tab = S.tab ? `<div class="col" style="width:300px;border-left:1px solid var(--line);background:var(--panel)">
+    <div style="padding:8px 12px;border-bottom:1px solid var(--line);font-size:12px;display:flex;justify-content:space-between">
+      <span><b>Pile</b> · <span class="dim">Diff</span> · <span class="dim">Fichier</span></span><a onclick="S.tab=false;render()">✕</a></div>
+    <div class="scroll" style="padding:10px 12px;font-size:12.5px">
+      <div class="dim small" style="margin-bottom:8px">${totalDone()} / ${totalItems()} éléments tranchés · ${Object.keys(S.reviews).length} review(s) postée(s)</div>
+      ${STACK.map((l) => { const st = layerState(l); return `<div style="margin-bottom:12px;padding-left:8px;border-left:3px solid ${color[st.k]}">
+        <div style="display:flex;justify-content:space-between"><span><a href="#">#${l.pr}</a> ${l.title}</span></div>
+        <div class="small ${st.k === "skip" ? "" : "dim"}" style="${st.k === "skip" ? "color:var(--skip)" : ""}">${l.skipped ?? st.t} ${reviewLink(l)}</div>
+        ${l.items.map((i, k) => { const v = S.verdicts[i.id], here = l === L() && k === S.cur && !S.finished;
+          // couche en cours : on voyage d'un élément à l'autre et on peut changer d'avis ; couche postée : lecture seule
+          return `<div ${l === L() && !S.reviews[l.pr] ? `onclick="S.cur=${k};render()" style="cursor:pointer;` : `style="`}display:flex;gap:6px;margin-top:3px;${here ? "color:var(--fg);font-weight:600" : v ? "color:var(--dim)" : ""}">
+            <span style="width:14px">${v === "ok" ? "✓" : v ? "✎" : here ? "▶" : "·"}</span><span class="badge b-${i.kind}" style="font-size:10px">${i.kind === "check" ? "vérif" : "point"}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${i.text}</span></div>`; }).join("")}
+      </div>`; }).join("")}
+      <div class="dim small" style="border-top:1px solid var(--line);padding-top:8px">Ensuite : <code>/rework-stack</code>, puis <code>/finalize-stack</code>.</div>
+    </div></div>` : "";
+  const head = `<div style="padding:8px 16px;border-bottom:1px solid var(--line);font-size:12px;display:flex;justify-content:space-between">
+    <span>Revue guidée · pile #41</span>${S.tab ? "" : `<a onclick="S.tab=true;render()">Ouvrir l'onglet Pile</a>`}</div>`;
+  return `<div class="col" style="flex:1">${screen(head)}</div>${tab}`;
+}
+
+// ---------- Variante C : une carte repliable au-dessus du champ de saisie (experimental_CollapsibleStackCard) ----------
+function VariantC() {
+  const l = L();
+  const collapsed = `<div style="display:flex;gap:10px;align-items:center;cursor:pointer" onclick="S.open=!S.open;render()">
+    <b>Pile</b> ${STACK.map((x) => bar(x, 28)).join("")}
+    <span class="dim">${S.finished ? "terminée" : `couche ${live().indexOf(l) + 1} / ${live().length} · #${l.pr}`} · ${Object.keys(S.reviews).length} review(s) postée(s)</span>
+    <span style="margin-left:auto">${S.open ? "▾" : "▴"}</span></div>`;
+  const open = S.open ? `<div style="margin-top:8px;display:grid;grid-template-columns:auto 1fr auto;gap:4px 12px;font-size:12.5px">
+    ${STACK.map((x) => `<a href="#">#${x.pr}</a><span style="${x.skipped ? "color:var(--skip)" : ""}">${x.title}${x.skipped ? ` · ${x.skipped}` : ` · ${done(x)} / ${x.items.length}`}</span><span>${reviewLink(x) || layerState(x).t}</span>`).join("")}
+    </div><div class="dim small" style="margin-top:6px">${next()}</div>` : "";
+  return `<div class="col" style="flex:1">
+    <div style="padding:8px 16px;border-bottom:1px solid var(--line);font-size:12px">Revue guidée · pile #41</div>
+    <div class="scroll" style="padding:20px 32px 20px">${itemScreen()}</div>
+    <div style="margin:0 16px;padding:8px 12px;border:1px solid var(--line);border-bottom:0;border-radius:8px 8px 0 0;background:var(--panel2);font-size:12.5px">${collapsed}${open}</div>
+    <div style="padding:10px 16px 70px;background:var(--panel);border-top:1px solid var(--line)"><div class="dim" style="border:1px solid var(--line);border-radius:6px;padding:8px">Message à l'agent…</div></div></div>`;
+}
+
+// ---------- Variante D : la pile est un écran à part, montré au début, entre deux couches et à la fin ; rien de permanent ----------
+function VariantD() {
+  const head = `<div style="padding:8px 16px;border-bottom:1px solid var(--line);font-size:12px;display:flex;justify-content:space-between">
+    <span>Revue guidée · #${L().pr} ${L().title}</span><a onclick="S.between=true;render()">Voir la pile</a></div>`;
+  if (!S.between && !S.finished) return `<div class="col" style="flex:1">${screen(head)}</div>`;
+  const cards = STACK.map((l) => { const st = layerState(l); return `<div style="display:flex;gap:14px;align-items:center;padding:12px 14px;border:1px solid ${st.k === "cur" ? "var(--acc)" : "var(--line)"};border-radius:8px;margin-bottom:8px;background:var(--panel);${l.skipped ? "opacity:.6" : ""}">
+    <div style="width:10px;height:10px;border-radius:5px;background:${color[st.k]}"></div>
+    <div style="flex:1"><div><a href="#">#${l.pr}</a> <b>${l.title}</b></div>
+      <div class="small dim">${l.skipped ?? `${l.items.filter((i) => i.kind !== "check").length} point(s), ${l.items.filter((i) => i.kind === "check").length} vérification(s)`}</div></div>
+    ${bar(l, 90)}<div style="width:170px;text-align:right" class="small">${reviewLink(l) || st.t}</div></div>`; }).join("");
+  return `<div class="col" style="flex:1"><div class="scroll" style="padding:28px 40px 90px;max-width:820px">
+    <div class="dim small">Pile de ${STACK.length} couches · ${totalDone()} / ${totalItems()} éléments tranchés</div>
+    <h2 style="margin:4px 0 16px">${S.finished ? "Revue terminée" : `Prochaine couche : #${L().pr} ${L().title}`}</h2>${cards}
+    <div style="margin-top:16px">${S.finished ? `Ensuite : <code>/rework-stack #42</code>, dans cette session ou une autre.`
+      : `<button class="primary" onclick="S.between=false;render()">${S.cur ? "Reprendre" : "Commencer"} #${L().pr}</button>`}</div></div></div>`;
+}
+
+// ---------- câblage ----------
+const VARIANTS = { A: ["Ligne sous l'en-tête", VariantA], B: ["Onglet de panneau", VariantB], C: ["Carte au-dessus du composer", VariantC], D: ["Écran de pile entre les couches", VariantD] };
+const keys = Object.keys(VARIANTS);
+let variant = new URLSearchParams(location.search).get("variant") ?? "A";
+if (!VARIANTS[variant]) variant = "A";
+function go(d) {
+  variant = keys[(keys.indexOf(variant) + d + keys.length) % keys.length];
+  const u = new URL(location.href); u.searchParams.set("variant", variant); history.replaceState(null, "", u);
+  render();
+}
+function render() {
+  document.getElementById("side").innerHTML = `<b>bb</b> <span class="badge">charlouze/boutique</span><h4>Threads</h4>
+    <div class="t on">Revue guidée · pile #41</div><div class="t">Remises : run implement-spec</div><div class="t">Wayfinder · catalogue</div>`;
+  document.getElementById("app").innerHTML = VARIANTS[variant][1]();
+  document.getElementById("switcher").innerHTML = `<button onclick="go(-1)">←</button><b>${variant}</b> (${VARIANTS[variant][0]})<button onclick="go(1)">→</button>
+    <button onclick="Object.assign(S, JSON.parse(START), { finished: false });render()" title="Recommencer">↺</button>`;
+  document.getElementById("statepre").textContent = JSON.stringify({ variant, couche: L().pr, element: L().items[S.cur]?.id ?? "soumission", verdicts: S.verdicts, reviews: S.reviews }, null, 2);
+}
+addEventListener("keydown", (e) => {
+  if (e.target.closest("input,textarea,[contenteditable]")) return;
+  if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1);
+});
+render();
+</script>
+</body>
+</html>
