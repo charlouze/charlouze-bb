@@ -1,0 +1,182 @@
+// L'app du plugin Grilling : la série en cours, en bannière au-dessus du composer.
+// Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
+import { useCallback, useEffect, useState } from "react";
+import { toast } from "sonner";
+import { Markdown, definePluginApp, useBbContext, useComposer, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { VIEW_CHANGED } from "./channel";
+import type { rpcContract } from "./server";
+import { questionKey, type Answer, type CurrentSeries, type CurrentSeriesQuestion, type GrillingView } from "./grilling/reader";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
+
+const reportError = (cause: unknown) => toast.error(cause instanceof Error ? cause.message : String(cause));
+
+/** La vue du grilling d'un thread, relue à chaque signal du serveur pour ce thread. */
+function useGrillingView(threadId: string | null) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [view, setView] = useState<GrillingView | null>(null);
+  const refetch = useCallback(() => {
+    if (threadId === null) return;
+    rpc.call("getView", { threadId }).then(setView, reportError);
+  }, [rpc, threadId]);
+  useEffect(() => {
+    setView(null);
+    refetch();
+  }, [refetch]);
+  useRealtime(VIEW_CHANGED, (payload) => {
+    if ((payload as { threadId?: unknown } | null)?.threadId === threadId) refetch();
+  });
+  return { rpc, view, refetch };
+}
+
+const answerText = (answer: Answer) => (answer.kind === "yes" ? "Oui" : answer.text);
+
+/** La prochaine question sans réponse après `after`, ou `after` elle-même quand il n'y en a plus. */
+const nextOpen = (series: CurrentSeries, after: number) =>
+  series.questions.find((q) => q.number > after && q.unsentAnswer === null)?.number ?? after;
+
+function SeriesBanner() {
+  const { threadId } = useBbContext();
+  const { rpc, view, refetch } = useGrillingView(threadId ?? null);
+  const composer = useComposer();
+  const [selected, setSelected] = useState<number | null>(null);
+  const [sending, setSending] = useState(false);
+
+  const series = view?.currentSeries ?? null;
+  const question = series?.questions.find((q) => q.number === selected) ?? series?.questions[0] ?? null;
+
+  if (threadId == null || series === null || question === null) return null;
+
+  const answer = async (value: Answer) => {
+    try {
+      await rpc.call("saveAnswer", { threadId, seriesId: series.id, number: question.number, answer: value });
+      setSelected(nextOpen(series, question.number));
+      refetch();
+    } catch (cause) {
+      reportError(cause);
+    }
+  };
+
+  const send = async () => {
+    setSending(true);
+    try {
+      composer.replace({ text: series.answerMessage, mentions: [] });
+      await composer.submit();
+      await rpc.call("clearSeries", { threadId, seriesId: series.id });
+    } catch (cause) {
+      reportError(cause);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-3 p-3 text-sm">
+      <SeriesNav series={series} current={question.number} onSelect={setSelected} />
+      <QuestionCard question={question} />
+      <AnswerForm key={`${series.id}/${question.number}`} question={question} onAnswer={(value) => void answer(value)} />
+      <SendBar series={series} sending={sending} onSend={() => void send()} />
+    </div>
+  );
+}
+
+function SeriesNav({
+  series,
+  current,
+  onSelect,
+}: {
+  series: CurrentSeries;
+  current: number;
+  onSelect: (number: number) => void;
+}) {
+  return (
+    <nav aria-label="Questions de la série" className="flex flex-wrap items-center gap-1.5">
+      <span className="text-muted-foreground">Série en cours ·</span>
+      {series.questions.map((q) => (
+        <button
+          key={q.number}
+          type="button"
+          onClick={() => onSelect(q.number)}
+          aria-current={q.number === current ? "true" : undefined}
+          aria-label={`${questionKey(q.number)} ${q.title}, ${q.unsentAnswer === null ? "sans réponse" : "répondue"}`}
+          className={cn(
+            "max-w-56 truncate rounded-full border px-2.5 py-0.5 text-xs",
+            q.number === current ? "border-primary text-foreground" : "border-border text-muted-foreground",
+          )}
+        >
+          {q.unsentAnswer === null ? "○" : "✓"} {questionKey(q.number)} {q.title}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
+  return (
+    <section aria-label={questionKey(question.number)} className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+      <h3 className="font-semibold">
+        {questionKey(question.number)} · {question.title}
+      </h3>
+      <Markdown content={question.body} />
+      <blockquote className="border-l-2 border-primary pl-3">
+        <Markdown content={`➡️ ${question.recommendation}`} />
+      </blockquote>
+      {question.unsentAnswer === null ? null : (
+        <p className="text-muted-foreground">
+          Ta réponse : <span className="text-foreground">{answerText(question.unsentAnswer)}</span>
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** « Oui » ou une réponse libre ; le texte libre repart vide à chaque question (la clé du parent le remonte). */
+function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; onAnswer: (answer: Answer) => void }) {
+  const [freeText, setFreeText] = useState("");
+  return (
+    <form
+      className="flex items-center gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (freeText.trim() !== "") onAnswer({ kind: "free", text: freeText });
+      }}
+    >
+      <Button
+        type="button"
+        variant={question.unsentAnswer?.kind === "yes" ? "default" : "outline"}
+        onClick={() => onAnswer({ kind: "yes" })}
+      >
+        Oui
+      </Button>
+      <Input
+        value={freeText}
+        onChange={(event) => setFreeText(event.target.value)}
+        placeholder="Une autre réponse…"
+        aria-label={`Réponse libre à ${questionKey(question.number)}`}
+      />
+    </form>
+  );
+}
+
+function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: boolean; onSend: () => void }) {
+  const total = series.questions.length;
+  return (
+    <div className="flex items-center gap-3">
+      <Button type="button" disabled={series.answeredCount === 0 || sending} onClick={onSend}>
+        Envoyer la série ({series.answeredCount}/{total})
+      </Button>
+      <span className="text-xs text-muted-foreground">
+        {series.answeredCount === total ? "toutes répondues" : "les questions sans réponse partent « en suspens »"}
+      </span>
+    </div>
+  );
+}
+
+export default definePluginApp((app) => {
+  app.composer.customize({
+    id: "grilling-series",
+    scopes: ["thread"],
+    banners: [{ id: "current-series", chrome: "card", component: SeriesBanner }],
+  });
+});

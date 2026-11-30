@@ -1,0 +1,206 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { readGrilling, withUnsentAnswer, type ThreadMessage } from "./reader";
+
+const fixture = (name: string) =>
+  readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+
+const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
+const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
+
+describe("découpage des séries", () => {
+  it("découpe une vraie série, préambule et texte final compris", () => {
+    const view = readGrilling({ messages: [agent("333", fixture("series-1.assistant.txt"))] });
+
+    expect(view.currentSeries?.id).toBe("333");
+    const questions = view.currentSeries!.questions;
+    expect(questions.map((q) => q.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(questions[0]).toMatchObject({
+      number: 1,
+      title: "Ordre par rapport à #12",
+      recommendation:
+        "Oui. On grille maintenant et on rédige la spec après celle de #12. Ce qui touche la base est noté ici comme hypothèse, à vérifier quand on écrira la spec.",
+    });
+    expect(questions[0]!.body).toMatch(/^#13 reprend « le plugin.*\(plugin, panneau\)\.$/);
+    expect(questions[7]!.recommendation).toBe(
+      "Oui, le panneau est une aide pour l'humain, et `/to-spec` ignore le fichier d'état.",
+    );
+  });
+
+  it("arrête la dernière recommandation à son paragraphe, même sans --- avant le texte final", () => {
+    const view = readGrilling({ messages: [agent("927", fixture("series-4.assistant.txt"))] });
+
+    expect(view.currentSeries?.questions).toEqual([
+      expect.objectContaining({
+        number: 19,
+        title: "Les termes du glossaire de Plugin",
+        recommendation: "Oui, on les garde tels quels.",
+      }),
+    ]);
+  });
+
+  it("accepte le titre suivi de deux-points sans espace, `**titre**:`", () => {
+    const view = readGrilling({ messages: [agent("1", fixture("series-thr_gye3guj85e.assistant.txt"))] });
+
+    expect(view.currentSeries?.questions.map((q) => q.title)).toEqual([
+      "Le contrat entre la skill et le plugin",
+      "Qui mène le déroulé",
+      "Le lancement",
+    ]);
+  });
+
+  it("laisse en texte brut un message sans question", () => {
+    const view = readGrilling({ messages: [agent("966", fixture("final-no-series.assistant.txt"))] });
+
+    expect(view).toEqual({ series: [], currentSeries: null });
+  });
+
+  it.each([
+    ["sans recommandation", (text: string) => text.replace("➡️ Oui, un contexte", "Oui, un contexte")],
+    ["sans titre", (text: string) => text.replace("**Q3** - **« Question », pas « élément »** :", "**Q3** :")],
+    ["sans corps", (text: string) => text.replace(/(❓ \*\*Q4\*\* - \*\*Quand un grilling commence\*\* :)[^\n]*/, "$1")],
+    ["ouverte en milieu de ligne", (text: string) => text.replace("Pas encore vérifié :", "Voir ❓ **Q9** plus tard. Pas encore vérifié :")],
+    ["sans --- avant la question suivante", (text: string) => text.replace(/\n---\n\n(❓ \*\*Q4\*\*)/, "\n\n$1")],
+    [
+      "avec du texte entre --- et la question suivante",
+      (text: string) => text.replace(/\n---\n\n(❓ \*\*Q4\*\*)/, "\n---\n\nUn aparté.\n\n$1"),
+    ],
+  ])("laisse tout le message en texte brut quand une question est incomplète : %s", (_, damage) => {
+    const text = damage(fixture("series-1.assistant.txt"));
+    expect(text).not.toBe(fixture("series-1.assistant.txt"));
+
+    const view = readGrilling({ messages: [agent("333", text)] });
+
+    expect(view).toEqual({ series: [], currentSeries: null });
+  });
+});
+
+describe("série en cours", () => {
+  it("prend fin au premier message de l'humain qui suit la série", () => {
+    const view = readGrilling({
+      messages: [
+        human("1", "/mattpocock-skills:grill-with-docs 13"),
+        agent("333", fixture("series-1.assistant.txt")),
+        human("338", fixture("answers-1.human.txt")),
+      ],
+    });
+
+    expect(view.series.map((s) => s.id)).toEqual(["333"]);
+    expect(view.currentSeries).toBeNull();
+  });
+
+  it("reste en cours après un message de l'agent qui n'est pas une série", () => {
+    const view = readGrilling({
+      messages: [agent("333", fixture("series-1.assistant.txt")), agent("334", fixture("final-no-series.assistant.txt"))],
+    });
+
+    expect(view.currentSeries?.id).toBe("333");
+  });
+
+  it("est la dernière série du thread", () => {
+    const view = readGrilling({
+      messages: [
+        agent("333", fixture("series-1.assistant.txt")),
+        human("338", fixture("answers-1.human.txt")),
+        agent("620", fixture("series-2.assistant.txt")),
+      ],
+    });
+
+    expect(view.series.map((s) => s.id)).toEqual(["333", "620"]);
+    expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([9, 10, 11, 12, 13, 14, 15, 16]);
+  });
+});
+
+describe("réponses non envoyées et message de la série", () => {
+  const thread = [agent("816", fixture("series-3.assistant.txt"))];
+
+  it("rattache les réponses non envoyées aux questions de la série en cours et compose le message", () => {
+    const view = readGrilling({
+      messages: thread,
+      unsentAnswers: { "816": { Q17: { kind: "yes" }, Q19: { kind: "free", text: "Plugin, tout court." } } },
+    });
+
+    const current = view.currentSeries!;
+    expect(current.questions.map((q) => [q.number, q.unsentAnswer])).toEqual([
+      [17, { kind: "yes" }],
+      [18, null],
+      [19, { kind: "free", text: "Plugin, tout court." }],
+    ]);
+    expect(current.answeredCount).toBe(2);
+    expect(current.answerMessage).toBe("Q17 : oui\nQ18 : en suspens\nQ19 : Plugin, tout court.");
+  });
+
+  it("compose sans réponse une série toute en suspens", () => {
+    const view = readGrilling({ messages: thread });
+
+    expect(view.currentSeries).toMatchObject({
+      answeredCount: 0,
+      answerMessage: "Q17 : en suspens\nQ18 : en suspens\nQ19 : en suspens",
+    });
+  });
+
+  it("écrit une réponse libre de plusieurs lignes sur la ligne de sa question", () => {
+    const view = readGrilling({
+      messages: thread,
+      unsentAnswers: { "816": { Q18: { kind: "free", text: "  non :\n\nun seul contexte  \n" } } },
+    });
+
+    expect(view.currentSeries?.answerMessage).toBe("Q17 : en suspens\nQ18 : non : un seul contexte\nQ19 : en suspens");
+  });
+
+  it.each([
+    ["une autre série", { "333": { Q17: { kind: "yes" } } }],
+    ["une question absente de la série", { "816": { Q4: { kind: "yes" } } }],
+    ["une clé qui n'est pas un numéro", { "816": { "17": { kind: "yes" } } }],
+    ["une réponse d'un genre inconnu", { "816": { Q17: { kind: "maybe" } } }],
+    ["une réponse libre vide", { "816": { Q17: { kind: "free", text: "  " } } }],
+    ["une réponse libre sans texte", { "816": { Q17: { kind: "free" } } }],
+    ["des réponses qui ne sont pas un objet", { "816": ["oui"] }],
+    ["des métadonnées qui ne sont pas un objet", "oui"],
+    ["des métadonnées absentes", null],
+  ])("ignore %s", (_, unsentAnswers) => {
+    const view = readGrilling({ messages: thread, unsentAnswers });
+
+    expect(view.currentSeries?.answeredCount).toBe(0);
+    expect(view.currentSeries?.questions.every((q) => q.unsentAnswer === null)).toBe(true);
+  });
+
+  it("garde les réponses valides à côté d'une réponse invalide", () => {
+    const view = readGrilling({
+      messages: thread,
+      unsentAnswers: { "816": { Q17: { kind: "yes" }, Q18: { kind: "maybe" } } },
+    });
+
+    expect(view.currentSeries?.answerMessage).toBe("Q17 : oui\nQ18 : en suspens\nQ19 : en suspens");
+  });
+});
+
+describe("enregistrer une réponse non envoyée", () => {
+  it("ajoute la réponse à celles de la série, sans toucher aux autres séries", () => {
+    const stored = { "816": { Q17: { kind: "yes" } }, "333": { Q1: { kind: "yes" } } };
+
+    expect(withUnsentAnswer(stored, "816", 19, { kind: "free", text: "Plugin" })).toEqual({
+      "816": { Q17: { kind: "yes" }, Q19: { kind: "free", text: "Plugin" } },
+    });
+  });
+
+  it("remplace la réponse déjà donnée à la question", () => {
+    expect(withUnsentAnswer({ "816": { Q17: { kind: "yes" } } }, "816", 17, { kind: "free", text: "non" })).toEqual({
+      "816": { Q17: { kind: "free", text: "non" } },
+    });
+  });
+
+  it("laisse tomber les réponses stockées invalides", () => {
+    expect(withUnsentAnswer({ "816": { Q17: { kind: "maybe" }, Q18: { kind: "yes" } } }, "816", 19, { kind: "yes" })).toEqual({
+      "816": { Q18: { kind: "yes" }, Q19: { kind: "yes" } },
+    });
+  });
+
+  it.each([
+    ["des métadonnées absentes", null],
+    ["des métadonnées qui ne sont pas un objet", "oui"],
+    ["des réponses de la série qui ne sont pas un objet", { "816": ["oui"] }],
+  ])("repart de zéro sur %s", (_, stored) => {
+    expect(withUnsentAnswer(stored, "816", 17, { kind: "yes" })).toEqual({ "816": { Q17: { kind: "yes" } } });
+  });
+});
