@@ -1,0 +1,259 @@
+<!doctype html>
+<!--
+  PROTOTYPE jetable, ticket « La soumission de la review » (charlouze/charlouze-bb#7).
+  Trois variantes de la soumission d'une couche, une fois tous ses éléments tranchés, via ?variant=A|B|C.
+  A : aperçu complet de la review telle que GitHub l'affichera. B : envoi automatique, avec un délai pour annuler.
+  D : l'aperçu de A réduit à ce que cette revue ajoute, l'extrait et les anciens messages de chaque fil repliés ; l'événement de C.
+  E : D en lignes plutôt qu'en cartes, groupées : points de ce tour, fils d'une revue précédente, résolus avant (repliés).
+  C : n'afficher que le neuf (l'événement, le corps, le geste), les réponses déjà validées repliées.
+  Données factices, aucun appel réseau. Ouvrir le fichier dans un navigateur ; ← → changent de variante.
+  Le panneau « État » permet de simuler : l'humain auteur de la PR (COMMENT forcé), un échec partiel (code 1 avec review).
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE · soumission de la review</title>
+<style>
+  :root { --bg:#16171b; --panel:#1d1f24; --panel2:#24262c; --line:#30333a; --fg:#d8dbe2; --dim:#8b909c;
+          --acc:#7c9cff; --ok:#4fbf7f; --chg:#e0a243; --add:#1f3a2a; --hl:#3a3420; --err:#e06c75; }
+  * { box-sizing:border-box }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex }
+  code { font-family:ui-monospace,Consolas,monospace; font-size:12.5px }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:var(--panel2); color:var(--fg); border-radius:6px; padding:5px 10px }
+  button:disabled { opacity:.4; cursor:not-allowed }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#111 }
+  button.seg { border-radius:0; margin-right:-1px } button.seg.on { background:var(--panel); border-color:var(--acc); color:var(--acc); position:relative }
+  a { color:var(--acc); cursor:pointer; text-decoration:none }
+  .side { width:220px; background:var(--panel); border-right:1px solid var(--line); padding:12px; flex:none }
+  .side h4 { margin:14px 0 6px; color:var(--dim); font-size:11px; text-transform:uppercase }
+  .side .t { padding:5px 8px; border-radius:6px; color:var(--dim) } .side .t.on { background:var(--panel2); color:var(--fg) }
+  #app { flex:1; display:flex; flex-direction:column; min-width:0 }
+  .scroll { overflow:auto; flex:1; padding:20px 32px 90px }
+  .head { padding:8px 16px; border-bottom:1px solid var(--line); background:var(--panel); font-size:12px; display:flex; gap:14px; align-items:center }
+  .badge { font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid var(--line); color:var(--dim); white-space:nowrap }
+  .box { border:1px solid var(--line); border-radius:8px; background:var(--panel); padding:12px 14px; margin-bottom:12px }
+  .code { background:var(--bg); border:1px solid var(--line); border-radius:6px; overflow:hidden; margin:6px 0 }
+  .code .file { padding:4px 10px; background:var(--panel2); color:var(--dim); font-size:12px }
+  .ln { display:flex; white-space:pre; font-family:ui-monospace,Consolas,monospace; font-size:12px } .ln .n { width:34px; text-align:right; padding-right:8px; color:#5a5f6a; flex:none }
+  .ln.add { background:var(--add) } .ln.hl { box-shadow:inset 3px 0 var(--chg); background:var(--hl) }
+  .msg { padding:6px 0 6px 10px; border-left:2px solid var(--line); margin:6px 0 } .msg.me { border-color:var(--chg) }
+  .who { font-size:12px; color:var(--dim) }
+  .dim { color:var(--dim) } .small { font-size:12px }
+  .ev-REQUEST_CHANGES { color:var(--chg) } .ev-APPROVE { color:var(--ok) } .ev-COMMENT { color:var(--acc) }
+  .bar { height:4px; background:var(--line); border-radius:2px; overflow:hidden } .bar i { display:block; height:100%; background:var(--acc); transition:width 1s linear }
+  #switcher { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:#fff; color:#111; border-radius:20px;
+              padding:4px 6px; display:flex; gap:6px; align-items:center; box-shadow:0 4px 16px #0008; z-index:9; font-size:13px }
+  #switcher button { background:#eee; color:#111; border:0; border-radius:14px; padding:3px 10px }
+  #state { position:fixed; right:12px; bottom:12px; width:320px; max-height:50vh; overflow:auto; background:#0d0e10; border:1px dashed #555;
+           border-radius:8px; padding:8px; font-size:11.5px; z-index:8 }
+  #state summary { cursor:pointer; color:var(--dim) }
+</style>
+</head>
+<body>
+<div class="side" id="side"></div>
+<div id="app"></div>
+<div id="switcher"></div>
+<details id="state"><summary>État (prototype)</summary>
+  <label><input type="checkbox" id="author" onchange="S.author=this.checked;render()"> je suis l'auteur de la PR (COMMENT forcé)</label><br>
+  <label><input type="checkbox" id="partial" onchange="S.partial=this.checked"> simuler un échec partiel (code 1 + review)</label>
+  <pre id="statepre"></pre></details>
+
+<script>
+// ---------- données factices : la couche #42, ses cinq éléments tranchés au fil de la revue ----------
+// Chaque « Ma réponse » a déjà été validée sur l'écran de son élément (ticket #5).
+const LAYER = { pr: 42, title: "Calcul des remises au panier", items: [
+  { id: "b1", kind: "point", rank: "1/4", text: "Arrondir chaque ligne au centime avant de sommer.", verdict: "ok", thread: "PRRT_1",
+    file: "src/panier/total.ts", code: [[17, "    const remise = remiseDe(l, panier.client);"], [18, "    return Math.round(brut * (1 - remise.taux));", 1]] },
+  { id: "b2", kind: "point", rank: "2/4", text: "Le taux est plafonné à 100 % au calcul, pas à la saisie.", verdict: "change", thread: "PRRT_2",
+    file: "src/panier/remise.ts", code: [[10, "  if (!r) return AUCUNE;"], [12, "  return { ...r, taux: Math.min(r.taux, 1) };", 1]],
+    reply: "Plafonne aussi le taux dans le modèle de #41 : l'export comptable lit le modèle, il afficherait 120 %." },
+  { id: "b3", kind: "point", rank: "3/4", text: "Le cache est indexé par SKU seul, pas par client.", verdict: "change", thread: "PRRT_3",
+    file: "src/panier/cache.ts", code: [[39, "  if (!cache.has(ligne.sku)) cache.set(ligne.sku, remiseDe(ligne, client));", 1], [40, "  return cache.get(ligne.sku)!;"]],
+    reply: "C'est un bug : deux clients sur un même SKU partagent la remise. Indexe le cache par client:sku." },
+  { id: "b4", kind: "point sans ligne", rank: "4/4", text: "Aucune remise n'est journalisée.", verdict: "change",
+    reply: "Je veux une ligne de journal par remise appliquée, pour répondre au support." },
+  { id: "b6", kind: "réponse", text: "Renommer taux en tauxRemise.", verdict: "ok", thread: "PRRT_6", prev: true,
+    history: [["toi", "Renomme taux en tauxRemise, taux seul est ambigu à côté de la TVA."], ["charlouze-dev-agent[bot]", "🤖 Fait en 3f2a1c."]],
+    file: "src/panier/remise.ts", code: [[4, "export type Remise = { sku: Sku; tauxRemise: number };", 1]] },
+  { id: "b7", kind: "réponse", text: "Tester une remise à 0 %.", verdict: "change", thread: "PRRT_7", prev: true,
+    history: [["toi", "Ajoute un test pour une remise à 0 %."], ["charlouze-dev-agent[bot]", "🤖 Ajouté : total.test.ts, « remise nulle »."]],
+    file: "src/panier/total.test.ts", code: [[31, "  it(\"remise nulle\", () => expect(total(p0)).toBe(1000));", 1]],
+    reply: "Le test passe par un panier sans remise du tout : il faut une remise présente à 0 %, pas une remise absente." },
+  { id: "b5", kind: "vérif", text: "Deux articles remisés : le total affiché égale celui de la facture PDF.", verdict: "passed" },
+] };
+const RESOLVED = [
+  { file: "src/panier/total.ts", text: "Extraire le calcul de la ligne dans une fonction.", history: [["toi", "Extrais le calcul de la ligne."], ["charlouze-dev-agent[bot]", "🤖 Fait en 9b01de."], ["toi", "ok · résolu le 24/11"]] },
+  { file: "src/panier/remise.ts", text: "Le type Remise est exporté sans être utilisé ailleurs.", history: [["charlouze-dev-agent[bot]", "🤖 3/3 Le type Remise est exporté sans être utilisé ailleurs."], ["toi", "ok · résolu le 24/11"]] },
+];
+const S = { phase: "submit", event: null, author: false, partial: false, open: false, countdown: 0, result: null };
+const START = JSON.stringify(S);
+
+// ---------- la table de la skill : verdicts → fichier de soumission ----------
+function submission() {
+  const items = LAYER.items;
+  const bodyReq = items.filter((i) => !i.thread && i.reply).map((i) => `> ${i.text}\n\n${i.reply}`);
+  const sub = {
+    replies: items.filter((i) => i.thread && i.reply).map((i) => ({ thread: i.thread, body: i.reply })),
+    resolve: items.filter((i) => i.thread && i.verdict === "ok").map((i) => i.thread),
+    checks: items.filter((i) => i.verdict === "passed").map((i) => i.text),
+  };
+  // le corps n'est jamais vide : rédigé par l'agent, jamais validé au fil des éléments
+  sub.body = [`Relu #${LAYER.pr} : ${items.length} éléments, ${items.filter((i) => i.reply).length} changements demandés ; la vérification panier/PDF passe.`, ...bodyReq].join("\n\n");
+  const hasReq = items.some((i) => i.reply);
+  sub.allowed = hasReq ? ["REQUEST_CHANGES"] : ["COMMENT", "APPROVE"];
+  sub.event = S.event && sub.allowed.includes(S.event) ? S.event : sub.allowed[0];
+  sub.posted = S.author ? "COMMENT" : sub.event;
+  return sub;
+}
+const evLabel = { REQUEST_CHANGES: "Demander des changements", APPROVE: "Approuver", COMMENT: "Commenter" };
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const md = (s) => s.split("\n\n").map((p) => p.startsWith("> ") ? `<div class="dim" style="border-left:2px solid var(--line);padding-left:8px">${esc(p.slice(2))}</div>` : `<p style="margin:6px 0">${esc(p)}</p>`).join("");
+const excerpt = (i) => `<div class="code"><div class="file">${i.file}</div>${i.code.map(([n, s, h]) => `<div class="ln add ${h ? "hl" : ""}"><span class="n">${n}</span>+ ${esc(s)}</div>`).join("")}</div>`;
+
+// ---------- actions ----------
+function post() {
+  const sub = submission();
+  S.result = { event: sub.posted, url: "#pullrequestreview-2291", failed: S.partial ? ["checks : « " + sub.checks[0] + " »"] : [] };
+  S.phase = "posted"; clearInterval(S.timer); render();
+}
+function startCountdown() {
+  S.countdown = 8; render();
+  S.timer = setInterval(() => { if (--S.countdown <= 0) post(); else render(); }, 1000);
+}
+function cancel() { clearInterval(S.timer); S.countdown = 0; S.phase = "cancelled"; render(); }
+
+// ---------- ce qui suit la soumission, commun aux variantes ----------
+function postedScreen() {
+  const r = S.result;
+  return `<div class="box" style="border-color:${r.failed.length ? "var(--chg)" : "var(--ok)"}">
+    <div style="font-size:16px">Review de #${LAYER.pr} postée sous ton nom : <a href="${r.url}" class="ev-${r.event}">${evLabel[r.event].toLowerCase()} ↗</a></div>
+    ${S.author ? `<div class="small dim">Tu es l'auteur de la PR : GitHub n'accepte que « Commenter ».</div>` : ""}
+    ${r.failed.length ? `<div style="margin-top:8px;color:var(--chg)">Pas fait après la review, à faire à la main sur GitHub :<ul>${r.failed.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}
+    </div><p class="dim">Le prototype s'arrête ici ; la revue passerait à l'élément 1 de la couche suivante, #43.</p>`;
+}
+
+// ---------- Variante A : aperçu complet, tel que GitHub l'affichera ----------
+function VariantA(sub) {
+  const threads = LAYER.items.filter((i) => i.thread).map((i) => `<div class="box">
+      <div class="small"><code>${i.file}</code> ${i.reply ? "" : `<span class="badge" style="color:var(--ok);border-color:var(--ok)">sera résolu</span>`}</div>
+      ${excerpt(i)}
+      <div class="msg"><div class="who">charlouze-dev-agent[bot]</div>🤖 ${i.rank} ${esc(i.text)}</div>
+      ${i.reply ? `<div class="msg me"><div class="who">toi · nouvelle réponse</div>${esc(i.reply)}</div>` : ""}</div>`).join("");
+  const checks = LAYER.items.filter((i) => i.kind === "vérif").map((i) => `<div>${sub.checks.includes(i.text) ? "☑" : "☐"} ${esc(i.text)} ${sub.checks.includes(i.text) ? `<span class="small" style="color:var(--ok)">sera cochée</span>` : ""}</div>`).join("");
+  return `<h2 style="margin:0 0 4px">Ta review de #${LAYER.pr}, telle qu'elle paraîtra sur GitHub</h2>
+    <p class="dim small" style="margin-top:0">Pour changer un texte, dis-le à l'agent dans le fil.</p>
+    <div class="box"><div class="who">toi · <span class="ev-${sub.posted}">${evLabel[sub.posted].toLowerCase()}</span></div>${md(sub.body)}</div>
+    ${threads}
+    <div class="box"><div class="who">corps de la PR · Vérifications manuelles</div>${checks}</div>
+    <button class="primary" onclick="post()">Poster sous mon nom</button>`;
+}
+
+// ---------- Variante B : envoi automatique après le dernier verdict, avec un délai pour annuler ----------
+function VariantB(sub) {
+  if (S.phase === "cancelled") return `<h2>Envoi annulé</h2><p class="dim">Tu peux revenir sur un élément depuis l'onglet Pile, ou relancer l'envoi.</p>
+    <button class="primary" onclick="S.phase='submit';startCountdown()">Relancer l'envoi</button>`;
+  if (!S.countdown) return `<p class="dim">Dernier verdict donné sur #${LAYER.pr}.</p><button class="primary" onclick="startCountdown()">(simuler le dernier verdict)</button>`;
+  return `<div class="box" style="max-width:560px">
+    <div style="font-size:16px">La review de #${LAYER.pr} part dans ${S.countdown} s : <span class="ev-${sub.posted}">${evLabel[sub.posted].toLowerCase()}</span></div>
+    <div class="small dim">${sub.replies.length} réponses, ${sub.resolve.length} fil résolu, ${sub.checks.length} case cochée, toutes validées au fil des éléments.</div>
+    <div class="bar" style="margin:10px 0"><i style="width:${(S.countdown / 8) * 100}%"></i></div>
+    <button onclick="cancel()">Annuler</button> <button class="primary" onclick="post()">Poster maintenant</button></div>`;
+}
+
+// ---------- Variante C : seulement le neuf ; le déjà validé, replié ----------
+function VariantC(sub) {
+  const seg = ["COMMENT", "REQUEST_CHANGES", "APPROVE"].map((e) => {
+    const ok = sub.allowed.includes(e) && !(S.author && e !== "COMMENT");
+    const why = S.author ? "tu es l'auteur de la PR" : e === "REQUEST_CHANGES" ? "aucune demande" : "la review porte des demandes";
+    return `<button class="seg ${sub.posted === e ? "on" : ""}" ${ok ? `onclick="S.event='${e}';render()"` : `disabled title="${why}"`}>${evLabel[e]}</button>`;
+  }).join("");
+  const done = LAYER.items.map((i, k) => `<div style="display:flex;gap:8px;margin:4px 0">
+      <span style="width:14px;color:${i.reply ? "var(--chg)" : "var(--ok)"}">${i.reply ? "✎" : "✓"}</span>
+      <span style="flex:1"><a title="revenir à l'élément (charlouze-skills#131)">${esc(i.text)}</a>
+      ${i.reply ? `<div class="small dim">« ${esc(i.reply)} »</div>` : `<div class="small dim">${i.thread ? "fil résolu" : i.verdict === "passed" ? "case cochée" : "rien à poster"}</div>`}</span></div>`).join("");
+  return `<h2 style="margin:0 0 14px">Soumettre la review de #${LAYER.pr}</h2>
+    <div class="box"><div class="who" style="margin-bottom:6px">Événement</div>${seg}
+      <div class="small dim" style="margin-top:6px">${sub.allowed.includes("APPROVE") ? "Rien de demandé : tu peux approuver." : "Tu demandes des changements : la review ne peut pas approuver."}
+      ${S.author ? " Tu es l'auteur de la PR : seul « Commenter » passe." : ""}</div></div>
+    <div class="box"><div class="who" style="margin-bottom:4px">Message de la review <span class="badge">nouveau, rédigé par l'agent</span></div>${md(sub.body)}
+      <div class="small dim">Pour le changer, dis-le à l'agent dans le fil.</div></div>
+    <details class="box" ${S.open ? "open" : ""} ontoggle="S.open=this.open"><summary style="cursor:pointer">Déjà validé au fil des éléments : ${sub.replies.length + LAYER.items.filter((i) => !i.thread && i.reply).length} demandes, ${sub.resolve.length} fil résolu, ${sub.checks.length} case cochée</summary>${done}</details>
+    <button class="primary" onclick="post()">Poster sous mon nom · ${evLabel[sub.posted].toLowerCase()}</button>`;
+}
+
+// ---------- Variante D : l'aperçu de A réduit au neuf, l'ancien replié ; l'événement de C ----------
+function VariantD(sub) {
+  const old = (i) => `<details><summary class="small dim" style="cursor:pointer">voir le fil (${1 + (i.history?.length ?? 0)} message(s) déjà sur GitHub)</summary>
+      ${excerpt(i)}<div class="msg"><div class="who">charlouze-dev-agent[bot]</div>🤖 ${i.rank ?? ""} ${i.prev ? "" : esc(i.text)}</div>
+      ${(i.history ?? []).map(([w, t]) => `<div class="msg ${w === "toi" ? "me" : ""}"><div class="who">${w}</div>${esc(t)}</div>`).join("")}</details>`;
+  const threads = LAYER.items.filter((i) => i.thread).map((i) => `<div class="box">
+      <div class="small"><code>${i.file}</code> · ${esc(i.text)}</div>
+      ${i.reply ? `<div class="msg me"><div class="who">toi · nouvelle réponse</div>${esc(i.reply)}</div>`
+        : `<div style="margin:6px 0;color:var(--ok)">✓ sera résolu</div>`}${old(i)}</div>`).join("");
+  const checks = LAYER.items.filter((i) => sub.checks.includes(i.text)).map((i) => `<div>☑ ${esc(i.text)} <span class="small" style="color:var(--ok)">sera cochée</span></div>`).join("");
+  return `<h2 style="margin:0 0 4px">Ta review de #${LAYER.pr} : ce qu'elle ajoute sur GitHub</h2>
+    <p class="dim small" style="margin-top:0">Pour changer un texte, dis-le à l'agent dans le fil.</p>
+    ${VariantC(sub).match(/<div class="box"><div class="who" style="margin-bottom:6px">Événement[\s\S]*?<\/div><\/div>/)[0]}
+    <div class="box"><div class="who">toi · message de la review <span class="badge">rédigé par l'agent</span></div>${md(sub.body)}</div>
+    ${threads}
+    <div class="box"><div class="who">corps de la PR · Vérifications manuelles</div>${checks}</div>
+    <button class="primary" onclick="post()">Poster sous mon nom · ${evLabel[sub.posted].toLowerCase()}</button>`;
+}
+
+// ---------- Variante E : D en lignes, groupées par provenance des fils ----------
+function VariantE(sub) {
+  const msgs = (h) => h.map(([w, t]) => `<div class="msg ${w === "toi" ? "me" : ""}"><div class="who">${w}</div>${esc(t)}</div>`).join("");
+  const fold = (inner, n) => `<details style="margin-left:22px"><summary class="small dim" style="cursor:pointer">voir le fil (${n} message(s) déjà sur GitHub)</summary>${inner}</details>`;
+  const row = (i) => `<div style="padding:8px 0;border-top:1px solid var(--line)">
+      <div style="display:flex;gap:8px"><span style="width:14px;color:${i.reply ? "var(--chg)" : "var(--ok)"}">${i.reply ? "↩" : "✓"}</span>
+        <span style="flex:1">${esc(i.text)} <span class="small dim"><code>${i.file}</code></span></span>
+        <span class="small" style="color:${i.reply ? "var(--chg)" : "var(--ok)"}">${i.reply ? "réponse" : "résolu"}</span></div>
+      ${i.reply ? `<div style="margin:4px 0 4px 22px;padding-left:8px;border-left:2px solid var(--chg)">${esc(i.reply)}</div>` : ""}
+      ${fold(excerpt(i) + (i.prev ? msgs(i.history) : msgs([["charlouze-dev-agent[bot]", `🤖 ${i.rank} ${i.text}`]])), i.prev ? i.history.length : 1)}</div>`;
+  const group = (title, rows) => rows ? `<h3 style="font-size:13px;margin:18px 0 4px" class="dim">${title}</h3>${rows}` : "";
+  const ths = LAYER.items.filter((i) => i.thread);
+  const resolved = RESOLVED.map((r) => `<div style="padding:6px 0;border-top:1px solid var(--line)"><span class="dim">✓ ${esc(r.text)} <code class="small">${r.file}</code></span>
+      ${fold(msgs(r.history), r.history.length)}</div>`).join("");
+  const body = LAYER.items.filter((i) => !i.thread && i.reply).map((i) => `<div style="padding:8px 0;border-top:1px solid var(--line)"><span style="color:var(--chg)">↩</span> dans le message : ${esc(i.text)}</div>`).join("");
+  return `<h2 style="margin:0 0 4px">Ta review de #${LAYER.pr} : ce qu'elle ajoute sur GitHub</h2>
+    <p class="dim small" style="margin-top:0">Pour changer un texte, dis-le à l'agent dans le fil.</p>
+    ${VariantC(sub).match(/<div class="box"><div class="who" style="margin-bottom:6px">Événement[\s\S]*?<\/div><\/div>/)[0]}
+    <div class="box"><div class="who">Message de la review <span class="badge">rédigé par l'agent</span></div>${md(sub.body)}</div>
+    ${group("Points de ce tour", ths.filter((i) => !i.prev).map(row).join(""))}
+    ${group("Fils d'une revue précédente, repris par le rework", ths.filter((i) => i.prev).map(row).join(""))}
+    ${group("Vérifications manuelles", LAYER.items.filter((i) => sub.checks.includes(i.text)).map((i) => `<div style="padding:8px 0;border-top:1px solid var(--line)"><span style="color:var(--ok)">☑</span> ${esc(i.text)} <span class="small dim">sera cochée</span></div>`).join(""))}
+    <details style="margin:18px 0"><summary class="dim small" style="cursor:pointer">Résolus lors d'une revue précédente (${RESOLVED.length}) : rien de neuf</summary>${resolved}</details>
+    <button class="primary" onclick="post()">Poster sous mon nom · ${evLabel[sub.posted].toLowerCase()}</button>`;
+}
+
+// ---------- câblage ----------
+const VARIANTS = { A: ["Aperçu GitHub complet", VariantA], B: ["Envoi automatique", VariantB], C: ["Seulement le neuf", VariantC], D: ["A réduit au neuf + événement de C", VariantD], E: ["D en lignes, par provenance", VariantE] };
+const keys = Object.keys(VARIANTS);
+let variant = new URLSearchParams(location.search).get("variant") ?? "E";
+if (!VARIANTS[variant]) variant = "E";
+function reset() { clearInterval(S.timer); const a = S.author, p = S.partial; Object.assign(S, JSON.parse(START), { author: a, partial: p }); }
+function go(d) {
+  variant = keys[(keys.indexOf(variant) + d + keys.length) % keys.length];
+  const u = new URL(location.href); u.searchParams.set("variant", variant); history.replaceState(null, "", u);
+  reset(); render();
+}
+function render() {
+  const sub = submission();
+  document.getElementById("side").innerHTML = `<b>bb</b> <span class="badge">charlouze/boutique</span><h4>Threads</h4>
+    <div class="t on">Revue guidée · pile #41</div><div class="t">Remises : run implement-spec</div>`;
+  const head = `<div class="head"><span>#41 ✓</span><span class="dim">›</span><b>#42 · 5 / 5 tranchés</b><span class="dim">›</span><span class="dim">#43</span>
+    <span style="margin-left:auto">${S.phase === "posted" ? "Élément 1 / 3 de #43" : `Soumettre la review de #${LAYER.pr}`}</span></div>`;
+  document.getElementById("app").innerHTML = head + `<div class="scroll">${S.phase === "posted" ? postedScreen() : VARIANTS[variant][1](sub)}</div>`;
+  document.getElementById("switcher").innerHTML = `<button onclick="go(-1)">←</button><b>${variant}</b> (${VARIANTS[variant][0]})<button onclick="go(1)">→</button>
+    <button onclick="reset();render()" title="Recommencer">↺</button>`;
+  const { allowed, posted, ...file } = sub;
+  document.getElementById("statepre").textContent = "fichier de soumission :\n" + JSON.stringify(file, null, 2);
+}
+addEventListener("keydown", (e) => {
+  if (e.target.closest("input,textarea,[contenteditable]")) return;
+  if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1);
+});
+render();
+</script>
+</body>
+</html>
