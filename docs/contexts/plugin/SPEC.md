@@ -14,7 +14,13 @@ Un message de l'agent est une série quand il se découpe entièrement au format
 
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
 
+Une question d'une série suivante qui porte le même titre qu'une question sans décision réglée la remplace.
+
 ### Réponses
+
+Une question a pour réponse, dans le premier message de l'humain qui suit sa série, hors message de discussion, le texte qui suit son numéro en début de ligne : le reste de cette ligne, ou les lignes suivantes jusqu'au prochain numéro. Le numéro peut s'écrire seul, `Q4`, en gras ou en citation.
+
+Une question est une décision réglée quand elle a une réponse qui n'est pas « en suspens ». Un message de l'humain dont une ligne commence par « Je reviens sur Qn » remplace la réponse de cette décision réglée.
 
 Tant que la dernière série du thread n'a pas de message de réponse, elle est la série en cours. Elle se montre dans le thread, au-dessus du composer, une question à la fois : une puce par question, répondue ou non, mène à l'écran de la question, qui montre son titre, son corps et sa recommandation.
 
@@ -31,3 +37,11 @@ Le composer reste disponible pendant toute la série en cours.
 Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est pré-rempli de « Sur Qn, pas encore une réponse : », et le message envoyé ainsi est un message de discussion.
 
 Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
+
+### Onglet Grilling
+
+L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
+
+Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée pré-remplit le composer de « Je reviens sur Qn : », sans l'envoyer.
+
+Série en cours montre les questions de la série en cours qui ont une réponse pas encore envoyée, avec cette réponse.

@@ -56,31 +56,57 @@ export interface GrillingInput {
   unsentAnswers?: unknown;
 }
 
+/** Une décision réglée : une question dont la réponse lue n'est pas « en suspens » (D9). */
+export interface SettledDecision {
+  seriesId: string;
+  number: number;
+  title: string;
+  /** La réponse lue dans le message de réponse, ou dans la dernière ligne « Je reviens sur Qn » qui la remplace. */
+  answer: string;
+  /** Le texte dont choisir la décision pré-remplit le composer : « Je reviens sur Qn : » (D19). */
+  revisitPrefix: string;
+}
+
 /**
- * La vue du grilling d'un thread : ses séries, dans l'ordre, et la série en cours.
+ * Une section de l'onglet Grilling, dans l'ordre de l'onglet (D18). Une section vide n'est jamais rendue.
+ * Les sections venues du fichier d'état s'ajoutent à cette union.
+ */
+export type TabSection =
+  | { kind: "settled"; decisions: SettledDecision[] }
+  /** Les questions de la série en cours qui ont une réponse non envoyée (D20). */
+  | { kind: "currentSeries"; questions: CurrentSeriesQuestion[] };
+
+/**
+ * La vue du grilling d'un thread : ses séries, dans l'ordre, la série en cours et les sections de l'onglet.
  * La série en cours est la dernière série, tant que son message de réponse ne la suit pas : `null` dès qu'il la suit,
  * ou quand le thread n'a pas de série.
  */
 export interface GrillingView {
   series: Series[];
   currentSeries: CurrentSeries | null;
+  tab: TabSection[];
 }
 
 /**
- * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5, D6, D12, D16).
+ * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5 à D9, D12, D16, D18 à D20).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
- * Le message de réponse de la dernière série est le premier message de l'humain qui la suit sans être un message
- * de discussion d'une de ses questions : `currentSeries` vaut alors `null`.
+ * Le message de réponse d'une série est le premier message de l'humain qui la suit sans être un message
+ * de discussion d'une de ses questions : ses réponses y sont lues, et `currentSeries` vaut `null` s'il suit la dernière.
  */
 export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
   const series: Series[] = [];
+  const settled: SettledDecision[] = [];
   let answered = false;
   let discussions = new Map<number, ThreadMessage[]>();
   // La discussion où vont les messages de l'agent : celle du dernier message de discussion, tant que la série est en cours.
   let openDiscussion: ThreadMessage[] | null = null;
   for (const message of messages) {
     if (message.author === "human") {
+      const lines = answerLines(message.text);
       const number = answered ? undefined : discussionMessageQuestion(series.at(-1), message.text);
+      const last = series.at(-1);
+      if (number === undefined && !answered && last !== undefined) settled.push(...settledDecisions(last, lines));
+      applyRevisits(settled, lines);
       if (number === undefined) {
         answered = true;
         openDiscussion = null;
@@ -96,6 +122,7 @@ export function readGrilling({ messages, unsentAnswers }: GrillingInput): Grilli
       openDiscussion?.push(message);
       continue;
     }
+    replaceAskedAgain(series, settled, questions);
     // Une série qui suit une discussion devient la série en cours : la dernière série l'emporte.
     series.push({ id: message.id, questions });
     answered = false;
@@ -103,10 +130,86 @@ export function readGrilling({ messages, unsentAnswers }: GrillingInput): Grilli
     openDiscussion = null;
   }
   const last = series.at(-1);
-  return {
-    series,
-    currentSeries: answered || last === undefined ? null : readCurrentSeries(last, unsentAnswers, discussions),
-  };
+  const currentSeries = answered || last === undefined ? null : readCurrentSeries(last, unsentAnswers, discussions);
+  return { series, currentSeries, tab: tabSections(settled, currentSeries) };
+}
+
+/** Les sections de l'onglet, dans son ordre ; chacune n'y entre que si elle a du contenu (D18). */
+function tabSections(settled: SettledDecision[], currentSeries: CurrentSeries | null): TabSection[] {
+  const unsent = currentSeries?.questions.filter((q) => q.unsentAnswer !== null) ?? [];
+  return [
+    ...(settled.length > 0 ? [{ kind: "settled" as const, decisions: settled }] : []),
+    ...(unsent.length > 0 ? [{ kind: "currentSeries" as const, questions: unsent }] : []),
+  ];
+}
+
+interface AnswerLine {
+  number: number;
+  /** Une ligne « Je reviens sur Qn », qui remplace la réponse d'une décision réglée (D9). */
+  revisit: boolean;
+  answer: string;
+}
+
+/** Le préfixe dont choisir une décision réglée pré-remplit le composer (D19) ; `ANSWER_LINE` le reconnaît. */
+const revisitPrefix = (number: number) => `Je reviens sur ${questionKey(number)} : `;
+/** Les débuts de ligne `Qn` suivis d'un non-chiffre, après `>`, espaces et `**`, ou `Je reviens sur Qn` (D8, D9). */
+const ANSWER_LINE = /^(?:\s|>|\*\*)*([Jj]e reviens sur\s+)?Q(\d+)(?!\d)(.*)$/;
+/** Ce qui précède la réponse sur la ligne de son numéro : `**` fermant, un titre ` - **…**` et `:`. */
+const ANSWER_LEAD = /^\**\s*(?:-\s*\*\*.*?\*\*)?\s*:?\s*/;
+const QUOTE = /^\s*>\s?/;
+
+/**
+ * Les lignes de réponse d'un message de l'humain (D8) : le reste de la ligne du numéro, ou, s'il est vide,
+ * les lignes suivantes jusqu'au prochain numéro, citations retirées.
+ */
+function answerLines(text: string): AnswerLine[] {
+  const found: (AnswerLine & { following: string[] })[] = [];
+  for (const line of text.split("\n")) {
+    const match = ANSWER_LINE.exec(line);
+    if (match === null) {
+      found.at(-1)?.following.push(line.replace(QUOTE, ""));
+      continue;
+    }
+    const [, revisit, number, rest] = match;
+    found.push({ number: Number(number), revisit: revisit !== undefined, answer: rest!.replace(ANSWER_LEAD, "").trim(), following: [] });
+  }
+  return found.map(({ following, ...line }) => ({ ...line, answer: line.answer || following.join("\n").trim() }));
+}
+
+const isSettled = (answer: string) => answer !== "" && !answer.toLowerCase().startsWith(deferred);
+
+/** Les décisions réglées par le message de réponse de `series` (D8, D9). */
+function settledDecisions(series: Series, lines: AnswerLine[]): SettledDecision[] {
+  const answers = new Map(lines.filter((line) => !line.revisit).map((line) => [line.number, line.answer]));
+  return series.questions.flatMap((question) => {
+    const answer = answers.get(question.number) ?? "";
+    if (!isSettled(answer)) return [];
+    const { number, title } = question;
+    return [{ seriesId: series.id, number, title, answer, revisitPrefix: revisitPrefix(number) }];
+  });
+}
+
+/**
+ * Remplace, dans `settled`, la réponse de chaque décision réglée qu'une ligne « Je reviens sur Qn » vise :
+ * la dernière réglée de ce numéro (D9). Une ligne « en suspens » la retire de `settled` ; une ligne vide ne fait rien.
+ */
+function applyRevisits(settled: SettledDecision[], lines: AnswerLine[]): void {
+  for (const line of lines.filter((l) => l.revisit)) {
+    const at = settled.map((decision) => decision.number).lastIndexOf(line.number);
+    if (at === -1 || line.answer === "") continue;
+    if (isSettled(line.answer)) settled[at] = { ...settled[at]!, answer: line.answer };
+    else settled.splice(at, 1);
+  }
+}
+
+/** Retire des séries de `series` les questions sans décision réglée que `asked` repose sous le même titre (D7). */
+function replaceAskedAgain(series: Series[], settled: SettledDecision[], asked: Question[]): void {
+  const titles = new Set(asked.map((q) => q.title));
+  for (const earlier of series) {
+    earlier.questions = earlier.questions.filter(
+      (q) => !titles.has(q.title) || settled.some((d) => d.seriesId === earlier.id && d.number === q.number),
+    );
+  }
 }
 
 /** Le préfixe d'un message de discussion de la question `number` (D15) ; `DISCUSSION_PREFIX` le reconnaît. */
