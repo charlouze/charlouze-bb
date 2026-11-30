@@ -1,5 +1,6 @@
 // Le lecteur du grilling : pur, sans rien de bb. Il lit les messages du thread et rend la vue du grilling.
-// Il tient aussi la forme sous laquelle les réponses non envoyées sont stockées : elle n'est décrite qu'ici.
+// Il tient aussi la forme sous laquelle les réponses non envoyées sont stockées, et le schéma du fichier d'état :
+// ils ne sont décrits qu'ici.
 import { z } from "zod";
 
 export interface ThreadMessage {
@@ -40,6 +41,8 @@ export interface CurrentSeriesQuestion extends Question {
    * suivi des messages de l'agent qui lui répondent.
    */
   discussion: ThreadMessage[];
+  /** Les sous-questions suggérées par le fichier d'état, chacune avec son message prêt à envoyer (D17). */
+  suggestedSubQuestions: SuggestedSubQuestion[];
 }
 
 export interface CurrentSeries {
@@ -54,7 +57,72 @@ export interface GrillingInput {
   messages: ThreadMessage[];
   /** Les réponses non envoyées telles que stockées, sans garantie de forme. */
   unsentAnswers?: unknown;
+  /** Le contenu du fichier d'état, ou rien quand il est absent ; sans garantie de forme. */
+  stateFileContent?: string | null;
 }
+
+/**
+ * Le schéma du fichier d'état (D22), dont le lecteur est le seul propriétaire : la consigne en est tirée.
+ * Les questions posées et leurs réponses n'y sont pas : le transcript seul en fait foi (D23).
+ */
+// Les champs inconnus sont ignorés, pas refusés : un ajout de l'agent ne coûte pas tout le fichier.
+const stateFileSchema = z.object({
+  version: z.literal(1),
+  pending: z
+    .array(
+      z.object({
+        title: z.string().describe("Le titre de la question, tel qu'elle sera posée."),
+        waitsFor: z.string().describe("Ce qu'elle attend : « Q3 », « exploration : … »."),
+      }),
+    )
+    .default([])
+    .describe("Les questions en attente : celles que tu ne peux pas encore poser."),
+  terms: z
+    .array(
+      z.object({
+        name: z.string(),
+        definition: z.string(),
+        avoid: z.array(z.string()).default([]).describe("Les mots à éviter pour ce terme."),
+        status: z.enum(["agreed", "discussed"]).describe("« agreed » une fois réglé, « discussed » tant qu'il est discuté."),
+      }),
+    )
+    .default([])
+    .describe("Les termes du glossaire, réglés ou en discussion."),
+  adrs: z
+    .array(z.object({ title: z.string(), summary: z.string() }))
+    .default([])
+    .describe("Les ADR proposées."),
+  suggestedSubQuestions: z
+    .record(z.string(), z.array(z.string()))
+    .default({})
+    .describe("Pour une question de la série en cours, par son numéro (« Q5 »), des sous-questions pour en discuter."),
+});
+type StateFile = z.infer<typeof stateFileSchema>;
+
+/** Le schéma du fichier d'état, en JSON Schema, que la consigne donne à l'agent. */
+export const stateFileSchemaText = JSON.stringify(z.toJSONSchema(stateFileSchema, { io: "input" }), null, 2);
+
+const NO_STATE_FILE: StateFile = { version: 1, pending: [], terms: [], adrs: [], suggestedSubQuestions: {} };
+
+/** Le fichier d'état lu ; un fichier absent, illisible ou d'une version inconnue vaut un fichier vide. */
+function parseStateFile(content: string | null | undefined): StateFile {
+  if (content == null) return NO_STATE_FILE;
+  try {
+    return stateFileSchema.safeParse(JSON.parse(content)).data ?? NO_STATE_FILE;
+  } catch {
+    return NO_STATE_FILE;
+  }
+}
+
+/** Une sous-question suggérée et le message de discussion de sa question qui la reprend (D17). */
+export interface SuggestedSubQuestion {
+  text: string;
+  message: string;
+}
+
+export type PendingQuestion = StateFile["pending"][number];
+export type Term = StateFile["terms"][number];
+export type Adr = StateFile["adrs"][number];
 
 /** Une décision réglée : une question dont la réponse lue n'est pas « en suspens » (D9). */
 export interface SettledDecision {
@@ -69,12 +137,15 @@ export interface SettledDecision {
 
 /**
  * Une section de l'onglet Grilling, dans l'ordre de l'onglet (D18). Une section vide n'est jamais rendue.
- * Les sections venues du fichier d'état s'ajoutent à cette union.
+ * En attente, Termes et ADR viennent du fichier d'état seul (D21).
  */
 export type TabSection =
   | { kind: "settled"; decisions: SettledDecision[] }
   /** Les questions de la série en cours qui ont une réponse non envoyée (D20). */
-  | { kind: "currentSeries"; questions: CurrentSeriesQuestion[] };
+  | { kind: "currentSeries"; questions: CurrentSeriesQuestion[] }
+  | { kind: "pending"; questions: PendingQuestion[] }
+  | { kind: "terms"; terms: Term[] }
+  | { kind: "adrs"; adrs: Adr[] };
 
 /**
  * La vue du grilling d'un thread : ses séries, dans l'ordre, la série en cours et les sections de l'onglet.
@@ -88,12 +159,13 @@ export interface GrillingView {
 }
 
 /**
- * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5 à D9, D12, D16, D18 à D20).
+ * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5 à D9, D12, D16 à D23).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
  * Le message de réponse d'une série est le premier message de l'humain qui la suit sans être un message
  * de discussion d'une de ses questions : ses réponses y sont lues, et `currentSeries` vaut `null` s'il suit la dernière.
  */
-export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
+export function readGrilling({ messages, unsentAnswers, stateFileContent }: GrillingInput): GrillingView {
+  const stateFile = parseStateFile(stateFileContent);
   const series: Series[] = [];
   const settled: SettledDecision[] = [];
   let answered = false;
@@ -130,16 +202,20 @@ export function readGrilling({ messages, unsentAnswers }: GrillingInput): Grilli
     openDiscussion = null;
   }
   const last = series.at(-1);
-  const currentSeries = answered || last === undefined ? null : readCurrentSeries(last, unsentAnswers, discussions);
-  return { series, currentSeries, tab: tabSections(settled, currentSeries) };
+  const currentSeries =
+    answered || last === undefined ? null : readCurrentSeries(last, unsentAnswers, discussions, stateFile);
+  return { series, currentSeries, tab: tabSections(settled, currentSeries, stateFile) };
 }
 
-/** Les sections de l'onglet, dans son ordre ; chacune n'y entre que si elle a du contenu (D18). */
-function tabSections(settled: SettledDecision[], currentSeries: CurrentSeries | null): TabSection[] {
+/** Les sections de l'onglet, dans son ordre ; chacune n'y entre que si elle a du contenu (D18, D21). */
+function tabSections(settled: SettledDecision[], currentSeries: CurrentSeries | null, stateFile: StateFile): TabSection[] {
   const unsent = currentSeries?.questions.filter((q) => q.unsentAnswer !== null) ?? [];
   return [
     ...(settled.length > 0 ? [{ kind: "settled" as const, decisions: settled }] : []),
     ...(unsent.length > 0 ? [{ kind: "currentSeries" as const, questions: unsent }] : []),
+    ...(stateFile.pending.length > 0 ? [{ kind: "pending" as const, questions: stateFile.pending }] : []),
+    ...(stateFile.terms.length > 0 ? [{ kind: "terms" as const, terms: stateFile.terms }] : []),
+    ...(stateFile.adrs.length > 0 ? [{ kind: "adrs" as const, adrs: stateFile.adrs }] : []),
   ];
 }
 
@@ -257,14 +333,22 @@ function readCurrentSeries(
   series: Series,
   unsentAnswers: unknown,
   discussions: Map<number, ThreadMessage[]>,
+  stateFile: StateFile,
 ): CurrentSeries {
   const stored = storedAnswers(unsentAnswers, series.id);
-  const questions = series.questions.map((question) => ({
-    ...question,
-    unsentAnswer: stored[questionKey(question.number)] ?? null,
-    discussionPrefix: discussionPrefix(question.number),
-    discussion: discussions.get(question.number) ?? [],
-  }));
+  const questions = series.questions.map((question) => {
+    const prefix = discussionPrefix(question.number);
+    const key = questionKey(question.number);
+    // Object.hasOwn : une question n'hérite pas des sous-questions d'une clé du prototype.
+    const suggested = Object.hasOwn(stateFile.suggestedSubQuestions, key) ? stateFile.suggestedSubQuestions[key]! : [];
+    return {
+      ...question,
+      unsentAnswer: stored[key] ?? null,
+      discussionPrefix: prefix,
+      discussion: discussions.get(question.number) ?? [],
+      suggestedSubQuestions: suggested.map((text) => ({ text, message: `${prefix}${text}` })),
+    };
+  });
   return {
     id: series.id,
     questions,

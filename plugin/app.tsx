@@ -7,11 +7,15 @@ import { VIEW_CHANGED } from "./channel";
 import type { rpcContract } from "./server";
 import {
   questionKey,
+  type Adr,
   type Answer,
   type CurrentSeries,
   type CurrentSeriesQuestion,
   type GrillingView,
+  type PendingQuestion,
   type SettledDecision,
+  type SuggestedSubQuestion,
+  type Term,
 } from "./grilling/reader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -65,24 +69,31 @@ function SeriesBanner() {
     }
   };
 
-  const send = async () => {
+  /** Envoie `text` tel quel par le composer, puis `after` une fois le message parti. */
+  const submit = async (text: string, after?: () => Promise<unknown>) => {
     setSending(true);
     try {
-      composer.replace({ text: series.answerMessage, mentions: [] });
+      composer.replace({ text, mentions: [] });
       await composer.submit();
-      await rpc.call("clearSeries", { threadId, seriesId: series.id });
+      await after?.();
     } catch (cause) {
       reportError(cause);
     } finally {
       setSending(false);
     }
   };
+  const send = () => submit(series.answerMessage, () => rpc.call("clearSeries", { threadId, seriesId: series.id }));
 
   return (
     <div className="flex flex-col gap-3 p-3 text-sm">
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
       <Discussion question={question} />
+      <SuggestedSubQuestions
+        question={question}
+        disabled={sending}
+        onChoose={(suggested) => void submit(suggested.message)}
+      />
       <AnswerForm key={`${series.id}/${question.number}`} question={question} onAnswer={(value) => void answer(value)} />
       <div>
         <Button
@@ -169,6 +180,37 @@ function Discussion({ question }: { question: CurrentSeriesQuestion }) {
   );
 }
 
+/** Les sous-questions suggérées : en choisir une envoie le message de discussion que donne la vue (D17). */
+function SuggestedSubQuestions({
+  question,
+  disabled,
+  onChoose,
+}: {
+  question: CurrentSeriesQuestion;
+  disabled: boolean;
+  onChoose: (suggested: SuggestedSubQuestion) => void;
+}) {
+  if (question.suggestedSubQuestions.length === 0) return null;
+  return (
+    <ul aria-label={`Sous-questions suggérées pour ${questionKey(question.number)}`} className="flex flex-wrap gap-1.5">
+      {question.suggestedSubQuestions.map((suggested) => (
+        <li key={suggested.text}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={disabled}
+            onClick={() => onChoose(suggested)}
+            className="h-auto whitespace-normal py-1 text-left"
+          >
+            {suggested.text}
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** « Oui » ou une réponse libre ; le texte libre repart vide à chaque question (la clé du parent le remonte). */
 function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; onAnswer: (answer: Answer) => void }) {
   const [freeText, setFreeText] = useState("");
@@ -222,6 +264,12 @@ function GrillingTab({ threadId }: { threadId: string }) {
             return <SettledSection key={section.kind} decisions={section.decisions} />;
           case "currentSeries":
             return <CurrentSeriesSection key={section.kind} questions={section.questions} />;
+          case "pending":
+            return <PendingSection key={section.kind} questions={section.questions} />;
+          case "terms":
+            return <TermsSection key={section.kind} terms={section.terms} />;
+          case "adrs":
+            return <AdrsSection key={section.kind} adrs={section.adrs} />;
         }
       })}
     </div>
@@ -263,6 +311,52 @@ function CurrentSeriesSection({ questions }: { questions: CurrentSeriesQuestion[
             title={question.title}
             answer={question.unsentAnswer === null ? "" : answerText(question.unsentAnswer)}
           />
+        </li>
+      ))}
+    </TabSectionList>
+  );
+}
+
+/** En attente : chaque question en attente et ce qu'elle attend (D21). */
+function PendingSection({ questions }: { questions: PendingQuestion[] }) {
+  return (
+    <TabSectionList title="En attente">
+      {questions.map((question, index) => (
+        <li key={index} className="px-2 py-1">
+          <span className="font-medium">{question.title}</span>
+          <span className="block text-muted-foreground">attend {question.waitsFor}</span>
+        </li>
+      ))}
+    </TabSectionList>
+  );
+}
+
+/** Termes : chaque terme avec sa définition, réglé ou en discussion (D21). */
+function TermsSection({ terms }: { terms: Term[] }) {
+  return (
+    <TabSectionList title="Termes">
+      {terms.map((term, index) => (
+        <li key={index} className="px-2 py-1">
+          <span className="font-medium">{term.name}</span>{" "}
+          <span className="text-xs text-muted-foreground">{term.status === "agreed" ? "réglé" : "en discussion"}</span>
+          <span className="block">{term.definition}</span>
+          {term.avoid.length === 0 ? null : (
+            <span className="block text-muted-foreground">À éviter : {term.avoid.join(", ")}</span>
+          )}
+        </li>
+      ))}
+    </TabSectionList>
+  );
+}
+
+/** ADR : chaque ADR proposée (D21). */
+function AdrsSection({ adrs }: { adrs: Adr[] }) {
+  return (
+    <TabSectionList title="ADR">
+      {adrs.map((adr, index) => (
+        <li key={index} className="px-2 py-1">
+          <span className="font-medium">{adr.title}</span>
+          <span className="block text-muted-foreground">{adr.summary}</span>
         </li>
       ))}
     </TabSectionList>

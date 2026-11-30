@@ -6,6 +6,8 @@ Le plugin met en lumière dans bb le flux que mène le framework : il le montre 
 
 Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR. Le framework fonctionne sans le plugin comme dans Claude Code.
 
+Le plugin ne sert que dans les threads bb du provider claude-code. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread et le fichier d'état, et ne parle à l'agent que par des messages ordinaires du thread.
+
 ## Grilling
 
 ### Séries
@@ -38,6 +40,8 @@ Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est p
 
 Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
 
+L'écran d'une question montre ses sous-questions suggérées, quand le fichier d'état en donne. En choisir une envoie un message de discussion de cette question qui la reprend.
+
 ### Onglet Grilling
 
 L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
@@ -45,3 +49,11 @@ L'onglet « Grilling » du panneau du thread apparaît avec la première série.
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée pré-remplit le composer de « Je reviens sur Qn : », sans l'envoyer.
 
 Série en cours montre les questions de la série en cours qui ont une réponse pas encore envoyée, avec cette réponse.
+
+En attente montre chaque question en attente et ce qu'elle attend, Termes chaque terme avec sa définition, réglé ou en discussion, et ADR chaque ADR proposée. Ces trois sections viennent du fichier d'état seul.
+
+### Fichier d'état
+
+Le plugin demande à l'agent de tout thread claude-code de tenir, quand il mène un grilling, un fichier d'état dans le stockage du thread : les questions en attente et ce que chacune attend, les termes réglés ou en discussion, les ADR proposées, et les sous-questions suggérées de chaque question de la série en cours.
+
+Le fichier d'état ne reprend ni les questions posées ni leurs réponses : le transcript seul en fait foi. Seul le plugin le lit : ni le framework ni `/to-spec` n'en dépendent.

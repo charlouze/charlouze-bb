@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { readGrilling, withUnsentAnswer, type ThreadMessage } from "./reader";
+import { readGrilling, stateFileSchemaText, withUnsentAnswer, type ThreadMessage } from "./reader";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -534,5 +534,94 @@ describe("sections de l'onglet", () => {
     expect(current.kind === "currentSeries" && current.questions.map((q) => [q.number, q.unsentAnswer])).toEqual([
       [19, { kind: "free", text: "Plugin" }],
     ]);
+  });
+});
+
+describe("fichier d'état", () => {
+  const series = agent("816", fixture("series-3.assistant.txt"));
+  const stateFileContent = JSON.stringify({
+    version: 1,
+    pending: [{ title: "Le nom de l'onglet", waitsFor: "Q18" }],
+    terms: [
+      { name: "Série", definition: "Les questions posées en un message.", avoid: ["round"], status: "agreed" },
+      { name: "Palier", definition: "Une étape du branchement.", status: "discussed" },
+    ],
+    adrs: [{ title: "Le plugin se branche par ses instructions", summary: "Sans outil ni changement du framework." }],
+    suggestedSubQuestions: { Q18: ["Pourquoi un seul contexte ?"], Q99: ["Hors série"] },
+  });
+
+  it("ajoute En attente, Termes et ADR, dans cet ordre, après les sections du transcript", () => {
+    const view = readGrilling({ messages: [series], unsentAnswers: { "816": { Q17: { kind: "yes" } } }, stateFileContent });
+
+    expect(view.tab).toEqual([
+      expect.objectContaining({ kind: "currentSeries" }),
+      { kind: "pending", questions: [{ title: "Le nom de l'onglet", waitsFor: "Q18" }] },
+      {
+        kind: "terms",
+        terms: [
+          { name: "Série", definition: "Les questions posées en un message.", avoid: ["round"], status: "agreed" },
+          { name: "Palier", definition: "Une étape du branchement.", avoid: [], status: "discussed" },
+        ],
+      },
+      {
+        kind: "adrs",
+        adrs: [{ title: "Le plugin se branche par ses instructions", summary: "Sans outil ni changement du framework." }],
+      },
+    ]);
+  });
+
+  it("masque les sections vides du fichier, qui peut omettre ses champs vides et en ajouter d'inconnus", () => {
+    const view = readGrilling({
+      messages: [series],
+      stateFileContent: JSON.stringify({ version: 1, adrs: [{ title: "A", summary: "B", status: "proposée" }], notes: "…" }),
+    });
+
+    expect(view.tab).toEqual([{ kind: "adrs", adrs: [{ title: "A", summary: "B" }] }]);
+  });
+
+  it.each([
+    ["absent", undefined],
+    ["vide", null],
+    ["qui n'est pas du JSON", "{ version: 1,"],
+    ["d'une version inconnue", JSON.stringify({ version: 2, pending: [{ title: "T", waitsFor: "Q1" }] })],
+    ["sans version", JSON.stringify({ pending: [{ title: "T", waitsFor: "Q1" }] })],
+    ["de forme invalide", JSON.stringify({ version: 1, pending: "Q1" })],
+  ])("traite comme absent un fichier %s", (_, file) => {
+    const view = readGrilling({ messages: [series], stateFileContent: file });
+
+    expect(view.tab).toEqual([]);
+    expect(view.currentSeries?.questions.every((q) => q.suggestedSubQuestions.length === 0)).toBe(true);
+  });
+
+  it("rattache les sous-questions suggérées à leur question de la série en cours, et ignore les autres", () => {
+    const view = readGrilling({ messages: [series], stateFileContent });
+
+    expect(view.currentSeries?.questions.map((q) => [q.number, q.suggestedSubQuestions])).toEqual([
+      [17, []],
+      [
+        18,
+        [{ text: "Pourquoi un seul contexte ?", message: "Sur Q18, pas encore une réponse : Pourquoi un seul contexte ?" }],
+      ],
+      [19, []],
+    ]);
+  });
+
+  it("relit en message de discussion de sa question le message d'une sous-question suggérée", () => {
+    const suggested = readGrilling({ messages: [series], stateFileContent }).currentSeries!.questions[1]!.suggestedSubQuestions[0]!;
+    const view = readGrilling({ messages: [series, human("817", suggested.message), agent("818", "Parce que…")], stateFileContent });
+
+    expect(view.currentSeries?.id).toBe("816");
+    expect(view.currentSeries?.questions[1]!.discussion).toEqual([
+      human("817", "Pourquoi un seul contexte ?"),
+      agent("818", "Parce que…"),
+    ]);
+  });
+
+  it("décrit son schéma en JSON Schema, la version seule requise", () => {
+    const schema = JSON.parse(stateFileSchemaText);
+
+    expect(schema.properties.version).toMatchObject({ const: 1 });
+    expect(Object.keys(schema.properties)).toEqual(["version", "pending", "terms", "adrs", "suggestedSubQuestions"]);
+    expect(schema.required).toEqual(["version"]);
   });
 });
