@@ -1,0 +1,9 @@
+# Le plugin se branche sur le framework par ses instructions et un fichier d'état interne
+
+Le plugin bb met en lumière le flux du framework (charlouze-skills et mattpocock-skills) sans enregistrer d'outil et sans changer le framework. Il lit dans le transcript ce que les skills y écrivent dans un format qu'elles imposent. Pour le reste, il injecte une consigne qui fait tenir à l'agent un fichier d'état dans le stockage du thread. Il parle à l'agent par des messages ordinaires. Le framework reste ainsi utilisable tel quel dans Claude Code natif, et ne porte aucun besoin propre à bb.
+
+## Considered Options
+
+- Des outils du plugin que les skills appelleraient : ils imposent de changer le framework, et le fichier d'état comme les messages ordinaires les rendent inutiles.
+- L'observation passive du journal du thread seule : fragile, et elle ne donne ni l'attente, ni les termes, ni la présentation riche que le texte ne contient pas.
+- Un fichier d'état porté par le framework : le framework resterait chargé d'un besoin propre à bb.

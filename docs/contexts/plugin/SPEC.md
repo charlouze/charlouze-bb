@@ -1,0 +1,27 @@
+# Plugin
+
+## Boundary
+
+Le plugin met en lumière dans bb le flux que mène le framework : il le montre et facilite les réponses de l'humain, sans mener le flux lui-même. Il couvre le grilling.
+
+Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR. Le framework fonctionne sans le plugin comme dans Claude Code.
+
+## Grilling
+
+### Séries
+
+Un message de l'agent est une série quand il se découpe entièrement au format des séries de `grilling` : des questions `❓ **Qn** - **titre** : corps`, chacune suivie de sa recommandation `➡️ …`, séparées par `---`. Le message peut s'ouvrir sur un texte avant la première question et se clore sur un texte après la dernière recommandation. La première série d'un thread y ouvre le grilling, quelle que soit la façon dont il a été lancé.
+
+Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
+
+### Réponses
+
+Tant que la dernière série du thread n'a pas de message de réponse, elle est la série en cours. Elle se montre dans le thread, au-dessus du composer, une question à la fois : une puce par question, répondue ou non, mène à l'écran de la question, qui montre son titre, son corps et sa recommandation.
+
+L'humain répond à une question de la série en cours par « Oui », qui accepte sa recommandation, ou par une réponse libre, et peut changer cette réponse jusqu'à l'envoi.
+
+« Envoyer la série » envoie un seul message ordinaire, une ligne par question de la série dans son ordre, au format `Qn : <réponse>`, « Oui » s'écrivant `oui`. Une question sans réponse y part « en suspens ». L'envoi est possible dès qu'une question a une réponse, et le bouton indique combien en ont une.
+
+Les réponses données et pas encore envoyées sont conservées pour le thread, rechargement et changement de thread compris, jusqu'à l'envoi de la série.
+
+Le composer reste disponible pendant toute la série en cours.
