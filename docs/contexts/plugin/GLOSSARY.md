@@ -48,3 +48,8 @@ _Code_: `currentSeries`, « Série en cours » dans l'interface
 **Message de réponse** :
 Le message par lequel l'humain répond à une série.
 _Code_: `answerMessage`
+
+**Message de discussion** :
+Un message de l'humain sur une question, qui n'y répond pas encore.
+_Avoid_: sous-conversation
+_Code_: `discussionMessage`

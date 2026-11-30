@@ -25,3 +25,9 @@ L'humain répond à une question de la série en cours par « Oui », qui accept
 Les réponses données et pas encore envoyées sont conservées pour le thread, rechargement et changement de thread compris, jusqu'à l'envoi de la série.
 
 Le composer reste disponible pendant toute la série en cours.
+
+### Discussion d'une question
+
+Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est pré-rempli de « Sur Qn, pas encore une réponse : », et le message envoyé ainsi est un message de discussion.
+
+Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.

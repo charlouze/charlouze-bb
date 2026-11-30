@@ -75,7 +75,20 @@ function SeriesBanner() {
     <div className="flex flex-col gap-3 p-3 text-sm">
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
+      <Discussion question={question} />
       <AnswerForm key={`${series.id}/${question.number}`} question={question} onAnswer={(value) => void answer(value)} />
+      <div>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            composer.replace({ text: question.discussionPrefix, mentions: [] });
+            composer.focus();
+          }}
+        >
+          Discuter
+        </Button>
+      </div>
       <SendBar series={series} sending={sending} onSend={() => void send()} />
     </div>
   );
@@ -127,6 +140,24 @@ function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
           Ta réponse : <span className="text-foreground">{answerText(question.unsentAnswer)}</span>
         </p>
       )}
+    </section>
+  );
+}
+
+/** La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent. */
+function Discussion({ question }: { question: CurrentSeriesQuestion }) {
+  if (question.discussion.length === 0) return null;
+  return (
+    <section
+      aria-label={`Discussion de ${questionKey(question.number)}`}
+      className="flex max-h-60 flex-col gap-2 overflow-y-auto border-t pt-2"
+    >
+      {question.discussion.map((message) => (
+        <div key={message.id} className={message.author === "human" ? "text-muted-foreground" : undefined}>
+          <span className="text-xs font-medium">{message.author === "human" ? "Toi" : "Agent"}</span>
+          <Markdown content={message.text} />
+        </div>
+      ))}
     </section>
   );
 }

@@ -33,6 +33,13 @@ export const questionKey = (number: number) => `Q${number}`;
 export interface CurrentSeriesQuestion extends Question {
   /** La réponse non envoyée, ou `null` tant qu'il n'y en a pas : la question partira « en suspens ». */
   unsentAnswer: Answer | null;
+  /** Le texte dont « Discuter » pré-remplit le composer : le préfixe d'un message de discussion (D15). */
+  discussionPrefix: string;
+  /**
+   * La discussion de la question, dans l'ordre (D16) : chaque message de discussion, sans son préfixe,
+   * suivi des messages de l'agent qui lui répondent.
+   */
+  discussion: ThreadMessage[];
 }
 
 export interface CurrentSeries {
@@ -51,7 +58,7 @@ export interface GrillingInput {
 
 /**
  * La vue du grilling d'un thread : ses séries, dans l'ordre, et la série en cours.
- * La série en cours est la dernière série, tant qu'aucun message de l'humain ne la suit : `null` dès qu'il y en a un,
+ * La série en cours est la dernière série, tant que son message de réponse ne la suit pas : `null` dès qu'il la suit,
  * ou quand le thread n'a pas de série.
  */
 export interface GrillingView {
@@ -60,25 +67,59 @@ export interface GrillingView {
 }
 
 /**
- * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5, D6, D12).
+ * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5, D6, D12, D16).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
- * `currentSeries` vaut `null` dès qu'un message de l'humain suit la dernière série.
+ * Le message de réponse de la dernière série est le premier message de l'humain qui la suit sans être un message
+ * de discussion d'une de ses questions : `currentSeries` vaut alors `null`.
  */
 export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
   const series: Series[] = [];
   let answered = false;
+  let discussions = new Map<number, ThreadMessage[]>();
+  // La discussion où vont les messages de l'agent : celle du dernier message de discussion, tant que la série est en cours.
+  let openDiscussion: ThreadMessage[] | null = null;
   for (const message of messages) {
     if (message.author === "human") {
-      answered = true;
+      const number = answered ? undefined : discussionMessageQuestion(series.at(-1), message.text);
+      if (number === undefined) {
+        answered = true;
+        openDiscussion = null;
+        continue;
+      }
+      openDiscussion = discussions.get(number) ?? [];
+      discussions.set(number, openDiscussion);
+      openDiscussion.push({ ...message, text: message.text.replace(DISCUSSION_PREFIX, "") });
       continue;
     }
     const questions = splitSeries(message.text);
-    if (questions === null) continue;
+    if (questions === null) {
+      openDiscussion?.push(message);
+      continue;
+    }
+    // Une série qui suit une discussion devient la série en cours : la dernière série l'emporte.
     series.push({ id: message.id, questions });
     answered = false;
+    discussions = new Map();
+    openDiscussion = null;
   }
   const last = series.at(-1);
-  return { series, currentSeries: answered || last === undefined ? null : readCurrentSeries(last, unsentAnswers) };
+  return {
+    series,
+    currentSeries: answered || last === undefined ? null : readCurrentSeries(last, unsentAnswers, discussions),
+  };
+}
+
+/** Le préfixe d'un message de discussion de la question `number` (D15) ; `DISCUSSION_PREFIX` le reconnaît. */
+const discussionPrefix = (number: number) => `Sur ${questionKey(number)}, pas encore une réponse : `;
+const DISCUSSION_PREFIX = /^\s*Sur Q(\d+), pas encore une réponse :\s*/;
+
+/**
+ * Le numéro de la question de `series` dont le texte est un message de discussion, ou `undefined` :
+ * un message qui ne s'ouvre pas sur le préfixe, ou qui discute une question absente de la série, n'en est pas un.
+ */
+function discussionMessageQuestion(series: Series | undefined, text: string): number | undefined {
+  const number = Number(DISCUSSION_PREFIX.exec(text)?.[1]);
+  return series?.questions.some((q) => q.number === number) ? number : undefined;
 }
 
 /**
@@ -109,11 +150,17 @@ function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer
   );
 }
 
-function readCurrentSeries(series: Series, unsentAnswers: unknown): CurrentSeries {
+function readCurrentSeries(
+  series: Series,
+  unsentAnswers: unknown,
+  discussions: Map<number, ThreadMessage[]>,
+): CurrentSeries {
   const stored = storedAnswers(unsentAnswers, series.id);
   const questions = series.questions.map((question) => ({
     ...question,
     unsentAnswer: stored[questionKey(question.number)] ?? null,
+    discussionPrefix: discussionPrefix(question.number),
+    discussion: discussions.get(question.number) ?? [],
   }));
   return {
     id: series.id,
