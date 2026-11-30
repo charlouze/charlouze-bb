@@ -20,7 +20,7 @@ Un message de l'agent qui contient le début d'une question au format des série
 
 ### Réponses
 
-Les séries de l'agent qui se suivent sans message de l'humain entre elles forment la série en cours, tant que la dernière n'a pas de message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place.
+Les séries de l'agent qui se suivent sans message de réponse entre elles forment la série en cours, jusqu'à son message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place.
 
 La série en cours se montre dans le thread, au-dessus du composer, une question à la fois : une puce par question, répondue ou non, mène à l'écran de la question, qui montre son titre, son corps et sa recommandation.
 
@@ -31,3 +31,11 @@ L'humain répond à une question de la série en cours par « Oui », qui accept
 Les réponses données et pas encore envoyées sont conservées pour le thread, rechargement, changement de thread et arrivée d'une série suivante compris, jusqu'à l'envoi de la série. Une question remplacée perd la réponse donnée à celle qu'elle remplace.
 
 Le composer reste disponible pendant toute la série en cours.
+
+### Discussion d'une question
+
+Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est pré-rempli de « Sur Qn, pas encore une réponse : », et le message envoyé ainsi est un message de discussion.
+
+Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain ou à la prochaine série, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
+
+Un message de discussion ne ferme pas la série en cours, même quand sa question n'y figure pas : une série qui le suit la rejoint. Quand sa question n'y figure pas, ni lui ni les messages de l'agent qui le suivent n'appartiennent à une question. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
