@@ -1,12 +1,27 @@
-// L'app du plugin Grilling : la série en cours, en bannière au-dessus du composer.
+// L'app du plugin Grilling : la série en cours, en bannière au-dessus du composer, et l'onglet Grilling du panneau du thread.
 // Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Markdown, definePluginApp, useBbContext, useComposer, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  Markdown,
+  definePluginApp,
+  experimental_useAppPanel,
+  useBbContext,
+  useComposer,
+  useRealtime,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
 import { sendText } from "./composer";
 import type { rpcContract } from "./server";
-import { questionKey, type Answer, type CurrentSeries, type CurrentSeriesQuestion, type GrillingView } from "./grilling/reader";
+import {
+  questionKey,
+  type Answer,
+  type CurrentSeries,
+  type CurrentSeriesQuestion,
+  type GrillingView,
+  type SettledDecision,
+} from "./grilling/reader";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -255,10 +270,104 @@ function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: 
   );
 }
 
+/** L'onglet Grilling : une section par entrée de `view.tab`, dans son ordre ; le lecteur a déjà retiré les vides. */
+function GrillingTab({ threadId }: { threadId: string }) {
+  const { view } = useGrillingView(threadId);
+  return (
+    <div className="flex flex-col gap-4 text-sm">
+      {view?.tab.map((section) => {
+        switch (section.kind) {
+          case "settled":
+            return <SettledSection key={section.kind} decisions={section.decisions} />;
+          case "currentSeries":
+            return <CurrentSeriesSection key={section.kind} questions={section.questions} />;
+        }
+      })}
+    </div>
+  );
+}
+
+/**
+ * Réglé : choisir une décision pré-remplit le composer du texte que donne la vue, sans l'envoyer (D19), et, sur mobile,
+ * ferme le panneau pour le montrer.
+ */
+function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
+  const composer = useComposer();
+  const panel = experimental_useAppPanel();
+  return (
+    <TabSectionList title="Réglé">
+      {decisions.map((decision) => (
+        <li key={`${decision.seriesId}/${decision.number}`}>
+          <button
+            type="button"
+            onClick={() => {
+              composer.replace({ text: decision.revisitPrefix, mentions: [] });
+              // Sur mobile, le panneau couvre le thread : le fermer met le composer sous les yeux (même seuil que max-md).
+              if (window.matchMedia("(width < 48rem)").matches) panel.close();
+              composer.focus();
+            }}
+            title={`Revenir sur ${questionKey(decision.number)}`}
+            className="w-full rounded-md px-2 py-1 text-left hover:bg-muted"
+          >
+            <TabEntry number={decision.number} title={decision.title} answer={decision.answer} />
+          </button>
+        </li>
+      ))}
+    </TabSectionList>
+  );
+}
+
+/** Série en cours : les questions qui ont une réponse pas encore envoyée, avec cette réponse (D20). */
+function CurrentSeriesSection({ questions }: { questions: CurrentSeriesQuestion[] }) {
+  return (
+    <TabSectionList title="Série en cours">
+      {questions.map((question) => (
+        <li key={question.number} className="px-2 py-1">
+          <TabEntry
+            number={question.number}
+            title={question.title}
+            answer={question.unsentAnswer === null ? "" : answerText(question.unsentAnswer)}
+          />
+        </li>
+      ))}
+    </TabSectionList>
+  );
+}
+
+function TabSectionList({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section aria-label={title} className="flex flex-col gap-1">
+      <h3 className="font-semibold">{title}</h3>
+      <ul className="flex flex-col">{children}</ul>
+    </section>
+  );
+}
+
+function TabEntry({ number, title, answer }: { number: number; title: string; answer: string }) {
+  return (
+    <>
+      <span className="font-medium">
+        {questionKey(number)} · {title}
+      </span>
+      <span className="block whitespace-pre-line text-muted-foreground">{answer}</span>
+    </>
+  );
+}
+
 export default definePluginApp((app) => {
   app.composer.customize({
     id: "grilling-series",
     scopes: ["thread"],
     banners: [{ id: "current-series", chrome: "card", component: SeriesBanner }],
+  });
+  app.slots.experimental_tab({
+    context: { kind: "thread" },
+    availability: "fixed",
+    id: "grilling",
+    title: "Grilling",
+    icon: "ListTodo",
+    component: GrillingTab,
+    // shortcut: l'onglet et sa visibilité relisent chacun la vue ; à partager si le coût d'une lecture se fait sentir.
+    useVisible: ({ threadId }) => (useGrillingView(threadId).view?.series.length ?? 0) > 0,
   });
 });
