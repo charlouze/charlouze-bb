@@ -1,0 +1,388 @@
+<!doctype html>
+<!--
+  PROTOTYPE jetable, ticket « La discussion intégrée au code » (charlouze/charlouze-bb#3).
+  Trois variantes d'un élément de revue guidée posé sur son code dans bb, via ?variant=A|B|C.
+  Données factices, aucun appel réseau. Ouvrir le fichier dans un navigateur ; ← → changent de variante.
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE · discussion intégrée au code</title>
+<style>
+  :root { --bg:#16171b; --panel:#1d1f24; --panel2:#24262c; --line:#30333a; --fg:#d8dbe2; --dim:#8b909c;
+          --acc:#7c9cff; --ok:#4fbf7f; --chg:#e0a243; --add:#1f3a2a; --del:#3d2226; --hl:#3a3420; }
+  * { box-sizing:border-box }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex }
+  code, pre, .mono { font-family:ui-monospace,Consolas,monospace; font-size:12.5px }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:var(--panel2); color:var(--fg); border-radius:6px; padding:5px 10px }
+  button.ok { border-color:var(--ok); color:var(--ok) } button.chg { border-color:var(--chg); color:var(--chg) }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#111 }
+  textarea { width:100%; font:inherit; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px; min-height:54px }
+  a { color:var(--acc); cursor:pointer; text-decoration:none }
+  .side { width:220px; background:var(--panel); border-right:1px solid var(--line); padding:12px; flex:none }
+  .side h4 { margin:14px 0 6px; color:var(--dim); font-size:11px; text-transform:uppercase }
+  .side .t { padding:5px 8px; border-radius:6px; color:var(--dim) } .side .t.on { background:var(--panel2); color:var(--fg) }
+  #app { flex:1; display:flex; min-width:0 }
+  .col { display:flex; flex-direction:column; min-width:0 }
+  .scroll { overflow:auto; flex:1 }
+  .badge { font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid var(--line); color:var(--dim); white-space:nowrap }
+  .b-decision { border-color:#b07cff; color:#b07cff } .b-note { border-color:var(--acc); color:var(--acc) } .b-check { border-color:var(--ok); color:var(--ok) }
+  .msg { margin:10px 16px; } .msg .who { font-size:12px; color:var(--dim); margin-bottom:2px }
+  .user { text-align:right } .user .bubble { display:inline-block; background:var(--panel2); padding:6px 10px; border-radius:10px }
+  .code { background:var(--panel); border:1px solid var(--line); border-radius:6px; overflow:hidden }
+  .code .file { padding:5px 10px; background:var(--panel2); color:var(--dim); font-size:12px; display:flex; justify-content:space-between }
+  .ln { display:flex; white-space:pre } .ln .n { width:38px; text-align:right; padding-right:8px; color:#5a5f6a; flex:none; user-select:none }
+  .ln.add { background:var(--add) } .ln.del { background:var(--del) } .ln.hl { box-shadow:inset 3px 0 var(--chg); background:var(--hl) }
+  .ln.add.hl { background:#2f4a2a }
+  .stake { color:var(--dim) } .opinion { border-left:3px solid var(--acc); padding-left:8px; margin-top:6px }
+  .done { opacity:.5 }
+  /* barre de variantes */
+  #switcher { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:#fff; color:#111; border-radius:20px;
+              padding:4px 6px; display:flex; gap:6px; align-items:center; box-shadow:0 4px 16px #0008; z-index:9; font-size:13px }
+  #switcher button { background:#eee; color:#111; border:0; border-radius:14px; padding:3px 10px }
+  /* état */
+  #state { position:fixed; right:12px; bottom:12px; width:330px; max-height:45vh; overflow:auto; background:#0d0e10; border:1px dashed #555;
+           border-radius:8px; padding:8px; font-size:11.5px; z-index:8 }
+  #state summary { cursor:pointer; color:var(--dim) }
+</style>
+</head>
+<body>
+<div class="side">
+  <b>bb</b> <span class="badge">charlouze/boutique</span>
+  <h4>Threads</h4>
+  <div class="t on">Revue guidée · pile #41</div>
+  <div class="t">Remises : run implement-spec</div>
+  <div class="t">Wayfinder · catalogue</div>
+</div>
+<div id="app"></div>
+<div id="switcher"></div>
+<details id="state" open><summary>État (prototype) · verdicts et soumission</summary><pre id="statepre"></pre></details>
+
+<script>
+// ---------- données factices : une couche de pile, ses fichiers et ses éléments ----------
+const STACK = [
+  { pr: 41, title: "Modèle Remise", state: "relue" },
+  { pr: 42, title: "Calcul des remises au panier", state: "en revue" },
+  { pr: 43, title: "Affichage des remises", state: "à venir" },
+];
+const FILES = {
+  "src/panier/total.ts": [
+    [" ", 14, "export function total(panier: Panier): Centimes {"],
+    ["-", 15, "  return panier.lignes.reduce((s, l) => s + l.prix * l.qte, 0);"],
+    ["+", 15, "  const lignes = panier.lignes.map((l) => {"],
+    ["+", 16, "    const brut = l.prix * l.qte;"],
+    ["+", 17, "    const remise = remiseDe(l, panier.client);"],
+    ["+", 18, "    return Math.round(brut * (1 - remise.taux));"],
+    ["+", 19, "  });"],
+    ["+", 20, "  return lignes.reduce((s, c) => s + c, 0);"],
+    [" ", 21, "}"],
+  ],
+  "src/panier/remise.ts": [
+    [" ", 8, "export function remiseDe(ligne: Ligne, client: Client): Remise {"],
+    [" ", 9, "  const r = client.remises.find((r) => r.sku === ligne.sku);"],
+    ["+", 10, "  if (!r) return AUCUNE;"],
+    ["+", 11, "  // un taux saisi à 120 % ne doit pas payer le client"],
+    ["+", 12, "  return { ...r, taux: Math.min(r.taux, 1) };"],
+    [" ", 13, "}"],
+  ],
+  "src/panier/cache.ts": [
+    [" ", 36, "const cache = new Map<Sku, Remise>();"],
+    [" ", 37, ""],
+    ["+", 38, "export function remiseEnCache(ligne: Ligne, client: Client) {"],
+    ["+", 39, "  if (!cache.has(ligne.sku)) cache.set(ligne.sku, remiseDe(ligne, client));"],
+    ["+", 40, "  return cache.get(ligne.sku)!;"],
+    ["+", 41, "}"],
+  ],
+  // hors du diff de la couche : du code voisin, pour la variante D
+  "src/panier/page.tsx": [
+    [" ", 22, "export function PagePanier({ panier }: Props) {"],
+    [" ", 23, "  const montant = total(panier);"],
+    [" ", 24, "  return <Recap lignes={panier.lignes} total={formatEuros(montant)} />;"],
+    [" ", 25, "}"],
+  ],
+  "src/facture/pdf.ts": [
+    [" ", 51, "for (const l of facture.lignes) {"],
+    [" ", 52, "  doc.ligne(l.libelle, formatEuros(Math.round(l.prix * l.qte * (1 - l.taux))));"],
+    [" ", 53, "}"],
+    [" ", 54, "doc.total(formatEuros(facture.total));"],
+  ],
+};
+const EXTRAS = {
+  appels: { q: "Où total() est-il appelé ?", file: "src/panier/page.tsx",
+    notes: [{ at: 23, text: "Seul appelant : la page panier, qui formate le résultat tel quel." }] },
+  pdf: { q: "Comment la facture PDF arrondit-elle ?", file: "src/facture/pdf.ts",
+    notes: [{ at: 52, text: "Le PDF arrondit déjà ligne par ligne…" }, { at: 54, text: "…mais imprime un total calculé ailleurs : à vérifier qu'il vient bien de total()." }] },
+};
+const ITEMS = [
+  { id: "d1", kind: "decision", label: "Décision à trancher",
+    text: "Arrondir chaque ligne au centime avant de sommer, plutôt que le total.",
+    file: "src/panier/total.ts", lines: [18, 20],
+    stake: "Sur un panier de 40 lignes à 0,5 centime d'écart, le total peut différer de 20 centimes de celui d'un arrondi global.",
+    notes: [{ at: 18, text: "L'arrondi se fait ici, ligne par ligne…" }, { at: 20, text: "…puis la somme porte sur des centimes entiers." }],
+    opinion: "J'accepterais : la facture PDF imprime un montant par ligne, l'arrondi par ligne garantit que la somme affichée égale la somme imprimée." },
+  { id: "n1", kind: "note", label: "Point d'attention 🤖 1/2", thread: "PRRT_kwA1",
+    text: "Le taux est plafonné à 100 % au calcul, pas à la saisie dans le modèle Remise.",
+    file: "src/panier/remise.ts", lines: [12, 12],
+    stake: "Une remise à 120 % reste enregistrée telle quelle ; seul le panier la corrige. L'export comptable lit le modèle, pas le panier.",
+    notes: [{ at: 12, text: "Le plafond vit seulement ici." }],
+    opinion: "Je demanderais de plafonner aussi dans le modèle (couche #41), sinon l'export comptable affichera 120 %." },
+  { id: "n2", kind: "note", label: "Point d'attention 🤖 2/2", thread: "PRRT_kwA2",
+    text: "Le cache est indexé par SKU seul, pas par client.",
+    file: "src/panier/cache.ts", lines: [39, 40],
+    stake: "Deux clients aux remises différentes sur un même SKU : le second reçoit la remise du premier.",
+    notes: [{ at: 39, text: "La clé est le SKU…" }, { at: 40, text: "…donc le client suivant relit la remise du précédent." }],
+    opinion: "C'est un bug, pas un choix : je demanderais une clé `client:sku`." },
+  { id: "c1", kind: "check", label: "Vérification manuelle",
+    text: "Ajouter deux articles remisés au panier et vérifier que le total affiché égale celui de la facture PDF.",
+    run: "npm run dev, puis http://localhost:5173/panier avec le client démo « Alice »",
+    stake: "Aucun test ne compare l'écran et le PDF : ils passent par deux chemins de rendu.",
+    opinion: "Regarde surtout le centime : c'est là que l'arrondi par ligne se verrait." },
+];
+
+// ---------- état ----------
+const S = { cur: 0, verdicts: {}, panel: ITEMS[0].file };
+function verdict(id, v, text) {
+  S.verdicts[id] = { v, text };
+  S.cur = Math.min(ITEMS.length, S.cur + 1);
+  if (ITEMS[S.cur]?.file) S.panel = ITEMS[S.cur].file;
+  render();
+}
+function submission() {
+  const sub = { event: "COMMENT", body: "", replies: [], resolve: [], checks: [] }, body = [];
+  for (const it of ITEMS) {
+    const v = S.verdicts[it.id]; if (!v) continue;
+    if (it.kind === "note") v.v === "ok" ? sub.resolve.push(it.thread) : sub.replies.push({ thread: it.thread, body: v.text });
+    else if (v.v === "ok") sub.checks.push(it.text);
+    else body.push(`> ${it.text}\n\n${v.text}`);
+  }
+  if (sub.replies.length || body.length) sub.event = "REQUEST_CHANGES";
+  sub.body = body.join("\n\n") || "Couche relue : décisions et vérifications passées.";
+  return sub;
+}
+
+// ---------- briques partagées ----------
+const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+const badge = (it) => `<span class="badge b-${it.kind}">${it.label}</span>`;
+const inRange = (it, n) => it && it.lines && n >= it.lines[0] && n <= it.lines[1];
+function codeLines(file, { hlItem, from, to } = {}) {
+  return FILES[file].filter(([, n]) => (from == null || n >= from) && (to == null || n <= to)).map(([t, n, s]) =>
+    `<div class="ln ${t === "+" ? "add" : t === "-" ? "del" : ""} ${t !== "-" && inRange(hlItem, n) ? "hl" : ""}"><span class="n">${n}</span>${t} ${esc(s)}</div>`).join("");
+}
+function verdictForm(it, compact) {
+  return `<div style="display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap">
+    <button class="ok" onclick="verdict('${it.id}','ok')">${it.kind === "check" ? "Passée" : it.kind === "decision" ? "Acceptée" : "Ok, résoudre"}</button>
+    <div style="flex:1;min-width:${compact ? 180 : 260}px"><textarea id="t-${it.id}" placeholder="${it.kind === "check" ? "Ce que j'ai observé…" : "Ce que je demande de changer…"}"></textarea>
+    <button class="chg" onclick="verdict('${it.id}','change',document.getElementById('t-${it.id}').value||'(changement demandé)')">${it.kind === "check" ? "Échouée" : it.kind === "decision" ? "Refusée" : "Demander un changement"}</button></div></div>`;
+}
+function stackStrip() {
+  return STACK.map((l) => `<span class="badge" style="${l.state === "en revue" ? "border-color:var(--acc);color:var(--fg)" : ""}">#${l.pr} ${l.title} · ${l.state}</span>`).join(" → ");
+}
+function progress() {
+  return ITEMS.map((it, i) => `<span class="badge b-${it.kind}" style="${i === S.cur ? "background:var(--panel2)" : ""};${S.verdicts[it.id] ? "opacity:.5" : ""}">${i + 1}${S.verdicts[it.id] ? (S.verdicts[it.id].v === "ok" ? " ✓" : " ✎") : ""}</span>`).join(" ");
+}
+const summaryDone = () => `<div class="msg"><div class="who">Agent</div>Couche #42 terminée. Voici la soumission ; je la poste sous ton nom quand tu valides.
+  <pre class="code" style="padding:8px;white-space:pre-wrap">${esc(JSON.stringify(submission(), null, 2))}</pre><button class="primary">Poster la review</button></div>`;
+
+// ---------- Variante A : carte dans le fil, code dans le panneau ----------
+function VariantA() {
+  const past = ITEMS.slice(0, S.cur).map((it) => `
+    <div class="msg done"><div class="who">Agent</div>${badge(it)} ${esc(it.text)}</div>
+    <div class="msg user"><span class="bubble">${S.verdicts[it.id].v === "ok" ? "Ok" : esc(S.verdicts[it.id].text)}</span></div>`).join("");
+  const it = ITEMS[S.cur];
+  const card = it ? `<div class="msg"><div class="who">Agent</div>
+    <div class="code" style="padding:10px">
+      ${badge(it)} <b>${esc(it.text)}</b>
+      ${it.file ? `<div style="margin:8px 0"><a onclick="S.panel='${it.file}';render()">${it.file}:${it.lines.join("-")} ↗</a></div>
+        <div class="code">${codeLines(it.file, { hlItem: it, from: it.lines[0] - 2, to: it.lines[1] + 1 })}</div>`
+      : `<div class="mono" style="margin:8px 0">▶ ${esc(it.run)}</div>`}
+      <p class="stake">${esc(it.stake)}</p><div class="opinion">${esc(it.opinion)}</div>
+    </div></div>` : summaryDone();
+  return `<div class="col" style="flex:1">
+      <div style="padding:8px 16px;border-bottom:1px solid var(--line);font-size:12px">${stackStrip()}</div>
+      <div class="scroll">${past}${card}</div>
+      <div style="border-top:1px solid var(--line);padding:10px 16px;background:var(--panel)">
+        ${it ? `<div class="who" style="color:var(--dim);font-size:12px;margin-bottom:4px">Ton verdict, à la place du composer</div>${verdictForm(it)}` : `<textarea placeholder="Message…"></textarea>`}
+      </div></div>
+    <div class="col" style="width:46%;border-left:1px solid var(--line);background:var(--panel)">
+      <div style="padding:8px 12px;border-bottom:1px solid var(--line);font-size:12px">Panneau · diff de la couche #42 · <b>${S.panel}</b></div>
+      <div class="scroll" style="padding:10px">
+        ${Object.keys(FILES).map((f) => `<a onclick="S.panel='${f}';render()" class="badge" style="${f === S.panel ? "color:var(--fg)" : ""}">${f.split("/").pop()}</a>`).join(" ")}
+        <div class="code" style="margin-top:10px"><div class="file">${S.panel}</div>${codeLines(S.panel, { hlItem: ITEMS.find((i) => i.file === S.panel && i === ITEMS[S.cur]) })}</div>
+      </div></div>`;
+}
+
+// ---------- Variante B : le fil dans le diff, à la GitHub ----------
+function threadBox(it, open) {
+  const v = S.verdicts[it.id];
+  if (!open) return `<div style="margin:4px 0 4px 46px;font-size:12px" class="${v ? "done" : ""}">${badge(it)} ${esc(it.text)} ${v ? (v.v === "ok" ? "✓" : "✎ " + esc(v.text)) : `<a onclick="S.cur=${ITEMS.indexOf(it)};render()">ouvrir</a>`}</div>`;
+  return `<div style="margin:6px 10px 10px 46px;border:1px solid var(--acc);border-radius:8px;padding:10px;background:var(--panel2);white-space:normal">
+    ${badge(it)} <b>${esc(it.text)}</b>
+    ${it.run ? `<div class="mono" style="margin:6px 0">▶ ${esc(it.run)}</div>` : ""}
+    <div class="msg" style="margin:8px 0"><div class="who">Agent</div><span class="stake">${esc(it.stake)}</span><div class="opinion">${esc(it.opinion)}</div></div>
+    ${verdictForm(it, true)}</div>`;
+}
+function VariantB() {
+  const it = ITEMS[S.cur];
+  const files = Object.keys(FILES).map((f) => `<div class="code" style="margin:12px 0"><div class="file">${f}</div>
+    ${FILES[f].map(([t, n, s]) => {
+      const anchored = ITEMS.filter((i) => i.file === f && i.lines[1] === n && t !== "-");
+      return `<div class="ln ${t === "+" ? "add" : t === "-" ? "del" : ""} ${t !== "-" && inRange(it, n) && it.file === f ? "hl" : ""}"><span class="n">${n}</span>${t} ${esc(s)}</div>`
+        + anchored.map((a) => threadBox(a, a === it)).join("");
+    }).join("")}</div>`).join("");
+  const offCode = ITEMS.filter((i) => !i.file).map((i) => `<div class="code" style="margin:12px 0"><div class="file">Hors du code · corps de la PR</div>${threadBox(i, i === it)}</div>`).join("");
+  return `<div class="col" style="flex:1">
+    <div style="padding:8px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;font-size:12px">
+      <span>${stackStrip()}</span><span>${progress()}</span></div>
+    <div class="scroll" style="padding:0 16px 80px">${it ? "" : summaryDone()}${offCode}${files}</div></div>
+    <div class="col" style="width:260px;border-left:1px solid var(--line);background:var(--panel)">
+      <div style="padding:8px 12px;border-bottom:1px solid var(--line);font-size:12px">Chat (replié)</div>
+      <div class="scroll" style="font-size:12px">
+        <div class="msg"><div class="who">Agent</div>Couche #42 ouverte dans le diff. ${ITEMS.length} éléments ; le courant est encadré.</div>
+        ${Object.keys(S.verdicts).length ? `<div class="msg"><div class="who">Agent</div>${Object.keys(S.verdicts).length} verdict(s) noté(s).</div>` : ""}
+      </div><div style="padding:8px"><textarea placeholder="Une question hors élément…"></textarea></div></div>`;
+}
+
+// ---------- Variante C : un écran par élément, explications posées sur les lignes ----------
+function VariantC() {
+  const it = ITEMS[S.cur];
+  if (!it) return `<div class="col" style="flex:1"><div style="padding:10px 16px">${stackStrip()}</div><div class="scroll">${summaryDone()}</div></div>`;
+  const body = it.file
+    ? FILES[it.file].map(([t, n, s]) => {
+        const note = t !== "-" && it.notes.find((x) => x.at === n);
+        return `<div style="display:flex;align-items:stretch">
+          <div class="ln ${t === "+" ? "add" : t === "-" ? "del" : ""} ${t !== "-" && inRange(it, n) ? "hl" : ""}" style="flex:1"><span class="n">${n}</span>${t} ${esc(s)}</div>
+          <div style="width:38%;padding:0 12px;font-size:13px;${note ? "border-left:2px solid var(--chg)" : "border-left:1px solid var(--line)"}">${note ? esc(note.text) : ""}</div></div>`;
+      }).join("")
+    : `<div style="padding:16px" class="mono">▶ ${esc(it.run)}</div>`;
+  return `<div class="col" style="flex:1">
+    <div style="padding:10px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;font-size:12px">
+      <span>${stackStrip()}</span><span>${progress()}</span></div>
+    <div class="scroll" style="padding:20px 32px 90px;max-width:1100px">
+      <div style="font-size:12px;color:var(--dim)">Élément ${S.cur + 1} / ${ITEMS.length}</div>
+      <h2 style="margin:4px 0 12px;font-size:19px">${badge(it)} ${esc(it.text)}</h2>
+      <div class="code"><div class="file"><span>${it.file || "Vérification hors du code"}</span><span>Explications de l'agent →</span></div>${body}</div>
+      <div style="display:flex;gap:24px;margin-top:14px">
+        <div style="flex:1"><div class="who" style="color:var(--dim);font-size:12px">Enjeu</div>${esc(it.stake)}</div>
+        <div style="flex:1"><div class="who" style="color:var(--dim);font-size:12px">Mon avis</div><div class="opinion" style="margin:0">${esc(it.opinion)}</div></div>
+      </div>
+      <div style="margin-top:18px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel)">${verdictForm(it)}</div>
+      <div style="margin-top:10px;font-size:12px;color:var(--dim)">Une question ? <a>Discuter de cet élément dans le chat ↗</a></div>
+    </div></div>`;
+}
+
+// ---------- Variante D : C, plus l'accès au reste du code ----------
+// 1. déplier le contexte autour de l'extrait ; 2. demander à l'agent un extrait annoté ; 3. parcourir librement dans le panneau.
+S.chat = {}; S.browse = null;
+function ask(id, text, excerpt) {
+  if (!text.trim()) return;
+  const c = (S.chat[id] ||= []);
+  c.push({ who: "user", text });
+  c.push(excerpt ? { who: "agent", text: "Voici l'endroit, annoté :", excerpt }
+    : { who: "agent", text: "(réponse de l'agent, dans le même thread ; elle peut changer mon avis ci-dessus)" });
+  if (S.drafting[id]) redraft(id, text); // la discussion continue : le brouillon suit
+  render();
+}
+// le changement demandé n'est pas saisi : l'agent le rédige d'après la discussion, dans ta voix, et tu le valides
+S.drafting = {};
+const DRAFTS = {
+  d1: "Je refuse l'arrondi par ligne tant que le total du PDF ne vient pas de total() : sinon l'écran et la facture peuvent encore diverger.",
+  n1: "Plafonne aussi le taux à 100 % dans le modèle Remise (couche #41), pour que l'export comptable n'affiche jamais 120 %.",
+  n2: "Indexe le cache par client et SKU : avec le SKU seul, un client reçoit la remise d'un autre.",
+  c1: "Vérification échouée : avec deux articles remisés, l'écran affiche 41,37 € et le PDF 41,38 €.",
+};
+function startChange(id) {
+  S.drafting[id] = DRAFTS[id];
+  (S.chat[id] ||= []).push({ who: "agent", draft: true, text: "D'après notre discussion, voici ce que je posterais en ton nom :" });
+  render();
+}
+function redraft(id, said) {
+  S.drafting[id] = DRAFTS[id] + " (revu selon : « " + said + " »)";
+  S.chat[id].push({ who: "agent", draft: true, text: "Brouillon revu :" });
+}
+function verdictD(it) {
+  const d = S.drafting[it.id];
+  const okLabel = it.kind === "check" ? "Passée" : it.kind === "decision" ? "Acceptée" : "Ok, résoudre";
+  const chgLabel = it.kind === "check" ? "Échouée" : it.kind === "decision" ? "Refusée" : "Demander un changement";
+  if (!d) return `<button class="ok" onclick="verdict('${it.id}','ok')">${okLabel}</button>
+    <button class="chg" onclick="startChange('${it.id}')">${chgLabel}…</button>
+    <span style="color:var(--dim);font-size:12px">l'agent rédige la demande d'après la discussion</span>`;
+  return `<div style="color:var(--dim);font-size:12px;margin-bottom:4px">${chgLabel} · texte posté en ton nom</div>
+    <blockquote style="margin:0 0 8px;border-left:3px solid var(--chg);padding-left:8px">${esc(d)}</blockquote>
+    <button class="chg" onclick="verdict('${it.id}','change',S.drafting['${it.id}'])">Valider ce texte</button>
+    <button onclick="delete S.drafting['${it.id}'];render()">Annuler</button>
+    <span style="color:var(--dim);font-size:12px">pour l'ajuster, continue la discussion</span>`;
+}
+function annotated(file, notes, hl) {
+  return FILES[file].map(([t, n, s]) => {
+    const note = t !== "-" && notes.find((x) => x.at === n);
+    return `<div style="display:flex"><div class="ln ${t === "+" ? "add" : t === "-" ? "del" : ""} ${t !== "-" && inRange(hl, n) ? "hl" : ""}" style="flex:1"><span class="n">${n}</span>${t} ${esc(s)}</div>
+      <div style="width:38%;padding:0 12px;font-size:13px;border-left:${note ? "2px solid var(--chg)" : "1px solid var(--line)"}">${note ? esc(note.text) : ""}</div></div>`;
+  }).join("");
+}
+const fileLink = (f, label) => `<a onclick="S.browse='${f}';render()">${label ?? f} ↗</a>`;
+function VariantD() {
+  const it = ITEMS[S.cur];
+  const main = !it ? summaryDone() : `
+    <div style="font-size:12px;color:var(--dim)">Élément ${S.cur + 1} / ${ITEMS.length}</div>
+    <h2 style="margin:4px 0 12px;font-size:19px">${badge(it)} ${esc(it.text)}</h2>
+    ${it.file ? `<div class="code"><div class="file"><span>${fileLink(it.file)}</span><span><a title="Déplier le contexte">⇕ tout le fichier</a> · Explications →</span></div>${annotated(it.file, it.notes, it)}</div>`
+      : `<div class="code" style="padding:16px" class="mono">▶ ${esc(it.run)}</div>`}
+    <div style="display:flex;gap:24px;margin-top:14px">
+      <div style="flex:1"><div style="color:var(--dim);font-size:12px">Enjeu</div>${esc(it.stake)}</div>
+      <div style="flex:1"><div style="color:var(--dim);font-size:12px">Mon avis</div><div class="opinion" style="margin:0">${esc(it.opinion)}</div></div>
+    </div>
+    <div style="margin-top:18px;border-top:1px solid var(--line);padding-top:8px">
+      <div style="color:var(--dim);font-size:12px">Discussion sur cet élément · messages du thread</div>
+      ${(S.chat[it.id] || []).map((m) => m.who === "user"
+        ? `<div class="msg user" style="margin:8px 0"><span class="bubble">${esc(m.text)}</span></div>`
+        : `<div class="msg" style="margin:8px 0"><div class="who">Agent</div>${esc(m.text)}${m.draft ? ` <i style="color:var(--chg)">↓ brouillon dans le verdict</i>` : ""}
+            ${m.excerpt ? `<div class="code" style="margin-top:6px"><div class="file"><span>${fileLink(EXTRAS[m.excerpt].file)}</span><span>hors de la couche</span></div>${annotated(EXTRAS[m.excerpt].file, EXTRAS[m.excerpt].notes)}</div>` : ""}</div>`).join("")}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">
+        ${it.id === "d1" ? Object.entries(EXTRAS).filter(([k]) => !(S.chat[it.id] || []).some((m) => m.excerpt === k)).map(([k, e]) =>
+          `<button style="font-size:12px" onclick="ask('${it.id}', EXTRAS['${k}'].q, '${k}')">${esc(e.q)}</button>`).join("") : ""}
+      </div>
+      <textarea id="chat-${it.id}" placeholder="Écrire à l'agent sur cet élément… (Entrée pour envoyer)"
+        onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();ask('${it.id}',this.value)}"></textarea>
+    </div>
+    <div style="margin-top:18px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--panel)">${verdictD(it)}</div>`;
+  const layer = ["src/panier/total.ts", "src/panier/remise.ts", "src/panier/cache.ts"];
+  const panel = S.browse ? `<div class="col" style="width:40%;border-left:1px solid var(--line);background:var(--panel)">
+      <div style="padding:8px 12px;border-bottom:1px solid var(--line);font-size:12px;display:flex;justify-content:space-between">
+        <span>Panneau · navigation libre</span><a onclick="S.browse=null;render()">✕</a></div>
+      <div class="scroll" style="padding:10px;font-size:12px">
+        <div style="color:var(--dim)">Diff de la couche #42</div>${layer.map((f) => `<div><a onclick="S.browse='${f}';render()" style="${f === S.browse ? "color:var(--fg)" : ""}">${f}</a></div>`).join("")}
+        <div style="color:var(--dim);margin-top:6px">Dépôt à la tête de #42</div>${Object.keys(FILES).filter((f) => !layer.includes(f)).map((f) => `<div><a onclick="S.browse='${f}';render()" style="${f === S.browse ? "color:var(--fg)" : ""}">${f}</a></div>`).join("")}
+        <div class="code" style="margin-top:10px"><div class="file">${S.browse}</div>${codeLines(S.browse)}</div>
+        <div style="margin-top:8px"><button onclick="ask(ITEMS[S.cur].id, "Qu'est-ce que " + S.browse + " change pour cet élément ?")">Demander à l'agent ce que ça change pour l'élément</button></div>
+      </div></div>` : "";
+  return `<div class="col" style="flex:1">
+    <div style="padding:10px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;font-size:12px">
+      <span>${stackStrip()}</span><span>${progress()} · <a onclick="S.browse=S.browse?null:'${it?.file ?? layer[0]}';render()">Parcourir le code</a></span></div>
+    <div class="scroll" style="padding:20px 32px 90px">${main}</div></div>${panel}`;
+}
+
+// ---------- câblage ----------
+const VARIANTS = { A: ["Carte dans le fil", VariantA], B: ["Fil dans le diff", VariantB], C: ["Un écran par élément", VariantC], D: ["C + accès au reste du code", VariantD] };
+const keys = Object.keys(VARIANTS);
+let variant = new URLSearchParams(location.search).get("variant") ?? "A";
+if (!VARIANTS[variant]) variant = "A";
+function go(d) {
+  variant = keys[(keys.indexOf(variant) + d + keys.length) % keys.length];
+  const u = new URL(location.href); u.searchParams.set("variant", variant); history.replaceState(null, "", u);
+  render();
+}
+function render() {
+  document.getElementById("app").innerHTML = VARIANTS[variant][1]();
+  document.getElementById("switcher").innerHTML =
+    `<button onclick="go(-1)">←</button><b>${variant}</b> (${VARIANTS[variant][0]})<button onclick="go(1)">→</button>
+     <button onclick="S.cur=0;S.verdicts={};S.chat={};S.drafting={};S.panel=ITEMS[0].file;render()" title="Recommencer">↺</button>`;
+  document.getElementById("statepre").textContent = JSON.stringify({ variant, courant: ITEMS[S.cur]?.id ?? "fin", verdicts: S.verdicts, soumission: submission() }, null, 2);
+}
+addEventListener("keydown", (e) => {
+  if (e.target.closest("input,textarea,[contenteditable]")) return;
+  if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1);
+});
+render();
+</script>
+</body>
+</html>
