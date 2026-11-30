@@ -1,0 +1,245 @@
+<!doctype html>
+<!--
+  PROTOTYPE jetable, ticket « La carte wayfinder vue dans bb » (charlouze/charlouze-bb#6).
+  Trois variantes de la carte wayfinder montrée dans bb, via ?variant=A|B|C :
+    A. page de la barre latérale, la carte en tableau ;
+    B. onglet de panneau à côté du thread, la carte en chemin ;
+    C. carte dans le thread qui la mène, la carte en graphe de blocages.
+  Données : la vraie carte « Mettre en lumière le flux charlouze-skills dans un plugin bb » au 30/11/2026,
+  plus un ticket bloqué fictif (marqué) pour voir cet état. Aucun appel réseau. ← → changent de variante.
+  Hypothèse non vérifiée : qu'un plugin bb puisse ajouter une page à la barre latérale (le SDK étudié montre
+  onglets de panneau, ligne d'en-tête de thread et rendus dans la timeline, pas de page).
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>PROTOTYPE · carte wayfinder dans bb</title>
+<style>
+  :root { --bg:#16171b; --panel:#1d1f24; --panel2:#24262c; --line:#30333a; --fg:#d8dbe2; --dim:#8b909c;
+          --acc:#7c9cff; --ok:#4fbf7f; --chg:#e0a243; --red:#e06c75; --fog:#6b7080; }
+  * { box-sizing:border-box }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--fg); height:100vh; display:flex }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:var(--panel2); color:var(--fg); border-radius:6px; padding:4px 9px }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#111 }
+  a { color:var(--acc); cursor:pointer; text-decoration:none }
+  .side { width:220px; background:var(--panel); border-right:1px solid var(--line); padding:12px; flex:none }
+  .side h4 { margin:14px 0 6px; color:var(--dim); font-size:11px; text-transform:uppercase }
+  .side .t { padding:5px 8px; border-radius:6px; color:var(--dim); cursor:pointer } .side .t.on { background:var(--panel2); color:var(--fg) }
+  #app { flex:1; display:flex; min-width:0 }
+  .col { display:flex; flex-direction:column; min-width:0 }
+  .scroll { overflow:auto; flex:1 }
+  .badge { font-size:11px; padding:1px 7px; border-radius:10px; border:1px solid var(--line); color:var(--dim); white-space:nowrap }
+  .ty-grilling { border-color:#b07cff; color:#b07cff } .ty-prototype { border-color:var(--acc); color:var(--acc) }
+  .ty-research { border-color:var(--ok); color:var(--ok) } .ty-task { border-color:var(--chg); color:var(--chg) }
+  .who { font-size:12px; color:var(--dim) }
+  .msg { margin:10px 16px } .user { text-align:right } .user .bubble { display:inline-block; background:var(--panel2); padding:6px 10px; border-radius:10px }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px }
+  .dest { border-left:3px solid var(--acc); padding-left:10px }
+  .fog { color:var(--fog); font-style:italic }
+  .fake { font-size:10.5px; color:var(--red); border:1px dashed var(--red); border-radius:8px; padding:0 5px }
+  h3 { margin:0 0 6px; font-size:13px; color:var(--dim); text-transform:uppercase; letter-spacing:.03em }
+  ul.plain { list-style:none; padding:0; margin:0 } ul.plain li { padding:4px 0 }
+  .tk { display:flex; gap:8px; align-items:baseline; justify-content:space-between }
+  .tk .name { flex:1 }
+  /* barre de variantes */
+  #switcher { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:#fff; color:#111; border-radius:20px;
+              padding:4px 6px; display:flex; gap:6px; align-items:center; box-shadow:0 4px 16px #0008; z-index:9; font-size:13px }
+  #switcher button { background:#eee; color:#111; border:0; border-radius:14px; padding:3px 10px }
+  #state { position:fixed; right:12px; bottom:12px; width:300px; max-height:40vh; overflow:auto; background:#0d0e10; border:1px dashed #555;
+           border-radius:8px; padding:8px; font-size:11.5px; z-index:8 }
+  #state summary { cursor:pointer; color:var(--dim) }
+  /* A */
+  .board { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px; padding:0 18px 18px }
+  .board .lane { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px; min-height:120px }
+  .board .item { background:var(--panel2); border-radius:6px; padding:7px 9px; margin-top:7px }
+  /* B */
+  .trail { position:relative; margin-left:10px; padding-left:18px; border-left:2px solid var(--line) }
+  .trail .step { position:relative; margin:0 0 12px }
+  .trail .step::before { content:""; position:absolute; left:-25px; top:5px; width:10px; height:10px; border-radius:50%; background:var(--line) }
+  .trail .step.done::before { background:var(--ok) } .trail .step.now::before { background:var(--chg) }
+  .trail .step.next::before { background:var(--bg); border:2px solid var(--acc) } .trail .step.fogs::before { background:var(--bg); border:2px dashed var(--fog) }
+  .trail .step.end::before { background:var(--acc); border-radius:2px }
+  /* C */
+  svg text { fill:var(--fg); font:12px system-ui,sans-serif }
+  .node rect { stroke-width:1.5 }
+  .node:hover rect { stroke:#fff }
+</style>
+</head>
+<body>
+<div class="side">
+  <b>bb</b> <span class="badge">charlouze/charlouze-bb</span>
+  <div id="sidepages"></div>
+  <h4>Threads</h4>
+  <div class="t on" id="th-main">Wayfinder · carte wayfinder vue dans bb</div>
+  <div class="t">Wayfinder · où j'en suis dans la pile</div>
+  <div class="t">Revue guidée · pile #41</div>
+</div>
+<div id="app"></div>
+<div id="switcher"></div>
+<details id="state"><summary>État (prototype)</summary><pre id="statepre"></pre></details>
+
+<script>
+// ---------- données : la carte #1 au 30/11/2026 ----------
+const GH = "https://github.com/charlouze/charlouze-bb/issues/";
+const MAP = {
+  n: 1, title: "Mettre en lumière le flux charlouze-skills dans un plugin bb",
+  destination: "Le ou les tickets, prêts pour /grill-with-docs ou /wayfinder puis /to-spec, qui décrivent la revue guidée de charlouze-skills mise en lumière dans un plugin bb, plus confortable que dans Claude Code, et toute autre surface découverte en route. Ou bien le constat, argumenté, que bb n'apporte pas ce confort.",
+  notes: ["Plugin bb ≠ plugin Claude Code", "Le plugin met en lumière le flux, il ne le refait pas", "Le flux doit toujours marcher dans Claude Code natif", "On construit et on joue le flux plutôt que d'observer d'abord"],
+  fog: [
+    "La soumission de la review, plus agréable",
+    "Les vérifications manuelles : lancer l'app ou les commandes depuis la revue ?",
+    "La suite de la revue : /rework-stack puis /finalize-stack, jusqu'au merge",
+    "Les surfaces qui émergeront en jouant le flux",
+  ],
+  out: [
+    ["Montrer /implement-spec en direct", "l'humain est loin du PC pendant qu'il tourne"],
+    ["Le provider codex", ""],
+    ["La publication sur une marketplace bb", ""],
+  ],
+};
+// state: closed | claimed | frontier | blocked ; thread : le thread bb qui mène le ticket (ce que GitHub ne sait pas)
+const TICKETS = [
+  { n:2, title:"Ce que le SDK bb permet pour une revue guidée", type:"research", state:"closed", blockedBy:[],
+    gist:"tout est faisable, mais le branchement doit être explicite" },
+  { n:3, title:"La discussion intégrée au code", type:"prototype", state:"closed", blockedBy:[2],
+    gist:"un élément = un écran, extrait annoté, verdict en deux gestes" },
+  { n:4, title:"Où j'en suis dans la pile", type:"prototype", state:"claimed", blockedBy:[2], who:"charlouze", thread:"Wayfinder · où j'en suis dans la pile" },
+  { n:6, title:"La carte wayfinder vue dans bb", type:"prototype", state:"claimed", blockedBy:[2], who:"charlouze", thread:"Wayfinder · carte wayfinder vue dans bb" },
+  { n:5, title:"Le branchement du plugin bb sur guided-review", type:"grilling", state:"frontier", blockedBy:[2] },
+  { n:99, title:"La soumission vue dans bb", type:"prototype", state:"blocked", blockedBy:[3,5], fake:true },
+];
+const byN = Object.fromEntries(TICKETS.map(t => [t.n, t]));
+const S = { variant: new URLSearchParams(location.search).get("variant") || "A", taken: null, open: null, cardOpen: true };
+
+const esc = s => s.replace(/[&<>]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;" }[c]));
+const type = t => `<span class="badge ty-${t.type}">${t.type}</span>`;
+const fake = t => t.fake ? ` <span class="fake">fictif</span>` : "";
+const link = t => `<a href="${GH}${t.n}" target="_blank" title="#${t.n}">${esc(t.title)}</a>${fake(t)}`;
+const blockers = t => t.blockedBy.map(n => byN[n]).filter(b => b.state !== "closed");
+const of = st => TICKETS.filter(t => t.state === st);
+const takeBtn = t => S.taken === t.n ? `<span class="who">session lancée →</span>`
+  : `<button class="primary" onclick="take(${t.n})">Prendre</button>`;
+const threadLink = t => `<a onclick="alert('Ouvre le thread bb « ${t.thread} »')">${esc(t.thread)}</a>`;
+function take(n) { S.taken = n; render(); }
+
+// ---------- A : page de la barre latérale, la carte en tableau ----------
+function VariantA() {
+  const lane = (title, items, body) => `<div class="lane"><h3>${title} · ${items.length}</h3>${items.map(body).join("") || `<div class="who">rien</div>`}</div>`;
+  return `<div class="col scroll" style="flex:1">
+    <div style="padding:16px 18px 8px">
+      <div class="who">Cartes wayfinder › <a href="${GH}1" target="_blank">#1 sur GitHub</a></div>
+      <h2 style="margin:4px 0 8px">${esc(MAP.title)}</h2>
+      <div class="dest"><b>Destination</b> — ${esc(MAP.destination)}</div>
+      <div class="who" style="margin-top:6px">Notes : ${MAP.notes.map(esc).join(" · ")}</div>
+    </div>
+    <div class="board" style="margin-top:8px">
+      ${lane("Frontière", of("frontier"), t => `<div class="item"><div class="tk"><span class="name">${link(t)}</span>${type(t)}</div><div style="margin-top:6px">${takeBtn(t)}</div></div>`)}
+      ${lane("En cours", of("claimed"), t => `<div class="item"><div class="tk"><span class="name">${link(t)}</span>${type(t)}</div><div class="who">${t.who} · ${threadLink(t)}</div></div>`)}
+      ${lane("Bloqués", of("blocked"), t => `<div class="item"><div class="tk"><span class="name">${link(t)}</span>${type(t)}</div><div class="who">attend ${blockers(t).map(link).join(", ")}</div></div>`)}
+      ${lane("Décisions", of("closed"), t => `<div class="item">${link(t)}<div class="who">${esc(t.gist)}</div></div>`)}
+    </div>
+    <div class="board" style="grid-template-columns:2fr 1fr">
+      <div class="lane"><h3>Pas encore spécifié</h3><ul class="plain">${MAP.fog.map(f => `<li class="fog">${esc(f)}</li>`).join("")}</ul></div>
+      <div class="lane"><h3>Hors périmètre</h3><ul class="plain">${MAP.out.map(([g, w]) => `<li><s>${esc(g)}</s>${w ? `<div class="who">${esc(w)}</div>` : ""}</li>`).join("")}</ul></div>
+    </div>
+  </div>`;
+}
+
+// ---------- B : onglet de panneau à côté du thread, la carte en chemin ----------
+function threadPane(extra = "") {
+  return `<div class="col" style="flex:1;border-right:1px solid var(--line)">
+    <div style="padding:10px 16px;border-bottom:1px solid var(--line)"><b>Wayfinder · carte wayfinder vue dans bb</b> ${extra}</div>
+    <div class="scroll">
+      <div class="msg user"><div class="bubble">/wayfinder 1 6</div></div>
+      <div class="msg"><div class="who">Claude</div>Je réclame « La carte wayfinder vue dans bb » et je construis le prototype…</div>
+    </div>
+    <div style="padding:10px 16px;border-top:1px solid var(--line)"><div class="card who">Écrire à l'agent…</div></div>
+  </div>`;
+}
+function VariantB() {
+  const steps = [
+    ...of("closed").map(t => `<div class="step done">${link(t)}<div class="who">${esc(t.gist)}</div></div>`),
+    ...of("claimed").map(t => `<div class="step now"><div class="tk"><span class="name">${link(t)}</span>${type(t)}</div><div class="who">en cours · ${threadLink(t)}</div></div>`),
+    ...of("frontier").map(t => `<div class="step next"><div class="tk"><span class="name">${link(t)}</span>${type(t)}</div><div style="margin-top:4px">${takeBtn(t)}</div></div>`),
+    ...of("blocked").map(t => `<div class="step next" style="opacity:.6"><div class="tk"><span class="name">${link(t)}</span>${type(t)}</div><div class="who">après ${blockers(t).map(b => esc(b.title)).join(" et ")}</div></div>`),
+    `<div class="step fogs"><details><summary class="fog">Brouillard · ${MAP.fog.length} zones</summary><ul class="plain">${MAP.fog.map(f => `<li class="fog">${esc(f)}</li>`).join("")}</ul></details></div>`,
+    `<div class="step end"><b>Destination</b><div class="who">${esc(MAP.destination)}</div></div>`,
+  ];
+  return threadPane() + `<div class="col" style="width:420px;flex:none;background:var(--panel)">
+    <div style="display:flex;gap:2px;padding:6px 8px 0;border-bottom:1px solid var(--line)">
+      <span class="badge">Fichiers</span><span class="badge" style="border-color:var(--acc);color:var(--fg)">Carte</span></div>
+    <div class="scroll" style="padding:12px 14px">
+      <div class="who"><a href="${GH}1" target="_blank">${esc(MAP.title)}</a></div>
+      <div style="margin:6px 0 12px" class="who">${of("closed").length} décisions · ${of("claimed").length} en cours · ${of("frontier").length} prenable · ${of("blocked").length} bloqué</div>
+      <div class="trail">${steps.join("")}</div>
+      <details style="margin-top:6px"><summary class="who">Hors périmètre · ${MAP.out.length}</summary><ul class="plain">${MAP.out.map(([g]) => `<li class="who"><s>${esc(g)}</s></li>`).join("")}</ul></details>
+    </div>
+  </div>`;
+}
+
+// ---------- C : carte dans le thread qui la mène, la carte en graphe ----------
+function graph() {
+  // colonnes par profondeur de blocage, ce qu'aucune vue GitHub ne montre d'un coup d'œil
+  const depth = t => t.blockedBy.length ? 1 + Math.max(...t.blockedBy.map(n => depth(byN[n]))) : 0;
+  const cols = {}; TICKETS.forEach(t => (cols[depth(t)] ??= []).push(t));
+  const W = 210, H = 46, GX = 50, GY = 14, pos = {};
+  Object.entries(cols).forEach(([d, ts]) => ts.forEach((t, i) => pos[t.n] = { x: 10 + d * (W + GX), y: 10 + i * (H + GY) }));
+  const color = { closed:"var(--ok)", claimed:"var(--chg)", frontier:"var(--acc)", blocked:"var(--fog)" };
+  const label = { closed:"tranché", claimed:"en cours", frontier:"prenable", blocked:"bloqué" };
+  const w = 10 + Object.keys(cols).length * (W + GX) + 150, h = 20 + Math.max(...Object.values(cols).map(c => c.length)) * (H + GY);
+  const edges = TICKETS.flatMap(t => t.blockedBy.map(b => { const a = pos[b], c = pos[t.n];
+    return `<path d="M${a.x + W},${a.y + H/2} C${a.x + W + 25},${a.y + H/2} ${c.x - 25},${c.y + H/2} ${c.x},${c.y + H/2}" fill="none" stroke="var(--line)" stroke-width="1.5"/>`; }));
+  const fogX = 10 + Object.keys(cols).length * (W + GX);
+  const nodes = TICKETS.map(t => { const p = pos[t.n];
+    const title = t.title.length > 30 ? t.title.slice(0, 29) + "…" : t.title;
+    return `<g class="node" style="cursor:pointer" onclick="S.open=${t.n};render()"><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="6" fill="var(--panel2)" stroke="${color[t.state]}" ${t.state === "blocked" ? 'stroke-dasharray="4 3"' : ""}/>
+      <text x="${p.x + 8}" y="${p.y + 18}">${esc(title)}</text><text x="${p.x + 8}" y="${p.y + 36}" style="fill:${color[t.state]};font-size:11px">${label[t.state]} · ${t.type}${t.fake ? " · fictif" : ""}</text></g>`; });
+  return `<svg width="${w}" height="${h}">${edges.join("")}${nodes.join("")}
+    <rect x="${fogX}" y="10" width="140" height="${h - 20}" rx="8" fill="none" stroke="var(--fog)" stroke-dasharray="3 4"/>
+    <text x="${fogX + 10}" y="30" style="fill:var(--fog);font-style:italic">brouillard · ${MAP.fog.length}</text></svg>`;
+}
+function VariantC() {
+  const t = S.open && byN[S.open];
+  const detail = t ? `<div class="card" style="margin-top:8px"><div class="tk"><span class="name">${link(t)}</span>${type(t)}</div>
+      <div class="who" style="margin-top:4px">${t.state === "closed" ? esc(t.gist) : t.state === "claimed" ? "en cours · " + threadLink(t)
+        : t.state === "blocked" ? "attend " + blockers(t).map(link).join(", ") : takeBtn(t)}</div></div>` : `<div class="who" style="margin-top:6px">Cliquer un ticket pour son détail.</div>`;
+  const card = `<div class="card" style="margin:10px 16px">
+    <div class="tk"><b>Carte · ${esc(MAP.title)}</b><a onclick="S.cardOpen=!S.cardOpen;render()">${S.cardOpen ? "replier" : "déplier"}</a></div>
+    ${S.cardOpen ? `<div class="dest who" style="margin:6px 0 10px">${esc(MAP.destination)}</div>
+    <div style="overflow:auto">${graph()}</div>${detail}
+    <div class="who" style="margin-top:8px">Hors périmètre : ${MAP.out.map(([g]) => `<s>${esc(g)}</s>`).join(" · ")}</div>` : ""}
+  </div>`;
+  const header = `<span class="badge" style="margin-left:8px">carte #1 · ${of("closed").length}/${TICKETS.length} tranchés · ${of("frontier").length} prenable</span>`;
+  return `<div class="col" style="flex:1">
+    <div style="padding:10px 16px;border-bottom:1px solid var(--line)"><b>Wayfinder · carte wayfinder vue dans bb</b>${header}</div>
+    <div class="scroll">
+      <div class="msg user"><div class="bubble">/wayfinder 1 6</div></div>
+      <div class="msg"><div class="who">Claude</div>Je charge la carte.</div>
+      ${card}
+      <div class="msg"><div class="who">Claude</div>Je réclame « La carte wayfinder vue dans bb » et je construis le prototype…</div>
+    </div>
+    <div style="padding:10px 16px;border-top:1px solid var(--line)"><div class="card who">Écrire à l'agent…</div></div>
+  </div>`;
+}
+
+// ---------- switcher ----------
+const VARIANTS = { A:["Page · tableau", VariantA], B:["Onglet · chemin", VariantB], C:["Thread · graphe", VariantC] };
+const KEYS = Object.keys(VARIANTS);
+function go(d) { S.variant = KEYS[(KEYS.indexOf(S.variant) + d + KEYS.length) % KEYS.length];
+  const u = new URL(location); u.searchParams.set("variant", S.variant); history.replaceState(null, "", u); render(); }
+addEventListener("keydown", e => { if (e.target.closest("input,textarea,[contenteditable]")) return;
+  if (e.key === "ArrowLeft") go(-1); if (e.key === "ArrowRight") go(1); });
+function render() {
+  if (!VARIANTS[S.variant]) S.variant = "A";
+  document.getElementById("sidepages").innerHTML = S.variant === "A"
+    ? `<h4>Pages</h4><div class="t on">Cartes wayfinder</div>` : "";
+  document.getElementById("th-main").className = S.variant === "A" ? "t" : "t on";
+  document.getElementById("app").innerHTML = VARIANTS[S.variant][1]();
+  document.getElementById("switcher").innerHTML = `<button onclick="go(-1)">←</button><b>${S.variant}</b> (${VARIANTS[S.variant][0]})<button onclick="go(1)">→</button>`;
+  document.getElementById("statepre").textContent = JSON.stringify({ variant:S.variant, ticketPris:S.taken, ticketOuvert:S.open,
+    frontière: of("frontier").map(t => t.n), enCours: of("claimed").map(t => t.n), bloqués: of("blocked").map(t => t.n) }, null, 1);
+}
+render();
+</script>
+</body>
+</html>
