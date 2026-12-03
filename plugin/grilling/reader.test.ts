@@ -838,6 +838,16 @@ describe("fichier d'état", () => {
     expect(q5(discussed)?.suggestedSubQuestions.map((s) => s.text)).toEqual(["Et l'API ?"]);
   });
 
+  it("filtre les sous-questions d'une question reposée sous un autre numéro par la discussion qu'elle garde", () => {
+    // Q5 reprend le titre de Q3 et la remplace, avec sa discussion : la sous-question déjà partie n'est plus proposée.
+    const file = JSON.stringify({ version: 1, suggestedSubQuestions: { Q5: ["Et GitLab ?", "Et Jira ?"] } });
+    const reposed = ghj2.replace("**Construire ou installer**", "**Terme : Ticket ou Issue**");
+    const messages = [agent("10", ghj1), human("11", "Sur Q3, pas encore une réponse : Et GitLab ?"), agent("20", reposed)];
+
+    const q5 = readGrilling({ messages, stateFileContent: file }).currentSeries?.questions.find((q) => q.number === 5);
+    expect(q5?.suggestedSubQuestions.map((s) => s.text)).toEqual(["Et Jira ?"]);
+  });
+
   it("décrit son schéma en JSON Schema, la version seule requise", () => {
     const schema = JSON.parse(stateFileSchemaText);
 

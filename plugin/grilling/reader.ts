@@ -48,7 +48,7 @@ export interface CurrentSeriesQuestion extends Question {
 }
 
 /** Une question de la série en cours en cours de lecture : ses sous-questions suggérées attendent sa discussion entière. */
-type ReadQuestion = Omit<CurrentSeriesQuestion, "suggestedSubQuestions">;
+type QuestionBeingRead = Omit<CurrentSeriesQuestion, "suggestedSubQuestions">;
 
 export interface CurrentSeries {
   /** Les séries réunies dans la série en cours, dans leur ordre. */
@@ -115,7 +115,8 @@ export const seriesFormatText = `- Chaque question s'ouvre sur l'en-tête exact 
 - Aucune annotation dans l'en-tête, ni dans le gras ni hors du gras : « à préciser », « sans réponse » ou toute autre mention va en tête du corps, après le deux-points. Jamais \`❓ **Q2 (à préciser)**\` ni \`❓ **Q14** *(sans réponse)*\`.
 - La recommandation suit le corps, sur une ligne qui commence par \`➡️\`, et tient en un seul paragraphe.
 - Les questions sont séparées par une ligne \`---\`.
-- Une question que tu reposes garde exactement son titre : c'est par lui que le plugin la reconnaît.
+- Une série que tu poses avant la réponse de l'humain s'ajoute à la série en cours : poursuis sa numérotation. Une question qui y reprend le numéro ou le titre d'une question déjà posée la remplace.
+- Une question que tu reposes garde exactement son titre : c'est par lui que le plugin la reconnaît, même une fois sa série répondue.
 - Après un message de discussion (« Sur Qn, pas encore une réponse : … »), réponds en texte. Ne repose la question discutée au format des séries que si la discussion la change : elle remplacera l'ancienne dans la série en cours, à sa place, sans la réponse déjà donnée.`;
 
 const NO_STATE_FILE: StateFile = { version: 1, pending: [], terms: [], adrs: [], suggestedSubQuestions: {} };
@@ -189,7 +190,7 @@ export function readGrilling({ messages, unsentAnswers, stateFileContent }: Gril
   const settled: SettledDecision[] = [];
   let seriesIds: string[] = [];
   // Les questions de la série en cours, au fil de sa lecture : un message de discussion y cherche sa question.
-  let questions: ReadQuestion[] = [];
+  let questions: QuestionBeingRead[] = [];
   // La discussion où vont les messages de l'agent : celle du dernier message de discussion, jusqu'à la prochaine série.
   let openDiscussion: ThreadMessage[] | null = null;
   for (const message of messages) {
@@ -283,7 +284,7 @@ function answerLines(text: string): AnswerLine[] {
 const isSettled = (answer: string) => answer !== "" && !answer.toLowerCase().startsWith(deferred);
 
 /** Les décisions réglées par le message de réponse de la série en cours, dont `questions` sont les questions (D8, D9). */
-function settledDecisions(questions: ReadQuestion[], lines: AnswerLine[]): SettledDecision[] {
+function settledDecisions(questions: QuestionBeingRead[], lines: AnswerLine[]): SettledDecision[] {
   const answers = new Map(lines.filter((line) => !line.revisit).map((line) => [line.number, line.answer]));
   return questions.flatMap((question) => {
     const answer = answers.get(question.number) ?? "";
@@ -360,24 +361,21 @@ function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer
   );
 }
 
-/**
- * La série en cours, une fois toutes ses questions lues : chacune y reçoit ses sous-questions suggérées, sous son
- * numéro dans le fichier d'état, sauf celles déjà parties dans sa discussion (D17).
- */
-function currentSeries(seriesIds: string[], read: ReadQuestion[], stateFile: StateFile): CurrentSeries {
-  const questions = read.map((question) => {
-    const key = questionKey(question.number);
-    // Object.hasOwn : une question n'hérite pas des sous-questions d'une clé du prototype.
-    const suggested = Object.hasOwn(stateFile.suggestedSubQuestions, key) ? stateFile.suggestedSubQuestions[key]! : [];
-    // Comparé au blanc près : le message envoyé n'a plus le préfixe de discussion, mais peut garder des blancs.
-    const sentTexts = new Set(question.discussion.filter((message) => message.author === "human").map((message) => message.text.trim()));
-    return {
-      ...question,
-      suggestedSubQuestions: suggested
-        .filter((text) => !sentTexts.has(text.trim()))
-        .map((text) => ({ text, message: `${question.discussionPrefix}${text}` })),
-    };
-  });
+/** Les sous-questions suggérées de `question`, sous son numéro dans le fichier d'état, sauf celles déjà parties dans sa discussion (D17). */
+function suggestedSubQuestions(question: QuestionBeingRead, stateFile: StateFile): SuggestedSubQuestion[] {
+  const key = questionKey(question.number);
+  // Object.hasOwn : une question n'hérite pas des sous-questions d'une clé du prototype.
+  const suggested = Object.hasOwn(stateFile.suggestedSubQuestions, key) ? stateFile.suggestedSubQuestions[key]! : [];
+  // Comparé au blanc près : le message envoyé n'a plus le préfixe de discussion, mais peut garder des blancs.
+  const sentTexts = new Set(question.discussion.filter((message) => message.author === "human").map((message) => message.text.trim()));
+  return suggested
+    .filter((text) => !sentTexts.has(text.trim()))
+    .map((text) => ({ text, message: `${question.discussionPrefix}${text}` }));
+}
+
+/** La série en cours, une fois toutes ses questions lues : chacune y reçoit ses sous-questions suggérées. */
+function currentSeries(seriesIds: string[], read: QuestionBeingRead[], stateFile: StateFile): CurrentSeries {
+  const questions = read.map((question) => ({ ...question, suggestedSubQuestions: suggestedSubQuestions(question, stateFile) }));
   return {
     seriesIds,
     questions,
@@ -392,8 +390,8 @@ function currentSeries(seriesIds: string[], read: ReadQuestion[], stateFile: Sta
  * Chaque question lit ses réponses sous sa propre série : la question qui en remplace une n'emporte pas sa réponse,
  * mais garde sa discussion, qui l'a souvent fait reposer.
  */
-function addQuestion(questions: ReadQuestion[], added: ReadQuestion): ReadQuestion[] {
-  const replaces = (q: ReadQuestion) =>
+function addQuestion(questions: QuestionBeingRead[], added: QuestionBeingRead): QuestionBeingRead[] {
+  const replaces = (q: QuestionBeingRead) =>
     q.seriesId !== added.seriesId && (q.number === added.number || q.title === added.title);
   const at = questions.findIndex(replaces);
   if (at === -1) return [...questions, added];
