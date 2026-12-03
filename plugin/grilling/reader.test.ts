@@ -373,6 +373,13 @@ describe("discussion d'une question", () => {
     expect(view.currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
   });
 
+  it("n'y rattache la réponse de l'agent qu'une fois qu'il a fini de l'écrire", () => {
+    const messages = [series, discussing("817", 18, "pourquoi ?"), agent("818", "Parce que")];
+    const view = readGrilling({ messages, agentWorking: true });
+
+    expect(view.currentSeries?.questions.find((q) => q.number === 18)?.discussion).toEqual([human("817", "pourquoi ?")]);
+  });
+
   it("ne ferme pas la série sur un « Sur Qn » dont Qn est absente de la série, sans le rattacher à aucune question", () => {
     const view = readGrilling({
       messages: [series, human("817", "Sur Q4, pas encore une réponse : pourquoi ?"), agent("818", "Parce que.")],
