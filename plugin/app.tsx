@@ -85,7 +85,8 @@ function SeriesBanner() {
   const send = () => submit(series.answerMessage, () => rpc.call("clearSeries", { threadId, seriesId: series.id }));
 
   return (
-    <div className="flex flex-col gap-3 p-3 text-sm">
+    // Toute la carte défile, actions comprises : sur mobile, elle ne dépasse pas l'écran.
+    <div className="flex max-h-[min(60dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm">
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
       <Discussion question={question} />
@@ -94,19 +95,15 @@ function SeriesBanner() {
         disabled={sending}
         onChoose={(suggested) => void submit(suggested.message)}
       />
-      <AnswerForm key={`${series.id}/${question.number}`} question={question} onAnswer={(value) => void answer(value)} />
-      <div>
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={() => {
-            composer.replace({ text: question.discussionPrefix, mentions: [] });
-            composer.focus();
-          }}
-        >
-          Discuter
-        </Button>
-      </div>
+      <AnswerForm
+        key={`${series.id}/${question.number}`}
+        question={question}
+        onAnswer={(value) => void answer(value)}
+        onDiscuss={() => {
+          composer.replace({ text: question.discussionPrefix, mentions: [] });
+          composer.focus();
+        }}
+      />
       <SendBar series={series} sending={sending} onSend={() => void send()} />
     </div>
   );
@@ -145,7 +142,7 @@ function SeriesNav({
 
 function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
   return (
-    <section aria-label={questionKey(question.number)} className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+    <section aria-label={questionKey(question.number)} className="flex flex-col gap-2">
       <h3 className="font-semibold">
         {questionKey(question.number)} · {question.title}
       </h3>
@@ -162,13 +159,16 @@ function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
   );
 }
 
-/** La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent. */
+/**
+ * La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent.
+ * Sans défilement propre : elle reste dans le contenu de la carte, qui défile en entier, boutons compris.
+ */
 function Discussion({ question }: { question: CurrentSeriesQuestion }) {
   if (question.discussion.length === 0) return null;
   return (
     <section
       aria-label={`Discussion de ${questionKey(question.number)}`}
-      className="flex max-h-60 flex-col gap-2 overflow-y-auto border-t pt-2"
+      className="flex flex-col gap-2 border-t pt-2"
     >
       {question.discussion.map((message) => (
         <div key={message.id} className={message.author === "human" ? "text-muted-foreground" : undefined}>
@@ -211,8 +211,19 @@ function SuggestedSubQuestions({
   );
 }
 
-/** « Oui » ou une réponse libre ; le texte libre repart vide à chaque question (la clé du parent le remonte). */
-function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; onAnswer: (answer: Answer) => void }) {
+/**
+ * « Oui » ou une réponse libre, puis « Discuter » ; le texte libre repart vide à chaque question (la clé du parent
+ * le remonte).
+ */
+function AnswerForm({
+  question,
+  onAnswer,
+  onDiscuss,
+}: {
+  question: CurrentSeriesQuestion;
+  onAnswer: (answer: Answer) => void;
+  onDiscuss: () => void;
+}) {
   const [freeText, setFreeText] = useState("");
   return (
     <form
@@ -235,6 +246,9 @@ function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; o
         placeholder="Une autre réponse…"
         aria-label={`Réponse libre à ${questionKey(question.number)}`}
       />
+      <Button type="button" variant="ghost" onClick={onDiscuss}>
+        Discuter
+      </Button>
     </form>
   );
 }

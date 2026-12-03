@@ -110,6 +110,10 @@ async function readStateFileContent(bb: BbPluginApi, threadId: string): Promise<
   }
 }
 
+type ThreadStatus = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>["status"];
+// Les statuts où l'agent peut encore écrire son dernier message ; thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
+const AGENT_WORKING: readonly ThreadStatus[] = ["active", "starting", "stopping"];
+
 /** La vue du grilling du thread ; celle d'un thread sans message hors des threads claude-code, que le plugin ne sert pas (D4). */
 async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView> {
   const thread = await bb.sdk.threads.get({ threadId });
@@ -119,7 +123,12 @@ async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView
     bb.sdk.threads.getPluginMetadata({ threadId }),
     readStateFileContent(bb, threadId),
   ]);
-  return readGrilling({ messages: toMessages(rows), unsentAnswers, stateFileContent });
+  return readGrilling({
+    messages: toMessages(rows),
+    unsentAnswers,
+    stateFileContent,
+    agentWorking: AGENT_WORKING.includes(thread.status),
+  });
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -151,5 +160,6 @@ export default async function plugin(bb: BbPluginApi) {
     if (thread.providerId === PROVIDER) signal(thread.id);
   };
   bb.events.on("thread.idle", onThreadChange);
+  bb.events.on("thread.failed", onThreadChange);
   bb.events.on("experimental_thread.events", onThreadChange);
 }
