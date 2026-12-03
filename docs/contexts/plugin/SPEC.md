@@ -14,6 +14,8 @@ Un message de l'agent est une série quand il se découpe entièrement au format
 
 Une question commence à une ligne `❓ **Qn`. Ce qui suit le numéro jusqu'à la fin de son gras, ou en italique juste après, est une annotation, montrée en tête du corps : `❓ **Qn (à préciser)**`, `❓ **Qn** *(sans réponse)*`. Le titre est le segment en gras qui suit le tiret ; les deux-points après lui sont facultatifs. Le corps va jusqu'à la recommandation. Un texte entre `---` et la question suivante est ignoré. Chaque question garde un titre, un corps et une recommandation non vides, et deux questions restent séparées par `---`.
 
+Un message de l'agent n'est lu qu'une fois terminé : tant que l'agent travaille et qu'aucun autre message ne le suit, il n'ouvre pas de série.
+
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
 
 ### Réponses
