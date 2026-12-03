@@ -305,11 +305,21 @@ describe("discussion d'une question", () => {
     expect(view.currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
   });
 
-  it.each([
-    ["sur une question absente de la série", "Sur Q4, pas encore une réponse : pourquoi ?"],
-    ["dont le préfixe n'ouvre pas le message", "Q17 : oui. Sur Q18, pas encore une réponse : pourquoi ?"],
-  ])("lit comme un message de réponse un message %s", (_, text) => {
-    const view = readGrilling({ messages: [series, human("817", text)] });
+  it("ne ferme pas la série sur un « Sur Qn » dont Qn est absente de la série, sans le rattacher à aucune question", () => {
+    const view = readGrilling({
+      messages: [series, human("817", "Sur Q4, pas encore une réponse : pourquoi ?"), agent("818", "Parce que.")],
+      unsentAnswers: { "816": { Q17: { kind: "yes" } } },
+    });
+
+    expect(view.currentSeries?.id).toBe("816");
+    expect(view.currentSeries?.questions[0]?.unsentAnswer).toEqual({ kind: "yes" });
+    expect(view.currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
+  });
+
+  it("lit comme un message de réponse un message dont le préfixe n'ouvre pas le message", () => {
+    const view = readGrilling({
+      messages: [series, human("817", "Q17 : oui. Sur Q18, pas encore une réponse : pourquoi ?")],
+    });
 
     expect(view.currentSeries).toBeNull();
   });

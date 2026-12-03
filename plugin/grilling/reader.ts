@@ -69,8 +69,9 @@ export interface GrillingView {
 /**
  * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5, D6, D12, D16).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
- * Le message de réponse de la dernière série est le premier message de l'humain qui la suit sans être un message
- * de discussion d'une de ses questions : `currentSeries` vaut alors `null`.
+ * Le message de réponse de la dernière série est le premier message de l'humain qui la suit sans s'ouvrir sur le
+ * préfixe d'un message de discussion : `currentSeries` vaut alors `null`. Un message de discussion d'une question
+ * absente de la série ne la ferme pas, mais n'est rattaché à aucune question, ni les messages de l'agent qui le suivent.
  */
 export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
   const series: Series[] = [];
@@ -80,9 +81,13 @@ export function readGrilling({ messages, unsentAnswers }: GrillingInput): Grilli
   let openDiscussion: ThreadMessage[] | null = null;
   for (const message of messages) {
     if (message.author === "human") {
-      const number = answered ? undefined : discussionMessageQuestion(series.at(-1), message.text);
+      const number = answered ? undefined : discussionMessageQuestion(message.text);
       if (number === undefined) {
         answered = true;
+        openDiscussion = null;
+        continue;
+      }
+      if (!series.at(-1)?.questions.some((q) => q.number === number)) {
         openDiscussion = null;
         continue;
       }
@@ -114,12 +119,12 @@ const discussionPrefix = (number: number) => `Sur ${questionKey(number)}, pas en
 const DISCUSSION_PREFIX = /^\s*Sur Q(\d+), pas encore une réponse :\s*/;
 
 /**
- * Le numéro de la question de `series` dont le texte est un message de discussion, ou `undefined` :
- * un message qui ne s'ouvre pas sur le préfixe, ou qui discute une question absente de la série, n'en est pas un.
+ * Le numéro de la question que discute le message de discussion `text`, ou `undefined` s'il ne s'ouvre pas sur
+ * le préfixe. La question peut être absente de la série.
  */
-function discussionMessageQuestion(series: Series | undefined, text: string): number | undefined {
-  const number = Number(DISCUSSION_PREFIX.exec(text)?.[1]);
-  return series?.questions.some((q) => q.number === number) ? number : undefined;
+function discussionMessageQuestion(text: string): number | undefined {
+  const match = DISCUSSION_PREFIX.exec(text);
+  return match === null ? undefined : Number(match[1]);
 }
 
 /**
