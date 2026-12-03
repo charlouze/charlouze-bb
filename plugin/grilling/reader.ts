@@ -32,6 +32,8 @@ export type Answer = z.infer<typeof answerSchema>;
 export const questionKey = (number: number) => `Q${number}`;
 
 export interface CurrentSeriesQuestion extends Question {
+  /** La série où la question est posée : ses réponses non envoyées y sont stockées. */
+  seriesId: string;
   /** La réponse non envoyée, ou `null` tant qu'il n'y en a pas : la question partira « en suspens ». */
   unsentAnswer: Answer | null;
   /** Le texte dont « Discuter » pré-remplit le composer : le préfixe d'un message de discussion (D15). */
@@ -45,8 +47,12 @@ export interface CurrentSeriesQuestion extends Question {
   suggestedSubQuestions: SuggestedSubQuestion[];
 }
 
+/** Une question de la série en cours en cours de lecture : ses sous-questions suggérées attendent sa discussion entière. */
+type ReadQuestion = Omit<CurrentSeriesQuestion, "suggestedSubQuestions">;
+
 export interface CurrentSeries {
-  id: string;
+  /** Les séries réunies dans la série en cours, dans leur ordre. */
+  seriesIds: string[];
   questions: CurrentSeriesQuestion[];
   answeredCount: number;
   /** Le message de réponse que « Envoyer la série » envoie (D12). */
@@ -59,8 +65,6 @@ export interface GrillingInput {
   unsentAnswers?: unknown;
   /** Le contenu du fichier d'état, ou rien quand il est absent ; sans garantie de forme. */
   stateFileContent?: string | null;
-  /** L'agent travaille encore : son dernier message peut être en cours d'écriture. */
-  agentWorking?: boolean;
 }
 
 /**
@@ -161,8 +165,8 @@ export type TabSection =
 
 /**
  * La vue du grilling d'un thread : ses séries, dans l'ordre, la série en cours et les sections de l'onglet.
- * La série en cours est la dernière série, tant que son message de réponse ne la suit pas : `null` dès qu'il la suit,
- * ou quand le thread n'a pas de série.
+ * La série en cours réunit les dernières séries, qui se suivent sans message de réponse entre elles : `null` dès que
+ * le message de réponse suit la dernière, ou quand le thread n'a pas de série.
  */
 export interface GrillingView {
   series: Series[];
@@ -173,58 +177,62 @@ export interface GrillingView {
 /**
  * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5 à D9, D12, D16 à D23).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
- * Le message de réponse d'une série est le premier message de l'humain qui la suit sans s'ouvrir sur le préfixe
- * d'un message de discussion : ses réponses y sont lues, et `currentSeries` vaut `null` s'il suit la dernière.
- * Un message de discussion d'une question absente de la série ne la ferme pas, mais n'est rattaché à aucune question,
- * ni les messages de l'agent qui le suivent.
- * Tant que l'agent travaille, son dernier message n'est pas lu : il n'est peut-être pas terminé.
+ * Les séries qui se suivent sans message de réponse entre elles forment la série en cours. Son message de réponse est
+ * le premier message de l'humain qui suit l'une d'elles sans s'ouvrir sur le préfixe d'un message de discussion :
+ * les réponses à toutes ses questions y sont lues, et `currentSeries` vaut alors `null`. Un message de discussion d'une
+ * question absente de la série en cours ne la ferme pas, mais n'est rattaché à aucune question, ni les messages de
+ * l'agent qui le suivent.
  */
-export function readGrilling({ messages, unsentAnswers, stateFileContent, agentWorking = false }: GrillingInput): GrillingView {
+export function readGrilling({ messages, unsentAnswers, stateFileContent }: GrillingInput): GrillingView {
   const stateFile = parseStateFile(stateFileContent);
-  const finishedMessages = agentWorking && messages.at(-1)?.author === "agent" ? messages.slice(0, -1) : messages;
   const series: Series[] = [];
   const settled: SettledDecision[] = [];
-  let answered = false;
-  let discussions = new Map<number, ThreadMessage[]>();
-  // La discussion où vont les messages de l'agent : celle du dernier message de discussion, tant que la série est en cours.
+  let seriesIds: string[] = [];
+  // Les questions de la série en cours, au fil de sa lecture : un message de discussion y cherche sa question.
+  let questions: ReadQuestion[] = [];
+  // La discussion où vont les messages de l'agent : celle du dernier message de discussion, jusqu'à la prochaine série.
   let openDiscussion: ThreadMessage[] | null = null;
-  for (const message of finishedMessages) {
+  for (const message of messages) {
     if (message.author === "human") {
       const lines = answerLines(message.text);
-      const number = answered ? undefined : discussionMessageQuestion(message.text);
-      const last = series.at(-1);
-      if (number === undefined && !answered && last !== undefined) settled.push(...settledDecisions(last, lines));
+      const number = seriesIds.length === 0 ? undefined : discussionMessageQuestion(message.text);
+      // Le message de réponse règle avant qu'une ligne « Je reviens sur Qn » du même message vise ce qu'il règle.
+      if (number === undefined) settled.push(...settledDecisions(questions, lines));
       applyRevisits(settled, lines);
       if (number === undefined) {
-        answered = true;
+        seriesIds = [];
+        questions = [];
         openDiscussion = null;
         continue;
       }
-      if (!last?.questions.some((q) => q.number === number)) {
-        openDiscussion = null;
-        continue;
-      }
-      openDiscussion = discussions.get(number) ?? [];
-      discussions.set(number, openDiscussion);
-      openDiscussion.push({ ...message, text: message.text.replace(DISCUSSION_PREFIX, "") });
+      openDiscussion = questions.find((q) => q.number === number)?.discussion ?? null;
+      openDiscussion?.push({ ...message, text: message.text.replace(DISCUSSION_PREFIX, "") });
       continue;
     }
-    const questions = splitSeries(message.text);
-    if (questions === null) {
+    const asked = splitSeries(message.text);
+    if (asked === null) {
       openDiscussion?.push(message);
       continue;
     }
-    replaceAskedAgain(series, settled, questions);
-    // Une série qui suit une discussion devient la série en cours : la dernière série l'emporte.
-    series.push({ id: message.id, questions });
-    answered = false;
-    discussions = new Map();
+    // Dans la série en cours, addQuestion remplace ; replaceAskedAgain ne touche qu'aux séries déjà répondues.
+    replaceAskedAgain(series.filter((s) => !seriesIds.includes(s.id)), settled, asked);
+    const added = { id: message.id, questions: asked };
+    series.push(added);
+    seriesIds.push(added.id);
+    const stored = storedAnswers(unsentAnswers, added.id);
+    for (const question of asked) {
+      questions = addQuestion(questions, {
+        ...question,
+        seriesId: added.id,
+        unsentAnswer: stored[questionKey(question.number)] ?? null,
+        discussionPrefix: discussionPrefix(question.number),
+        discussion: [],
+      });
+    }
     openDiscussion = null;
   }
-  const last = series.at(-1);
-  const currentSeries =
-    answered || last === undefined ? null : readCurrentSeries(last, unsentAnswers, discussions, stateFile);
-  return { series, currentSeries, tab: tabSections(settled, currentSeries, stateFile) };
+  const current = seriesIds.length === 0 ? null : currentSeries(seriesIds, questions, stateFile);
+  return { series, currentSeries: current, tab: tabSections(settled, current, stateFile) };
 }
 
 /** Les sections de l'onglet, dans son ordre ; chacune n'y entre que si elle a du contenu (D18, D21). */
@@ -274,14 +282,14 @@ function answerLines(text: string): AnswerLine[] {
 
 const isSettled = (answer: string) => answer !== "" && !answer.toLowerCase().startsWith(deferred);
 
-/** Les décisions réglées par le message de réponse de `series` (D8, D9). */
-function settledDecisions(series: Series, lines: AnswerLine[]): SettledDecision[] {
+/** Les décisions réglées par le message de réponse de la série en cours, dont `questions` sont les questions (D8, D9). */
+function settledDecisions(questions: ReadQuestion[], lines: AnswerLine[]): SettledDecision[] {
   const answers = new Map(lines.filter((line) => !line.revisit).map((line) => [line.number, line.answer]));
-  return series.questions.flatMap((question) => {
+  return questions.flatMap((question) => {
     const answer = answers.get(question.number) ?? "";
     if (!isSettled(answer)) return [];
-    const { number, title } = question;
-    return [{ seriesId: series.id, number, title, answer, revisitPrefix: revisitPrefix(number) }];
+    const { seriesId, number, title } = question;
+    return [{ seriesId, number, title, answer, revisitPrefix: revisitPrefix(number) }];
   });
 }
 
@@ -298,7 +306,7 @@ function applyRevisits(settled: SettledDecision[], lines: AnswerLine[]): void {
   }
 }
 
-/** Retire des séries de `series` les questions sans décision réglée que `asked` repose sous le même titre (D7). */
+/** Retire des séries déjà répondues `series` les questions sans décision réglée que `asked` repose sous le même titre (D7). */
 function replaceAskedAgain(series: Series[], settled: SettledDecision[], asked: Question[]): void {
   const titles = new Set(asked.map((q) => q.title));
   for (const earlier of series) {
@@ -314,7 +322,7 @@ const DISCUSSION_PREFIX = /^\s*Sur Q(\d+), pas encore une réponse :\s*/;
 
 /**
  * Le numéro de la question que discute le message de discussion `text`, ou `undefined` s'il ne s'ouvre pas sur
- * le préfixe. La question peut être absente de la série.
+ * le préfixe. La question peut être absente de la série en cours.
  */
 function discussionMessageQuestion(text: string): number | undefined {
   const match = DISCUSSION_PREFIX.exec(text);
@@ -334,8 +342,11 @@ export function withUnsentAnswer(
   return { [seriesId]: { ...storedAnswers(stored, seriesId), [questionKey(number)]: answer } };
 }
 
-/** Les clés à effacer pour oublier les réponses non envoyées d'une série, une fois la série envoyée. */
-export const unsentAnswerKeys = (seriesId: string): string[] => [seriesId];
+/**
+ * Les clés à effacer pour oublier les réponses non envoyées de la série en cours, une fois envoyée.
+ * Les réponses sont stockées sous la série où chaque question est posée : une clé par série réunie.
+ */
+export const unsentAnswerKeys = (seriesIds: string[]): string[] => seriesIds;
 
 /** Les réponses valides stockées pour une série, par clé de question. */
 function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer> {
@@ -349,37 +360,45 @@ function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer
   );
 }
 
-function readCurrentSeries(
-  series: Series,
-  unsentAnswers: unknown,
-  discussions: Map<number, ThreadMessage[]>,
-  stateFile: StateFile,
-): CurrentSeries {
-  const stored = storedAnswers(unsentAnswers, series.id);
-  const questions = series.questions.map((question) => {
-    const prefix = discussionPrefix(question.number);
+/**
+ * La série en cours, une fois toutes ses questions lues : chacune y reçoit ses sous-questions suggérées, sous son
+ * numéro dans le fichier d'état, sauf celles déjà parties dans sa discussion (D17).
+ */
+function currentSeries(seriesIds: string[], read: ReadQuestion[], stateFile: StateFile): CurrentSeries {
+  const questions = read.map((question) => {
     const key = questionKey(question.number);
     // Object.hasOwn : une question n'hérite pas des sous-questions d'une clé du prototype.
     const suggested = Object.hasOwn(stateFile.suggestedSubQuestions, key) ? stateFile.suggestedSubQuestions[key]! : [];
-    const discussion = discussions.get(question.number) ?? [];
     // Comparé au blanc près : le message envoyé n'a plus le préfixe de discussion, mais peut garder des blancs.
-    const sentTexts = new Set(discussion.filter((message) => message.author === "human").map((message) => message.text.trim()));
+    const sentTexts = new Set(question.discussion.filter((message) => message.author === "human").map((message) => message.text.trim()));
     return {
       ...question,
-      unsentAnswer: stored[key] ?? null,
-      discussionPrefix: prefix,
-      discussion,
       suggestedSubQuestions: suggested
         .filter((text) => !sentTexts.has(text.trim()))
-        .map((text) => ({ text, message: `${prefix}${text}` })),
+        .map((text) => ({ text, message: `${question.discussionPrefix}${text}` })),
     };
   });
   return {
-    id: series.id,
+    seriesIds,
     questions,
     answeredCount: questions.filter((q) => q.unsentAnswer !== null).length,
     answerMessage: questions.map((q) => `${questionKey(q.number)} : ${composeAnswer(q.unsentAnswer)}`).join("\n"),
   };
+}
+
+/**
+ * Les questions de la série en cours, une fois `added` posée : elle prend la place de la première question d'une série
+ * précédente qui porte son numéro ou son titre, et en efface une autre qui porterait l'un ou l'autre ; sinon elle s'ajoute.
+ * Chaque question lit ses réponses sous sa propre série : la question qui en remplace une n'emporte pas sa réponse,
+ * mais garde sa discussion, qui l'a souvent fait reposer.
+ */
+function addQuestion(questions: ReadQuestion[], added: ReadQuestion): ReadQuestion[] {
+  const replaces = (q: ReadQuestion) =>
+    q.seriesId !== added.seriesId && (q.number === added.number || q.title === added.title);
+  const at = questions.findIndex(replaces);
+  if (at === -1) return [...questions, added];
+  const replacing = { ...added, discussion: questions[at]!.discussion };
+  return questions.map((q, index) => (index === at ? replacing : q)).filter((q) => !replaces(q));
 }
 
 const deferred = "en suspens";

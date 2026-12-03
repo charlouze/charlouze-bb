@@ -59,7 +59,7 @@ Ce que l'agent tient pour le plugin, sur une consigne du plugin.
 _Code_: `stateFile`
 
 **Série en cours** :
-La dernière série d'un grilling, tant que l'humain n'y a pas répondu.
+Les dernières séries d'un grilling, qui se suivent sans message de réponse entre elles, tant que l'humain n'y a pas répondu.
 _Code_: `currentSeries`, « Série en cours » dans l'interface
 
 **Message de réponse** :

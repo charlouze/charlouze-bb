@@ -1,6 +1,7 @@
 // Le serveur du plugin Grilling : un adaptateur mince entre bb et le lecteur du grilling.
-// Il lit le transcript, le fichier d'état et les réponses non envoyées, les donne au lecteur, et stocke ce que l'app lui confie,
-// sans autre règle que de ne servir que les threads claude-code (D4), où il injecte aussi la consigne du grilling.
+// Il lit le transcript, le fichier d'état et les réponses non envoyées, les donne au lecteur, et stocke ce que l'app lui confie.
+// Il ne sert que les threads claude-code (D4), où il injecte aussi la consigne du grilling, et ne tient qu'une règle,
+// parce qu'elle lit le timeline de bb : quel message de l'agent est terminé.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { VIEW_CHANGED } from "./channel";
@@ -43,6 +44,7 @@ ${stateFileSchemaText}
 
 const threadInput = z.object({ threadId: z.string().min(1) }).strict();
 const seriesInput = threadInput.extend({ seriesId: z.string().min(1) }).strict();
+const currentSeriesInput = threadInput.extend({ seriesIds: z.array(z.string().min(1)).min(1) }).strict();
 
 // La vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
 const viewOutput = z.custom<GrillingView>(() => true);
@@ -53,7 +55,7 @@ export const rpcContract = defineRpcContract({
     input: seriesInput.extend({ number: z.number().int().positive(), answer: answerSchema }).strict(),
     output: z.null(),
   },
-  clearSeries: { input: seriesInput, output: z.null() },
+  clearSeries: { input: currentSeriesInput, output: z.null() },
 });
 
 interface ConversationRow {
@@ -61,6 +63,7 @@ interface ConversationRow {
   role?: string;
   initiator?: string;
   messageSeq?: number;
+  sourceSeqStart?: number;
   text?: string;
   workKind?: string;
   childRows?: ConversationRow[];
@@ -80,6 +83,24 @@ function toMessages(rows: ConversationRow[]): ThreadMessage[] {
     if (row.workKind === "delegation") return [];
     return toMessages(row.childRows ?? []);
   });
+}
+
+/** Le début le plus récent d'une ligne et de ses lignes filles, celles d'un sous-agent comprises. */
+const lastStart = (row: ConversationRow): number =>
+  Math.max(row.sourceSeqStart ?? -Infinity, ...(row.childRows ?? []).map(lastStart));
+
+/**
+ * Les messages terminés du thread : tous, sauf celui que l'agent écrit encore.
+ * Un message est terminé dès que quelque chose le suit dans le thread, à toute profondeur, sous-agents compris :
+ * tant que l'agent travaille, seul le dernier élément commencé du thread, s'il est un message de l'agent, est en cours d'écriture.
+ */
+export function finishedMessages(rows: ConversationRow[], agentWorking: boolean): ThreadMessage[] {
+  // À égalité, la dernière ligne l'emporte : sans début connu, c'est la dernière du timeline.
+  const latest = agentWorking
+    ? rows.reduce<ConversationRow | undefined>((a, b) => (a === undefined || lastStart(b) >= lastStart(a) ? b : a), undefined)
+    : undefined;
+  const writing = latest?.kind === "conversation" && latest.role === "assistant" ? latest : undefined;
+  return toMessages(rows.filter((row) => row !== writing));
 }
 
 async function readTimeline(bb: BbPluginApi, threadId: string): Promise<ConversationRow[]> {
@@ -124,10 +145,9 @@ async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView
     readStateFileContent(bb, threadId),
   ]);
   return readGrilling({
-    messages: toMessages(rows),
+    messages: finishedMessages(rows, AGENT_WORKING.includes(thread.status)),
     unsentAnswers,
     stateFileContent,
-    agentWorking: AGENT_WORKING.includes(thread.status),
   });
 }
 
@@ -142,8 +162,8 @@ export default async function plugin(bb: BbPluginApi) {
       signal(threadId);
       return null;
     },
-    async clearSeries({ threadId, seriesId }) {
-      await bb.sdk.threads.updatePluginMetadata({ threadId, remove: unsentAnswerKeys(seriesId) });
+    async clearSeries({ threadId, seriesIds }) {
+      await bb.sdk.threads.updatePluginMetadata({ threadId, remove: unsentAnswerKeys(seriesIds) });
       signal(threadId);
       return null;
     },

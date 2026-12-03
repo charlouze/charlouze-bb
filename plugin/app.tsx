@@ -61,7 +61,7 @@ function SeriesBanner() {
 
   const answer = async (value: Answer) => {
     try {
-      await rpc.call("saveAnswer", { threadId, seriesId: series.id, number: question.number, answer: value });
+      await rpc.call("saveAnswer", { threadId, seriesId: question.seriesId, number: question.number, answer: value });
       setSelected(nextOpen(series, question.number));
       refetch();
     } catch (cause) {
@@ -82,7 +82,7 @@ function SeriesBanner() {
       setSending(false);
     }
   };
-  const send = () => submit(series.answerMessage, () => rpc.call("clearSeries", { threadId, seriesId: series.id }));
+  const send = () => submit(series.answerMessage, () => rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds }));
 
   return (
     // Toute la carte défile, actions comprises : sur mobile, elle ne dépasse pas l'écran.
@@ -96,7 +96,7 @@ function SeriesBanner() {
         onChoose={(suggested) => void submit(suggested.message)}
       />
       <AnswerForm
-        key={`${series.id}/${question.number}`}
+        key={`${question.seriesId}/${question.number}`}
         question={question}
         onAnswer={(value) => void answer(value)}
         onDiscuss={() => {
