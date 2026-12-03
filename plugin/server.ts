@@ -62,11 +62,13 @@ async function readTimeline(bb: BbPluginApi, threadId: string): Promise<Conversa
 }
 
 async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView> {
-  const [rows, unsentAnswers] = await Promise.all([
+  const [rows, unsentAnswers, thread] = await Promise.all([
     readTimeline(bb, threadId),
     bb.sdk.threads.getPluginMetadata({ threadId }),
+    bb.sdk.threads.get({ threadId }),
   ]);
-  return readGrilling({ messages: toMessages(rows), unsentAnswers });
+  const agentWorking = ["active", "starting", "stopping"].includes(thread.status);
+  return readGrilling({ messages: toMessages(rows), unsentAnswers, agentWorking });
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -89,5 +91,6 @@ export default async function plugin(bb: BbPluginApi) {
 
   const onThreadChange = ({ thread }: { thread: { id: string } }) => signal(thread.id);
   bb.events.on("thread.idle", onThreadChange);
+  bb.events.on("thread.failed", onThreadChange);
   bb.events.on("experimental_thread.events", onThreadChange);
 }

@@ -47,6 +47,8 @@ export interface GrillingInput {
   messages: ThreadMessage[];
   /** Les réponses non envoyées telles que stockées, sans garantie de forme. */
   unsentAnswers?: unknown;
+  /** L'agent travaille encore : son dernier message peut être en cours d'écriture. */
+  agentWorking?: boolean;
 }
 
 /**
@@ -63,11 +65,13 @@ export interface GrillingView {
  * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5, D6, D12).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
  * `currentSeries` vaut `null` dès qu'un message de l'humain suit la dernière série.
+ * Tant que l'agent travaille, son dernier message n'est pas lu : il n'est peut-être pas terminé.
  */
-export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
+export function readGrilling({ messages, unsentAnswers, agentWorking = false }: GrillingInput): GrillingView {
+  const finished = agentWorking && messages.at(-1)?.author === "agent" ? messages.slice(0, -1) : messages;
   const series: Series[] = [];
   let answered = false;
-  for (const message of messages) {
+  for (const message of finished) {
     if (message.author === "human") {
       answered = true;
       continue;

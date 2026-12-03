@@ -134,6 +134,29 @@ describe("série en cours", () => {
     expect(view.currentSeries?.id).toBe("333");
   });
 
+  it("ne lit pas le dernier message de l'agent tant que l'agent travaille : il peut être en cours d'écriture", () => {
+    const view = readGrilling({
+      messages: [
+        agent("333", fixture("series-1.assistant.txt")),
+        human("338", fixture("answers-1.human.txt")),
+        agent("620", fixture("series-2.assistant.txt")),
+      ],
+      agentWorking: true,
+    });
+
+    expect(view.series.map((s) => s.id)).toEqual(["333"]);
+    expect(view.currentSeries).toBeNull();
+  });
+
+  it("garde la série en cours pendant que l'agent écrit un autre message", () => {
+    const view = readGrilling({
+      messages: [agent("333", fixture("series-1.assistant.txt")), agent("334", fixture("series-2.assistant.txt"))],
+      agentWorking: true,
+    });
+
+    expect(view.currentSeries?.id).toBe("333");
+  });
+
   it("est la dernière série du thread", () => {
     const view = readGrilling({
       messages: [
