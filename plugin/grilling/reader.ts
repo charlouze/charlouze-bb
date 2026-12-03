@@ -135,7 +135,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const QUESTION_START = /❓️?\s*\*\*Q/;
-const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)\*\*\s*-\s*\*\*(.+?)\*\*\s*:\s*(.*)$/;
+// ❓ **Qn<annotation en gras>** <*annotation en italique*> - **titre** <:> corps (D5)
+const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)([^*]*)\*\*\s*((?:\*[^*]+\*|_[^_]+_)\s*)?-\s*\*\*(.+?)\*\*\s*:?\s*(.*)$/;
 const RECOMMENDATION = /^➡️?\s*/;
 const SEPARATOR = /^\s*---\s*$/;
 
@@ -158,18 +159,19 @@ function parseQuestion(lines: string[], isLast: boolean): Question | null {
   const header = QUESTION_HEADER.exec(lines[0]!);
   const recommendationAt = lines.findIndex((line) => RECOMMENDATION.test(line));
   if (header === null || recommendationAt < 1) return null;
-  const [, number, title, bodyStart] = header;
+  const [, number, boldAnnotation, italicAnnotation, title, bodyStart] = header;
   const body = [bodyStart!, ...lines.slice(1, recommendationAt)].join("\n").trim();
   const fromRecommendation = [lines[recommendationAt]!.replace(RECOMMENDATION, ""), ...lines.slice(recommendationAt + 1)];
   // La dernière recommandation s'arrête à son paragraphe : la suite est le texte final du message.
   const recommendationEnd = fromRecommendation.findIndex(
     (line) => SEPARATOR.test(line) || (isLast && line.trim() === ""),
   );
-  // Une question qui n'est pas la dernière se clôt par ---, que suivent seulement des lignes vides (D5).
-  const afterSeparator = recommendationEnd === -1 ? [] : fromRecommendation.slice(recommendationEnd + 1);
-  if (!isLast && (recommendationEnd === -1 || afterSeparator.some((line) => line.trim() !== ""))) return null;
+  // Une question qui n'est pas la dernière se clôt par --- ; le texte entre --- et la question suivante est ignoré (D5).
+  if (!isLast && recommendationEnd === -1) return null;
   const recommendationLines = recommendationEnd === -1 ? fromRecommendation : fromRecommendation.slice(0, recommendationEnd);
   const recommendation = recommendationLines.join("\n").trim();
   if (title!.trim() === "" || body === "" || recommendation === "") return null;
-  return { number: Number(number), title: title!.trim(), body, recommendation };
+  const annotation = [boldAnnotation!.trim(), italicAnnotation?.trim() ?? ""].filter((part) => part !== "").join(" ");
+  const bodyLead = annotation === "" ? "" : annotation + (bodyStart!.trim() === "" ? "\n\n" : " ");
+  return { number: Number(number), title: title!.trim(), body: bodyLead + body, recommendation };
 }
