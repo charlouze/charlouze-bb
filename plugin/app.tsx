@@ -140,13 +140,16 @@ function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
   );
 }
 
-/** La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent. */
+/**
+ * La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent.
+ * Sans défilement propre : elle reste dans le contenu de la carte, qui défile en entier, boutons compris.
+ */
 function Discussion({ question }: { question: CurrentSeriesQuestion }) {
   if (question.discussion.length === 0) return null;
   return (
     <section
       aria-label={`Discussion de ${questionKey(question.number)}`}
-      className="flex max-h-60 flex-col gap-2 overflow-y-auto border-t pt-2"
+      className="flex flex-col gap-2 border-t pt-2"
     >
       {question.discussion.map((message) => (
         <div key={message.id} className={message.author === "human" ? "text-muted-foreground" : undefined}>
