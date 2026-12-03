@@ -505,6 +505,16 @@ describe("décisions réglées", () => {
     expect(settled).toEqual([[17, "oui"]]);
   });
 
+  it("ne lit pas de réponse dans un message de discussion d'une question absente de la série", () => {
+    const settled = settledOf([
+      agent("816", fixture("series-3.assistant.txt")),
+      human("817", "Sur Q4, pas encore une réponse : \nQ18 : oui ?"),
+      human("819", "Q17 : oui"),
+    ]);
+
+    expect(settled).toEqual([[17, "oui"]]);
+  });
+
   it("ne lit que le message de réponse de la série, pas les messages suivants", () => {
     const settled = settledOf([agent("816", fixture("series-3.assistant.txt")), human("821", "Q17 : oui"), human("822", "Q18 : oui")]);
 
