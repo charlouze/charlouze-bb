@@ -71,18 +71,18 @@ export interface GrillingView {
  */
 export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
   const series: Series[] = [];
-  let run: Series[] = [];
+  let inCurrent: Series[] = [];
   for (const message of messages) {
     if (message.author === "human") {
-      run = [];
+      inCurrent = [];
       continue;
     }
     const questions = splitSeries(message.text);
     if (questions === null) continue;
     series.push({ id: message.id, questions });
-    run.push(series.at(-1)!);
+    inCurrent.push(series.at(-1)!);
   }
-  return { series, currentSeries: run.length === 0 ? null : readCurrentSeries(run, unsentAnswers) };
+  return { series, currentSeries: inCurrent.length === 0 ? null : readCurrentSeries(inCurrent, unsentAnswers) };
 }
 
 /**
@@ -114,24 +114,27 @@ function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer
 }
 
 /**
- * La série en cours, faite des séries `run` : les questions d'une série s'ajoutent à celles des précédentes, et
- * celle qui porte le numéro ou le titre d'une question déjà posée la remplace, à sa place. Chaque question lit ses
- * réponses sous sa propre série : une question remplacée n'emporte pas la réponse donnée à l'ancienne.
+ * La série en cours, faite des séries `inCurrent` : les questions d'une série s'ajoutent à celles des précédentes,
+ * et celle qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place. Chaque
+ * question lit ses réponses sous sa propre série : une question remplacée n'emporte pas la réponse donnée à l'ancienne.
  */
-function readCurrentSeries(run: Series[], unsentAnswers: unknown): CurrentSeries {
-  const questions: CurrentSeriesQuestion[] = [];
-  for (const { id, questions: asked } of run) {
+function readCurrentSeries(inCurrent: Series[], unsentAnswers: unknown): CurrentSeries {
+  let questions: CurrentSeriesQuestion[] = [];
+  for (const { id, questions: asked } of inCurrent) {
     const stored = storedAnswers(unsentAnswers, id);
     for (const question of asked) {
-      const current = { ...question, seriesId: id, unsentAnswer: stored[questionKey(question.number)] ?? null };
-      const replaced = questions.findIndex((q) => q.number === question.number || q.title === question.title);
-      if (replaced === -1) questions.push(current);
-      else questions[replaced] = current;
+      const read = { ...question, seriesId: id, unsentAnswer: stored[questionKey(question.number)] ?? null };
+      const replaces = (q: CurrentSeriesQuestion) =>
+        q.seriesId !== id && (q.number === question.number || q.title === question.title);
+      const at = questions.findIndex(replaces);
+      if (at === -1) questions.push(read);
+      // Prend la place de la première question qu'elle remplace ; une autre, par le titre ou le numéro, disparaît.
+      else questions = questions.map((q, index) => (index === at ? read : q)).filter((q) => !replaces(q));
     }
   }
   return {
-    id: run[0]!.id,
-    seriesIds: run.map((series) => series.id),
+    id: inCurrent[0]!.id,
+    seriesIds: inCurrent.map((series) => series.id),
     questions,
     answeredCount: questions.filter((q) => q.unsentAnswer !== null).length,
     answerMessage: questions.map((q) => `${questionKey(q.number)} : ${composeAnswer(q.unsentAnswer)}`).join("\n"),

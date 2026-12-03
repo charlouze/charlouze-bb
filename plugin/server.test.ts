@@ -27,6 +27,12 @@ describe("message terminé", () => {
     expect(finishedMessages(rows, true).map((m) => m.id)).toEqual(["1", "71"]);
   });
 
+  it("tient le dernier message du timeline pour en cours d'écriture quand les lignes ne disent pas quand elles commencent", () => {
+    const rows = [human(1, "/grill-with-docs"), agent(10, "Q1")].map(({ sourceSeqStart, ...row }) => row);
+
+    expect(finishedMessages(rows, true).map((m) => m.id)).toEqual(["1"]);
+  });
+
   it("lit le dernier message une fois que l'agent ne travaille plus", () => {
     const rows = [human(1, "/grill-with-docs"), agent(10, "Q1")];
 

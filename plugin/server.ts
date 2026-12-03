@@ -59,7 +59,10 @@ const lastStart = (row: ConversationRow): number =>
  * tant que l'agent travaille, seul le dernier élément commencé du thread, s'il est un message de l'agent, est en cours d'écriture.
  */
 export function finishedMessages(rows: ConversationRow[], agentWorking: boolean): ThreadMessage[] {
-  const latest = agentWorking ? [...rows].sort((a, b) => lastStart(b) - lastStart(a))[0] : undefined;
+  // À égalité, la dernière ligne l'emporte : sans début connu, c'est la dernière du timeline.
+  const latest = agentWorking
+    ? rows.reduce<ConversationRow | undefined>((a, b) => (a === undefined || lastStart(b) >= lastStart(a) ? b : a), undefined)
+    : undefined;
   const writing = latest?.kind === "conversation" && latest.role === "assistant" ? latest : undefined;
   return toMessages(rows.filter((row) => row !== writing));
 }

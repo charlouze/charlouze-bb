@@ -185,6 +185,29 @@ describe("série en cours", () => {
     expect(questions[0]!.unsentAnswer).toEqual({ kind: "yes" });
   });
 
+  it("remplace d'un coup les deux questions dont une question reposée prend le titre de l'une et le numéro de l'autre", () => {
+    const reposed = fixture("series-thr_ghjixak8c6-2.assistant.txt").replace(
+      "**Q5** - **Construire ou installer**",
+      "**Q2** - **Nature du produit**",
+    );
+
+    const view = readGrilling({ messages: [agent("10", fixture("series-thr_ghjixak8c6-1.assistant.txt")), agent("20", reposed)] });
+
+    expect(view.currentSeries?.questions.map((q) => [q.number, q.seriesId])).toEqual([
+      [2, "20"],
+      [3, "10"],
+      [4, "10"],
+    ]);
+  });
+
+  it("ne remplace pas une question par une autre du même message", () => {
+    const text = fixture("series-thr_ghjixak8c6-1.assistant.txt").replace("**Q4**", "**Q3**");
+
+    const view = readGrilling({ messages: [agent("10", text)] });
+
+    expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3, 3]);
+  });
+
   it("ne réunit pas une série avec celles qui précèdent un message de l'humain", () => {
     const view = readGrilling({
       messages: [
