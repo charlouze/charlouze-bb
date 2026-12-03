@@ -18,7 +18,7 @@ Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès que quelqu
 
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
 
-Une question d'une série suivante qui porte le même titre qu'une question sans décision réglée la remplace.
+Une question d'une série suivante qui porte le même titre qu'une question sans décision réglée d'une série déjà répondue la remplace. Dans la série en cours, c'est la règle de remplacement des Réponses qui vaut.
 
 ### Réponses
 

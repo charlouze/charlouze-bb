@@ -111,6 +111,7 @@ export function readGrilling({ messages, unsentAnswers }: GrillingInput): Grilli
     if (message.author === "human") {
       const lines = answerLines(message.text);
       const number = seriesIds.length === 0 ? undefined : discussionMessageQuestion(message.text);
+      // Le message de réponse règle avant qu'une ligne « Je reviens sur Qn » du même message vise ce qu'il règle.
       if (number === undefined) settled.push(...settledDecisions(questions, lines));
       applyRevisits(settled, lines);
       if (number === undefined) {
@@ -128,7 +129,8 @@ export function readGrilling({ messages, unsentAnswers }: GrillingInput): Grilli
       openDiscussion?.push(message);
       continue;
     }
-    replaceAskedAgain(series, settled, asked);
+    // Dans la série en cours, addQuestion remplace ; replaceAskedAgain ne touche qu'aux séries déjà répondues.
+    replaceAskedAgain(series.filter((s) => !seriesIds.includes(s.id)), settled, asked);
     const added = { id: message.id, questions: asked };
     series.push(added);
     seriesIds.push(added.id);
@@ -192,7 +194,7 @@ function answerLines(text: string): AnswerLine[] {
 
 const isSettled = (answer: string) => answer !== "" && !answer.toLowerCase().startsWith(deferred);
 
-/** Les décisions réglées par le message de réponse de la série en cours, de ses questions `questions` (D8, D9). */
+/** Les décisions réglées par le message de réponse de la série en cours, dont `questions` sont les questions (D8, D9). */
 function settledDecisions(questions: CurrentSeriesQuestion[], lines: AnswerLine[]): SettledDecision[] {
   const answers = new Map(lines.filter((line) => !line.revisit).map((line) => [line.number, line.answer]));
   return questions.flatMap((question) => {
@@ -216,7 +218,7 @@ function applyRevisits(settled: SettledDecision[], lines: AnswerLine[]): void {
   }
 }
 
-/** Retire des séries de `series` les questions sans décision réglée que `asked` repose sous le même titre (D7). */
+/** Retire des séries déjà répondues `series` les questions sans décision réglée que `asked` repose sous le même titre (D7). */
 function replaceAskedAgain(series: Series[], settled: SettledDecision[], asked: Question[]): void {
   const titles = new Set(asked.map((q) => q.title));
   for (const earlier of series) {
