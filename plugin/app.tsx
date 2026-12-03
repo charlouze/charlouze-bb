@@ -50,7 +50,7 @@ function SeriesBanner() {
 
   const answer = async (value: Answer) => {
     try {
-      await rpc.call("saveAnswer", { threadId, seriesId: series.id, number: question.number, answer: value });
+      await rpc.call("saveAnswer", { threadId, seriesId: question.seriesId, number: question.number, answer: value });
       setSelected(nextOpen(series, question.number));
       refetch();
     } catch (cause) {
@@ -63,7 +63,7 @@ function SeriesBanner() {
     try {
       composer.replace({ text: series.answerMessage, mentions: [] });
       await composer.submit();
-      await rpc.call("clearSeries", { threadId, seriesId: series.id });
+      await rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds });
     } catch (cause) {
       reportError(cause);
     } finally {
@@ -76,7 +76,7 @@ function SeriesBanner() {
     <div className="flex max-h-[min(60dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm">
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
-      <AnswerForm key={`${series.id}/${question.number}`} question={question} onAnswer={(value) => void answer(value)} />
+      <AnswerForm key={`${question.seriesId}/${question.number}`} question={question} onAnswer={(value) => void answer(value)} />
       <SendBar series={series} sending={sending} onSend={() => void send()} />
     </div>
   );

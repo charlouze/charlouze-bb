@@ -31,12 +31,16 @@ export type Answer = z.infer<typeof answerSchema>;
 export const questionKey = (number: number) => `Q${number}`;
 
 export interface CurrentSeriesQuestion extends Question {
+  /** La série où la question est posée : ses réponses non envoyées y sont stockées. */
+  seriesId: string;
   /** La réponse non envoyée, ou `null` tant qu'il n'y en a pas : la question partira « en suspens ». */
   unsentAnswer: Answer | null;
 }
 
 export interface CurrentSeries {
   id: string;
+  /** Les séries réunies dans la série en cours, dans leur ordre : la première donne son id. */
+  seriesIds: string[];
   questions: CurrentSeriesQuestion[];
   answeredCount: number;
   /** Le message de réponse que « Envoyer la série » envoie (D12). */
@@ -47,14 +51,12 @@ export interface GrillingInput {
   messages: ThreadMessage[];
   /** Les réponses non envoyées telles que stockées, sans garantie de forme. */
   unsentAnswers?: unknown;
-  /** L'agent travaille encore : son dernier message peut être en cours d'écriture. */
-  agentWorking?: boolean;
 }
 
 /**
  * La vue du grilling d'un thread : ses séries, dans l'ordre, et la série en cours.
- * La série en cours est la dernière série, tant qu'aucun message de l'humain ne la suit : `null` dès qu'il y en a un,
- * ou quand le thread n'a pas de série.
+ * La série en cours réunit les dernières séries, qui se suivent sans message de l'humain entre elles : `null` dès
+ * qu'un message de l'humain suit la dernière, ou quand le thread n'a pas de série.
  */
 export interface GrillingView {
   series: Series[];
@@ -64,25 +66,23 @@ export interface GrillingView {
 /**
  * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5, D6, D12).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
+ * Les séries qui se suivent sans message de l'humain entre elles forment la série en cours ;
  * `currentSeries` vaut `null` dès qu'un message de l'humain suit la dernière série.
- * Tant que l'agent travaille, son dernier message n'est pas lu : il n'est peut-être pas terminé.
  */
-export function readGrilling({ messages, unsentAnswers, agentWorking = false }: GrillingInput): GrillingView {
-  const finishedMessages = agentWorking && messages.at(-1)?.author === "agent" ? messages.slice(0, -1) : messages;
+export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
   const series: Series[] = [];
-  let answered = false;
-  for (const message of finishedMessages) {
+  let run: Series[] = [];
+  for (const message of messages) {
     if (message.author === "human") {
-      answered = true;
+      run = [];
       continue;
     }
     const questions = splitSeries(message.text);
     if (questions === null) continue;
     series.push({ id: message.id, questions });
-    answered = false;
+    run.push(series.at(-1)!);
   }
-  const last = series.at(-1);
-  return { series, currentSeries: answered || last === undefined ? null : readCurrentSeries(last, unsentAnswers) };
+  return { series, currentSeries: run.length === 0 ? null : readCurrentSeries(run, unsentAnswers) };
 }
 
 /**
@@ -98,8 +98,8 @@ export function withUnsentAnswer(
   return { [seriesId]: { ...storedAnswers(stored, seriesId), [questionKey(number)]: answer } };
 }
 
-/** Les clés à effacer pour oublier les réponses non envoyées d'une série, une fois la série envoyée. */
-export const unsentAnswerKeys = (seriesId: string): string[] => [seriesId];
+/** Les clés à effacer pour oublier les réponses non envoyées de la série en cours, une fois envoyée : une par série réunie. */
+export const unsentAnswerKeys = (seriesIds: string[]): string[] => seriesIds;
 
 /** Les réponses valides stockées pour une série, par clé de question. */
 function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer> {
@@ -113,14 +113,25 @@ function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer
   );
 }
 
-function readCurrentSeries(series: Series, unsentAnswers: unknown): CurrentSeries {
-  const stored = storedAnswers(unsentAnswers, series.id);
-  const questions = series.questions.map((question) => ({
-    ...question,
-    unsentAnswer: stored[questionKey(question.number)] ?? null,
-  }));
+/**
+ * La série en cours, faite des séries `run` : les questions d'une série s'ajoutent à celles des précédentes, et
+ * celle qui porte le numéro ou le titre d'une question déjà posée la remplace, à sa place. Chaque question lit ses
+ * réponses sous sa propre série : une question remplacée n'emporte pas la réponse donnée à l'ancienne.
+ */
+function readCurrentSeries(run: Series[], unsentAnswers: unknown): CurrentSeries {
+  const questions: CurrentSeriesQuestion[] = [];
+  for (const { id, questions: asked } of run) {
+    const stored = storedAnswers(unsentAnswers, id);
+    for (const question of asked) {
+      const current = { ...question, seriesId: id, unsentAnswer: stored[questionKey(question.number)] ?? null };
+      const replaced = questions.findIndex((q) => q.number === question.number || q.title === question.title);
+      if (replaced === -1) questions.push(current);
+      else questions[replaced] = current;
+    }
+  }
   return {
-    id: series.id,
+    id: run[0]!.id,
+    seriesIds: run.map((series) => series.id),
     questions,
     answeredCount: questions.filter((q) => q.unsentAnswer !== null).length,
     answerMessage: questions.map((q) => `${questionKey(q.number)} : ${composeAnswer(q.unsentAnswer)}`).join("\n"),

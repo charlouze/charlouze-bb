@@ -22,6 +22,7 @@
   },
   "include": [
     "server.ts",
+    "server.test.ts",
     "channel.ts",
     "app.tsx",
     "components",
