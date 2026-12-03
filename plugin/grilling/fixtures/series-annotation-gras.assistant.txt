@@ -1,0 +1,36 @@
+❓ **Q2 (à préciser)** - **Le sens de « uniquement le contexte »** : je lis **seulement le remplissage de la fenêtre de contexte**, sans la consommation cumulée de tokens (entrée, sortie, cache, coût). C'est bien ça ? Reste à savoir de quel thread : je garde la recommandation du **thread sélectionné, sans ses sous-agents**.
+
+➡️ Oui aux deux : le remplissage seul, et le thread sélectionné seul.
+
+---
+
+Q5 (un onglet plutôt qu'une ligne de carte) et Q6 (le plugin dans `plugin/`, avec `.bb/plugins.json`, sur le modèle de `charlouze-bb-review`) attendent encore ta réponse.
+
+Un sous-agent vérifie si bb affiche déjà ce remplissage en natif, et si le snapshot avec ses catégories est émis à chaque tour ou seulement à la demande. Ce second point décidera de la façon dont l'onglet se rafraîchit : ce sera le tour suivant.
+
+Le second rapport, avec une vérification que j'ai refaite moi-même, contredit le premier sur un point qui compte.
+
+- **bb affiche déjà une jauge native** dans le thread : utilisé sur total en pourcentage, orange à 75 %, rouge à 90 %. Une jauge seule dans l'onglet ferait doublon.
+- **La répartition par catégorie est intermittente.** […]
+
+Conséquence : tout l'intérêt de l'onglet tient à la répartition, et elle n'arrive que par moments. Voici ce qu'il faut trancher maintenant.
+
+❓ **Q1 (à préciser, toujours ouverte)** - **Le contenu** : tu as accepté la jauge, la répartition et l'arbre, ou seulement la jauge et le cache ? Vu ce qui précède, la jauge seule n'apporte rien de plus que la jauge native.
+
+➡️ La jauge, la répartition par catégorie et le détail en arbre. Sinon le plugin n'a pas de raison d'exister.
+
+---
+
+❓ **Q7** - **Quand le dernier snapshot n'a pas de catégories** (le cas le plus fréquent) :
+
+- (a) on garde la **dernière répartition connue**, avec son âge […] ;
+- (b) on affiche « répartition indisponible » ;
+- (c) le plugin **demande lui-même** une capture […].
+
+➡️ (a). La répartition bouge lentement […].
+
+---
+
+❓ **Q8** - **La jauge dans l'onglet** : on la reprend en haut de l'onglet pour avoir le contexte sous les yeux, sans la ligne de cache, ou on la laisse à la jauge native et l'onglet ne montre que la répartition ?
+
+➡️ On la reprend

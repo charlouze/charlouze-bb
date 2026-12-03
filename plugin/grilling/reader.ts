@@ -54,6 +54,8 @@ export interface GrillingInput {
   messages: ThreadMessage[];
   /** Les réponses non envoyées telles que stockées, sans garantie de forme. */
   unsentAnswers?: unknown;
+  /** L'agent travaille encore : son dernier message peut être en cours d'écriture. */
+  agentWorking?: boolean;
 }
 
 /** Une décision réglée : une question dont la réponse lue n'est pas « en suspens » (D9). */
@@ -90,25 +92,33 @@ export interface GrillingView {
 /**
  * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5 à D9, D12, D16, D18 à D20).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
- * Le message de réponse d'une série est le premier message de l'humain qui la suit sans être un message
- * de discussion d'une de ses questions : ses réponses y sont lues, et `currentSeries` vaut `null` s'il suit la dernière.
+ * Le message de réponse d'une série est le premier message de l'humain qui la suit sans s'ouvrir sur le préfixe
+ * d'un message de discussion : ses réponses y sont lues, et `currentSeries` vaut `null` s'il suit la dernière.
+ * Un message de discussion d'une question absente de la série ne la ferme pas, mais n'est rattaché à aucune question,
+ * ni les messages de l'agent qui le suivent.
+ * Tant que l'agent travaille, son dernier message n'est pas lu : il n'est peut-être pas terminé.
  */
-export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
+export function readGrilling({ messages, unsentAnswers, agentWorking = false }: GrillingInput): GrillingView {
+  const finishedMessages = agentWorking && messages.at(-1)?.author === "agent" ? messages.slice(0, -1) : messages;
   const series: Series[] = [];
   const settled: SettledDecision[] = [];
   let answered = false;
   let discussions = new Map<number, ThreadMessage[]>();
   // La discussion où vont les messages de l'agent : celle du dernier message de discussion, tant que la série est en cours.
   let openDiscussion: ThreadMessage[] | null = null;
-  for (const message of messages) {
+  for (const message of finishedMessages) {
     if (message.author === "human") {
       const lines = answerLines(message.text);
-      const number = answered ? undefined : discussionMessageQuestion(series.at(-1), message.text);
+      const number = answered ? undefined : discussionMessageQuestion(message.text);
       const last = series.at(-1);
       if (number === undefined && !answered && last !== undefined) settled.push(...settledDecisions(last, lines));
       applyRevisits(settled, lines);
       if (number === undefined) {
         answered = true;
+        openDiscussion = null;
+        continue;
+      }
+      if (!series.at(-1)?.questions.some((q) => q.number === number)) {
         openDiscussion = null;
         continue;
       }
@@ -217,12 +227,12 @@ const discussionPrefix = (number: number) => `Sur ${questionKey(number)}, pas en
 const DISCUSSION_PREFIX = /^\s*Sur Q(\d+), pas encore une réponse :\s*/;
 
 /**
- * Le numéro de la question de `series` dont le texte est un message de discussion, ou `undefined` :
- * un message qui ne s'ouvre pas sur le préfixe, ou qui discute une question absente de la série, n'en est pas un.
+ * Le numéro de la question que discute le message de discussion `text`, ou `undefined` s'il ne s'ouvre pas sur
+ * le préfixe. La question peut être absente de la série.
  */
-function discussionMessageQuestion(series: Series | undefined, text: string): number | undefined {
-  const number = Number(DISCUSSION_PREFIX.exec(text)?.[1]);
-  return series?.questions.some((q) => q.number === number) ? number : undefined;
+function discussionMessageQuestion(text: string): number | undefined {
+  const match = DISCUSSION_PREFIX.exec(text);
+  return match === null ? undefined : Number(match[1]);
 }
 
 /**
@@ -285,7 +295,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const QUESTION_START = /❓️?\s*\*\*Q/;
-const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)\*\*\s*-\s*\*\*(.+?)\*\*\s*:\s*(.*)$/;
+// ❓ **Qn<annotation en gras>** <*annotation en italique*> -|–|— **titre** <:> corps (D5)
+const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)([^*]*)\*\*\s*((?:\*[^*]+\*|_[^_]+_)\s*)?[-–—]\s*\*\*(.+?)\*\*\s*:?\s*(.*)$/;
 const RECOMMENDATION = /^➡️?\s*/;
 const SEPARATOR = /^\s*---\s*$/;
 
@@ -308,18 +319,19 @@ function parseQuestion(lines: string[], isLast: boolean): Question | null {
   const header = QUESTION_HEADER.exec(lines[0]!);
   const recommendationAt = lines.findIndex((line) => RECOMMENDATION.test(line));
   if (header === null || recommendationAt < 1) return null;
-  const [, number, title, bodyStart] = header;
+  const [, number, boldAnnotation, italicAnnotation, title, bodyStart] = header;
   const body = [bodyStart!, ...lines.slice(1, recommendationAt)].join("\n").trim();
   const fromRecommendation = [lines[recommendationAt]!.replace(RECOMMENDATION, ""), ...lines.slice(recommendationAt + 1)];
   // La dernière recommandation s'arrête à son paragraphe : la suite est le texte final du message.
   const recommendationEnd = fromRecommendation.findIndex(
     (line) => SEPARATOR.test(line) || (isLast && line.trim() === ""),
   );
-  // Une question qui n'est pas la dernière se clôt par ---, que suivent seulement des lignes vides (D5).
-  const afterSeparator = recommendationEnd === -1 ? [] : fromRecommendation.slice(recommendationEnd + 1);
-  if (!isLast && (recommendationEnd === -1 || afterSeparator.some((line) => line.trim() !== ""))) return null;
+  // Une question qui n'est pas la dernière se clôt par --- ; le texte entre --- et la question suivante est ignoré (D5).
+  if (!isLast && recommendationEnd === -1) return null;
   const recommendationLines = recommendationEnd === -1 ? fromRecommendation : fromRecommendation.slice(0, recommendationEnd);
   const recommendation = recommendationLines.join("\n").trim();
   if (title!.trim() === "" || body === "" || recommendation === "") return null;
-  return { number: Number(number), title: title!.trim(), body, recommendation };
+  const annotation = [boldAnnotation!.trim(), italicAnnotation?.trim() ?? ""].filter((part) => part !== "").join(" ");
+  const bodyLead = annotation === "" ? "" : annotation + (bodyStart!.trim() === "" ? "\n\n" : " ");
+  return { number: Number(number), title: title!.trim(), body: bodyLead + body, recommendation };
 }
