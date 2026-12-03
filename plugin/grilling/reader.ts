@@ -38,8 +38,7 @@ export interface CurrentSeriesQuestion extends Question {
 }
 
 export interface CurrentSeries {
-  id: string;
-  /** Les séries réunies dans la série en cours, dans leur ordre : la première donne son id. */
+  /** Les séries réunies dans la série en cours, dans leur ordre. */
   seriesIds: string[];
   questions: CurrentSeriesQuestion[];
   answeredCount: number;
@@ -71,18 +70,18 @@ export interface GrillingView {
  */
 export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
   const series: Series[] = [];
-  let inCurrent: Series[] = [];
+  let seriesInCurrent: Series[] = [];
   for (const message of messages) {
     if (message.author === "human") {
-      inCurrent = [];
+      seriesInCurrent = [];
       continue;
     }
     const questions = splitSeries(message.text);
     if (questions === null) continue;
     series.push({ id: message.id, questions });
-    inCurrent.push(series.at(-1)!);
+    seriesInCurrent.push(series.at(-1)!);
   }
-  return { series, currentSeries: inCurrent.length === 0 ? null : readCurrentSeries(inCurrent, unsentAnswers) };
+  return { series, currentSeries: seriesInCurrent.length === 0 ? null : readCurrentSeries(seriesInCurrent, unsentAnswers) };
 }
 
 /**
@@ -98,7 +97,10 @@ export function withUnsentAnswer(
   return { [seriesId]: { ...storedAnswers(stored, seriesId), [questionKey(number)]: answer } };
 }
 
-/** Les clés à effacer pour oublier les réponses non envoyées de la série en cours, une fois envoyée : une par série réunie. */
+/**
+ * Les clés à effacer pour oublier les réponses non envoyées de la série en cours, une fois envoyée.
+ * Les réponses sont stockées sous la série où chaque question est posée : une clé par série réunie.
+ */
 export const unsentAnswerKeys = (seriesIds: string[]): string[] => seriesIds;
 
 /** Les réponses valides stockées pour une série, par clé de question. */
@@ -114,31 +116,36 @@ function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer
 }
 
 /**
- * La série en cours, faite des séries `inCurrent` : les questions d'une série s'ajoutent à celles des précédentes,
+ * La série en cours, faite des séries `seriesInCurrent` : les questions d'une série s'ajoutent à celles des précédentes,
  * et celle qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place. Chaque
  * question lit ses réponses sous sa propre série : une question remplacée n'emporte pas la réponse donnée à l'ancienne.
  */
-function readCurrentSeries(inCurrent: Series[], unsentAnswers: unknown): CurrentSeries {
+function readCurrentSeries(seriesInCurrent: Series[], unsentAnswers: unknown): CurrentSeries {
   let questions: CurrentSeriesQuestion[] = [];
-  for (const { id, questions: asked } of inCurrent) {
+  for (const { id, questions: asked } of seriesInCurrent) {
     const stored = storedAnswers(unsentAnswers, id);
     for (const question of asked) {
-      const read = { ...question, seriesId: id, unsentAnswer: stored[questionKey(question.number)] ?? null };
-      const replaces = (q: CurrentSeriesQuestion) =>
-        q.seriesId !== id && (q.number === question.number || q.title === question.title);
-      const at = questions.findIndex(replaces);
-      if (at === -1) questions.push(read);
-      // Prend la place de la première question qu'elle remplace ; une autre, par le titre ou le numéro, disparaît.
-      else questions = questions.map((q, index) => (index === at ? read : q)).filter((q) => !replaces(q));
+      questions = addQuestion(questions, { ...question, seriesId: id, unsentAnswer: stored[questionKey(question.number)] ?? null });
     }
   }
   return {
-    id: inCurrent[0]!.id,
-    seriesIds: inCurrent.map((series) => series.id),
+    seriesIds: seriesInCurrent.map((series) => series.id),
     questions,
     answeredCount: questions.filter((q) => q.unsentAnswer !== null).length,
     answerMessage: questions.map((q) => `${questionKey(q.number)} : ${composeAnswer(q.unsentAnswer)}`).join("\n"),
   };
+}
+
+/**
+ * Les questions de la série en cours, une fois `added` posée : elle prend la place de la première question d'une série
+ * précédente qui porte son numéro ou son titre, et en efface une autre qui porterait l'un ou l'autre ; sinon elle s'ajoute.
+ */
+function addQuestion(questions: CurrentSeriesQuestion[], added: CurrentSeriesQuestion): CurrentSeriesQuestion[] {
+  const replaces = (q: CurrentSeriesQuestion) =>
+    q.seriesId !== added.seriesId && (q.number === added.number || q.title === added.title);
+  const at = questions.findIndex(replaces);
+  if (at === -1) return [...questions, added];
+  return questions.map((q, index) => (index === at ? added : q)).filter((q) => !replaces(q));
 }
 
 const deferred = "en suspens";

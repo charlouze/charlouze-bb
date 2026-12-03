@@ -5,6 +5,10 @@ import { readGrilling, withUnsentAnswer, type ThreadMessage } from "./reader";
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 
+// thr_ghjixak8c6 : une série Q1–Q4, puis, dans le même tour, une série Q5 seule.
+const ghj1 = fixture("series-thr_ghjixak8c6-1.assistant.txt");
+const ghj2 = fixture("series-thr_ghjixak8c6-2.assistant.txt");
+
 const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
 const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
 
@@ -12,7 +16,7 @@ describe("découpage des séries", () => {
   it("découpe une vraie série, préambule et texte final compris", () => {
     const view = readGrilling({ messages: [agent("333", fixture("series-1.assistant.txt"))] });
 
-    expect(view.currentSeries?.id).toBe("333");
+    expect(view.currentSeries?.seriesIds).toEqual(["333"]);
     const questions = view.currentSeries!.questions;
     expect(questions.map((q) => q.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(questions[0]).toMatchObject({
@@ -139,15 +143,15 @@ describe("série en cours", () => {
       messages: [agent("333", fixture("series-1.assistant.txt")), agent("334", fixture("final-no-series.assistant.txt"))],
     });
 
-    expect(view.currentSeries?.id).toBe("333");
+    expect(view.currentSeries?.seriesIds).toEqual(["333"]);
   });
 
   it("réunit les séries qui se suivent sans message de l'humain entre elles", () => {
     const view = readGrilling({
       messages: [
         human("1", "On va ajouter une fonctionnalité pour voir les ticket github /mattpocock-skills:grill-with-docs"),
-        agent("10", fixture("series-thr_ghjixak8c6-1.assistant.txt")),
-        agent("20", fixture("series-thr_ghjixak8c6-2.assistant.txt")),
+        agent("10", ghj1),
+        agent("20", ghj2),
       ],
       unsentAnswers: { "10": { Q2: { kind: "yes" } } },
     });
@@ -170,11 +174,11 @@ describe("série en cours", () => {
     ["le même numéro", (text: string) => text.replace("**Q5** - **Construire ou installer**", "**Q3** - **Construire ou installer**")],
     ["le même titre", (text: string) => text.replace("**Construire ou installer**", "**Terme : Ticket ou Issue**")],
   ])("remplace à sa place, sans sa réponse, la question d'une série précédente qui a %s", (_, repose) => {
-    const reposed = repose(fixture("series-thr_ghjixak8c6-2.assistant.txt"));
-    expect(reposed).not.toBe(fixture("series-thr_ghjixak8c6-2.assistant.txt"));
+    const reposed = repose(ghj2);
+    expect(reposed).not.toBe(ghj2);
 
     const view = readGrilling({
-      messages: [agent("10", fixture("series-thr_ghjixak8c6-1.assistant.txt")), agent("20", reposed)],
+      messages: [agent("10", ghj1), agent("20", reposed)],
       unsentAnswers: { "10": { Q1: { kind: "yes" }, Q3: { kind: "yes" } } },
     });
 
@@ -186,12 +190,12 @@ describe("série en cours", () => {
   });
 
   it("remplace d'un coup les deux questions dont une question reposée prend le titre de l'une et le numéro de l'autre", () => {
-    const reposed = fixture("series-thr_ghjixak8c6-2.assistant.txt").replace(
+    const reposed = ghj2.replace(
       "**Q5** - **Construire ou installer**",
       "**Q2** - **Nature du produit**",
     );
 
-    const view = readGrilling({ messages: [agent("10", fixture("series-thr_ghjixak8c6-1.assistant.txt")), agent("20", reposed)] });
+    const view = readGrilling({ messages: [agent("10", ghj1), agent("20", reposed)] });
 
     expect(view.currentSeries?.questions.map((q) => [q.number, q.seriesId])).toEqual([
       [2, "20"],
@@ -201,7 +205,7 @@ describe("série en cours", () => {
   });
 
   it("ne remplace pas une question par une autre du même message", () => {
-    const text = fixture("series-thr_ghjixak8c6-1.assistant.txt").replace("**Q4**", "**Q3**");
+    const text = ghj1.replace("**Q4**", "**Q3**");
 
     const view = readGrilling({ messages: [agent("10", text)] });
 
@@ -211,9 +215,9 @@ describe("série en cours", () => {
   it("ne réunit pas une série avec celles qui précèdent un message de l'humain", () => {
     const view = readGrilling({
       messages: [
-        agent("10", fixture("series-thr_ghjixak8c6-1.assistant.txt")),
+        agent("10", ghj1),
         human("15", "Q1 : oui"),
-        agent("20", fixture("series-thr_ghjixak8c6-2.assistant.txt")),
+        agent("20", ghj2),
       ],
     });
 
