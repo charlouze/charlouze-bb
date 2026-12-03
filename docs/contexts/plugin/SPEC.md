@@ -20,7 +20,7 @@ Un message de l'agent qui contient le début d'une question au format des série
 
 ### Réponses
 
-Les séries de l'agent qui se suivent sans message de l'humain entre elles forment la série en cours, tant que la dernière n'a pas de message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question déjà posée la remplace, à sa place.
+Les séries de l'agent qui se suivent sans message de l'humain entre elles forment la série en cours, tant que la dernière n'a pas de message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place.
 
 La série en cours se montre dans le thread, au-dessus du composer, une question à la fois : une puce par question, répondue ou non, mène à l'écran de la question, qui montre son titre, son corps et sa recommandation.
 
