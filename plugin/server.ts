@@ -1,12 +1,13 @@
 // Le serveur du plugin Grilling : un adaptateur mince entre bb et le lecteur du grilling.
 // Il lit le transcript, le fichier d'état et les réponses non envoyées, les donne au lecteur, et stocke ce que l'app lui confie,
-// sans autre règle que de ne servir que les threads claude-code (D4), où il injecte aussi la consigne du fichier d'état.
+// sans autre règle que de ne servir que les threads claude-code (D4), où il injecte aussi la consigne du grilling.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { VIEW_CHANGED } from "./channel";
 import {
   answerSchema,
   readGrilling,
+  seriesFormatText,
   stateFileSchemaText,
   unsentAnswerKeys,
   withUnsentAnswer,
@@ -17,8 +18,17 @@ import {
 const PROVIDER = "claude-code";
 const STATE_FILE = "grilling.json";
 
-/** La consigne du fichier d'état (D22, D23), injectée dans les seuls threads claude-code ; le schéma vient du lecteur. */
-const STATE_FILE_INSTRUCTIONS = `Quand tu mènes un grilling (les séries de questions des skills \`grilling\` ou \`domain-modeling\`), tiens pour le plugin Grilling de bb un fichier d'état : \`${STATE_FILE}\`, à la racine du dossier \`$BB_THREAD_STORAGE\`.
+/**
+ * La consigne du grilling (D22, D23), injectée dans les seuls threads claude-code : le format des séries et le schéma
+ * du fichier d'état viennent du lecteur.
+ */
+const GRILLING_INSTRUCTIONS = `Quand tu mènes un grilling (les séries de questions des skills \`grilling\` ou \`domain-modeling\`), le plugin Grilling de bb lit tes séries dans le transcript. Tiens-en le format à la lettre, et tiens pour lui un fichier d'état.
+
+Le format des séries :
+
+${seriesFormatText}
+
+Le fichier d'état : \`${STATE_FILE}\`, à la racine du dossier \`$BB_THREAD_STORAGE\`.
 
 - Réécris-le en entier, en JSON, à chaque changement de ce qu'il contient : jamais de modification partielle.
 - Il ne reprend ni les questions posées ni leurs réponses : le transcript seul en fait foi.
@@ -133,7 +143,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.agents.configure(({ provider }) => ({
     tools: [],
     skills: [],
-    ...(provider.id === PROVIDER ? { instructions: STATE_FILE_INSTRUCTIONS } : {}),
+    ...(provider.id === PROVIDER ? { instructions: GRILLING_INSTRUCTIONS } : {}),
   }));
 
   // Le plugin ne sert que les threads claude-code (D4).

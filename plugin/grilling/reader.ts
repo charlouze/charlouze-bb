@@ -102,6 +102,16 @@ type StateFile = z.infer<typeof stateFileSchema>;
 /** Le schéma du fichier d'état, en JSON Schema, que la consigne donne à l'agent. */
 export const stateFileSchemaText = JSON.stringify(z.toJSONSchema(stateFileSchema, { io: "input" }), null, 2);
 
+/**
+ * Le format des séries que la consigne demande à l'agent : plus strict que ce que le lecteur accepte, ceinture et bretelles.
+ */
+export const seriesFormatText = `- Chaque question s'ouvre sur l'en-tête exact \`❓ **Qn** - **titre** : corps\` : le numéro seul dans son gras, le titre seul dans le sien, un tiret entre les deux, un deux-points après.
+- Aucune annotation dans l'en-tête, ni dans le gras ni hors du gras : « à préciser », « sans réponse » ou toute autre mention va en tête du corps, après le deux-points. Jamais \`❓ **Q2 (à préciser)**\` ni \`❓ **Q14** *(sans réponse)*\`.
+- La recommandation suit le corps, sur une ligne qui commence par \`➡️\`, et tient en un seul paragraphe.
+- Les questions sont séparées par une ligne \`---\`.
+- Une question que tu reposes garde exactement son titre : c'est par lui que le plugin la reconnaît.
+- Après un message de discussion (« Sur Qn, pas encore une réponse : … »), réponds en texte, sans reposer la question discutée au format des séries : elle reste dans la série en cours.`;
+
 const NO_STATE_FILE: StateFile = { version: 1, pending: [], terms: [], adrs: [], suggestedSubQuestions: {} };
 
 /** Le fichier d'état lu ; un fichier absent, illisible ou d'une version inconnue vaut un fichier vide. */

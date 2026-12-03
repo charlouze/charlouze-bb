@@ -18,6 +18,8 @@ Un message de l'agent qui contient le début d'une question au format des série
 
 Une question d'une série suivante qui porte le même titre qu'une question sans décision réglée la remplace.
 
+Le plugin demande à l'agent de tout thread claude-code, quand il mène un grilling, de tenir ce format à la lettre : un en-tête sans annotation, ni dans le gras ni hors du gras, une recommandation en un paragraphe, une question reposée sous son titre exact, et, après un message de discussion, une réponse en texte plutôt que la question discutée reposée au format des séries, qui deviendrait la série en cours : elle reste dans la sienne.
+
 ### Réponses
 
 Une question a pour réponse, dans le premier message de l'humain qui suit sa série, hors message de discussion, le texte qui suit son numéro en début de ligne : le reste de cette ligne, ou les lignes suivantes jusqu'au prochain numéro. Le numéro peut s'écrire seul, `Q4`, en gras ou en citation.
