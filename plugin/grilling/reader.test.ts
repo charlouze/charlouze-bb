@@ -5,6 +5,10 @@ import { readGrilling, withUnsentAnswer, type ThreadMessage } from "./reader";
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 
+// thr_ghjixak8c6 : une série Q1–Q4, puis, dans le même tour, une série Q5 seule.
+const ghj1 = fixture("series-thr_ghjixak8c6-1.assistant.txt");
+const ghj2 = fixture("series-thr_ghjixak8c6-2.assistant.txt");
+
 const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
 const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
 
@@ -12,7 +16,7 @@ describe("découpage des séries", () => {
   it("découpe une vraie série, préambule et texte final compris", () => {
     const view = readGrilling({ messages: [agent("333", fixture("series-1.assistant.txt"))] });
 
-    expect(view.currentSeries?.id).toBe("333");
+    expect(view.currentSeries?.seriesIds).toEqual(["333"]);
     const questions = view.currentSeries!.questions;
     expect(questions.map((q) => q.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(questions[0]).toMatchObject({
@@ -139,30 +143,86 @@ describe("série en cours", () => {
       messages: [agent("333", fixture("series-1.assistant.txt")), agent("334", fixture("final-no-series.assistant.txt"))],
     });
 
-    expect(view.currentSeries?.id).toBe("333");
+    expect(view.currentSeries?.seriesIds).toEqual(["333"]);
   });
 
-  it("ne lit pas le dernier message de l'agent tant que l'agent travaille : il peut être en cours d'écriture", () => {
+  it("réunit les séries qui se suivent sans message de l'humain entre elles", () => {
     const view = readGrilling({
       messages: [
-        agent("333", fixture("series-1.assistant.txt")),
-        human("338", fixture("answers-1.human.txt")),
-        agent("620", fixture("series-2.assistant.txt")),
+        human("1", "On va ajouter une fonctionnalité pour voir les ticket github /mattpocock-skills:grill-with-docs"),
+        agent("10", ghj1),
+        agent("20", ghj2),
       ],
-      agentWorking: true,
+      unsentAnswers: { "10": { Q2: { kind: "yes" } } },
     });
 
-    expect(view.series.map((s) => s.id)).toEqual(["333"]);
-    expect(view.currentSeries).toBeNull();
+    expect(view.series.map((s) => s.id)).toEqual(["10", "20"]);
+    const current = view.currentSeries!;
+    expect(current.questions.map((q) => [q.number, q.seriesId])).toEqual([
+      [1, "10"],
+      [2, "10"],
+      [3, "10"],
+      [4, "10"],
+      [5, "20"],
+    ]);
+    expect(current.questions[4]!.title).toBe("Construire ou installer");
+    expect(current.seriesIds).toEqual(["10", "20"]);
+    expect(current.answerMessage).toBe("Q1 : en suspens\nQ2 : oui\nQ3 : en suspens\nQ4 : en suspens\nQ5 : en suspens");
   });
 
-  it("garde la série en cours pendant que l'agent écrit un autre message", () => {
+  it.each([
+    ["le même numéro", (text: string) => text.replace("**Q5** - **Construire ou installer**", "**Q3** - **Construire ou installer**")],
+    ["le même titre", (text: string) => text.replace("**Construire ou installer**", "**Terme : Ticket ou Issue**")],
+  ])("remplace à sa place, sans sa réponse, la question d'une série précédente qui a %s", (_, repose) => {
+    const reposed = repose(ghj2);
+    expect(reposed).not.toBe(ghj2);
+
     const view = readGrilling({
-      messages: [agent("333", fixture("series-1.assistant.txt")), agent("334", fixture("series-2.assistant.txt"))],
-      agentWorking: true,
+      messages: [agent("10", ghj1), agent("20", reposed)],
+      unsentAnswers: { "10": { Q1: { kind: "yes" }, Q3: { kind: "yes" } } },
     });
 
-    expect(view.currentSeries?.id).toBe("333");
+    const questions = view.currentSeries!.questions;
+    expect(questions).toHaveLength(4);
+    expect(questions[2]).toMatchObject({ seriesId: "20", unsentAnswer: null });
+    expect(questions[2]!.body).toMatch(/^Le plugin « GitHub » du marketplace/);
+    expect(questions[0]!.unsentAnswer).toEqual({ kind: "yes" });
+  });
+
+  it("remplace d'un coup les deux questions dont une question reposée prend le titre de l'une et le numéro de l'autre", () => {
+    const reposed = ghj2.replace(
+      "**Q5** - **Construire ou installer**",
+      "**Q2** - **Nature du produit**",
+    );
+
+    const view = readGrilling({ messages: [agent("10", ghj1), agent("20", reposed)] });
+
+    expect(view.currentSeries?.questions.map((q) => [q.number, q.seriesId])).toEqual([
+      [2, "20"],
+      [3, "10"],
+      [4, "10"],
+    ]);
+  });
+
+  it("ne remplace pas une question par une autre du même message", () => {
+    const text = ghj1.replace("**Q4**", "**Q3**");
+
+    const view = readGrilling({ messages: [agent("10", text)] });
+
+    expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3, 3]);
+  });
+
+  it("ne réunit pas une série avec celles qui précèdent un message de l'humain", () => {
+    const view = readGrilling({
+      messages: [
+        agent("10", ghj1),
+        human("15", "Q1 : oui"),
+        agent("20", ghj2),
+      ],
+    });
+
+    expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([5]);
+    expect(view.currentSeries?.seriesIds).toEqual(["20"]);
   });
 
   it("est la dernière série du thread", () => {
@@ -298,7 +358,7 @@ describe("discussion d'une question", () => {
       messages: [series, discussing("817", 18, "pourquoi un seul contexte ?"), agent("818", "Parce que…")],
     });
 
-    expect(view.currentSeries?.id).toBe("816");
+    expect(view.currentSeries?.seriesIds).toEqual(["816"]);
   });
 
   it("rattache à la question discutée les messages de l'agent qui suivent, dans l'ordre", () => {
@@ -363,21 +423,35 @@ describe("discussion d'une question", () => {
     expect(readGrilling({ messages }).currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
   });
 
-  it("laisse une série qui suit la discussion devenir la série en cours", () => {
-    const view = readGrilling({
-      messages: [series, discussing("817", 19, "et Flux ?"), agent("927", fixture("series-4.assistant.txt"))],
-    });
+  it("réunit à la série en cours une série qui suit la discussion, la question reposée gardant sa discussion", () => {
+    // series-4 repose Q19 après sa discussion : elle remplace Q19, à sa place, sans fermer la série.
+    const messages = [series, discussing("817", 19, "et Flux ?"), agent("927", fixture("series-4.assistant.txt"))];
+    const view = readGrilling({ messages });
 
     expect(view.series.map((s) => s.id)).toEqual(["816", "927"]);
-    expect(view.currentSeries?.id).toBe("927");
-    expect(view.currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
+    expect(view.currentSeries?.seriesIds).toEqual(["816", "927"]);
+    expect(view.currentSeries?.questions.map((q) => [q.number, q.seriesId])).toEqual([
+      [17, "816"],
+      [18, "816"],
+      [19, "927"],
+    ]);
+    expect(discussionOf(messages, 19)).toEqual([human("817", "et Flux ?")]);
   });
 
-  it("n'y rattache la réponse de l'agent qu'une fois qu'il a fini de l'écrire", () => {
-    const messages = [series, discussing("817", 18, "pourquoi ?"), agent("818", "Parce que")];
-    const view = readGrilling({ messages, agentWorking: true });
+  it("cherche la question discutée dans toute la série en cours, séries réunies comprises", () => {
+    // thr_ghjixak8c6 : Q5 vient de la seconde série réunie, Q1 de la première.
+    const messages = [
+      agent("71", ghj1),
+      agent("72", ghj2),
+      human("73", "Sur Q5, pas encore une réponse : pourquoi ?"),
+      agent("74", "Parce que."),
+      human("75", "Sur Q1, pas encore une réponse : et ici ?"),
+    ];
+    const current = readGrilling({ messages }).currentSeries!;
 
-    expect(view.currentSeries?.questions.find((q) => q.number === 18)?.discussion).toEqual([human("817", "pourquoi ?")]);
+    expect(current.seriesIds).toEqual(["71", "72"]);
+    expect(current.questions.find((q) => q.number === 5)?.discussion).toEqual([human("73", "pourquoi ?"), agent("74", "Parce que.")]);
+    expect(current.questions.find((q) => q.number === 1)?.discussion).toEqual([human("75", "et ici ?")]);
   });
 
   it("ne ferme pas la série sur un « Sur Qn » dont Qn est absente de la série, sans le rattacher à aucune question", () => {
@@ -386,7 +460,7 @@ describe("discussion d'une question", () => {
       unsentAnswers: { "816": { Q17: { kind: "yes" } } },
     });
 
-    expect(view.currentSeries?.id).toBe("816");
+    expect(view.currentSeries?.seriesIds).toEqual(["816"]);
     expect(view.currentSeries?.questions[0]?.unsentAnswer).toEqual({ kind: "yes" });
     expect(view.currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
   });

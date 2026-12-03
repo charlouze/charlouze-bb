@@ -50,7 +50,7 @@ function SeriesBanner() {
 
   const answer = async (value: Answer) => {
     try {
-      await rpc.call("saveAnswer", { threadId, seriesId: series.id, number: question.number, answer: value });
+      await rpc.call("saveAnswer", { threadId, seriesId: question.seriesId, number: question.number, answer: value });
       setSelected(nextOpen(series, question.number));
       refetch();
     } catch (cause) {
@@ -63,7 +63,7 @@ function SeriesBanner() {
     try {
       composer.replace({ text: series.answerMessage, mentions: [] });
       await composer.submit();
-      await rpc.call("clearSeries", { threadId, seriesId: series.id });
+      await rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds });
     } catch (cause) {
       reportError(cause);
     } finally {
@@ -78,7 +78,7 @@ function SeriesBanner() {
       <QuestionCard question={question} />
       <Discussion question={question} />
       <AnswerForm
-        key={`${series.id}/${question.number}`}
+        key={`${question.seriesId}/${question.number}`}
         question={question}
         onAnswer={(value) => void answer(value)}
         onDiscuss={() => {
