@@ -116,7 +116,7 @@ export const seriesFormatText = `- Chaque question s'ouvre sur l'en-tête exact 
 - La recommandation suit le corps, sur une ligne qui commence par \`➡️\`, et tient en un seul paragraphe.
 - Les questions sont séparées par une ligne \`---\`.
 - Une question que tu reposes garde exactement son titre : c'est par lui que le plugin la reconnaît.
-- Après un message de discussion (« Sur Qn, pas encore une réponse : … »), réponds en texte, sans reposer la question discutée au format des séries : elle reste dans la série en cours.`;
+- Après un message de discussion (« Sur Qn, pas encore une réponse : … »), réponds en texte. Ne repose la question discutée au format des séries que si la discussion la change : elle remplacera l'ancienne dans la série en cours, à sa place, sans la réponse déjà donnée.`;
 
 const NO_STATE_FILE: StateFile = { version: 1, pending: [], terms: [], adrs: [], suggestedSubQuestions: {} };
 
