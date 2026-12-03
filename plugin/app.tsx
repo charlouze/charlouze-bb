@@ -76,19 +76,15 @@ function SeriesBanner() {
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
       <Discussion question={question} />
-      <AnswerForm key={`${series.id}/${question.number}`} question={question} onAnswer={(value) => void answer(value)} />
-      <div>
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={() => {
-            composer.replace({ text: question.discussionPrefix, mentions: [] });
-            composer.focus();
-          }}
-        >
-          Discuter
-        </Button>
-      </div>
+      <AnswerForm
+        key={`${series.id}/${question.number}`}
+        question={question}
+        onAnswer={(value) => void answer(value)}
+        onDiscuss={() => {
+          composer.replace({ text: question.discussionPrefix, mentions: [] });
+          composer.focus();
+        }}
+      />
       <SendBar series={series} sending={sending} onSend={() => void send()} />
     </div>
   );
@@ -162,8 +158,19 @@ function Discussion({ question }: { question: CurrentSeriesQuestion }) {
   );
 }
 
-/** « Oui » ou une réponse libre ; le texte libre repart vide à chaque question (la clé du parent le remonte). */
-function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; onAnswer: (answer: Answer) => void }) {
+/**
+ * « Oui » ou une réponse libre, puis « Discuter » ; le texte libre repart vide à chaque question (la clé du parent
+ * le remonte).
+ */
+function AnswerForm({
+  question,
+  onAnswer,
+  onDiscuss,
+}: {
+  question: CurrentSeriesQuestion;
+  onAnswer: (answer: Answer) => void;
+  onDiscuss: () => void;
+}) {
   const [freeText, setFreeText] = useState("");
   return (
     <form
@@ -186,6 +193,9 @@ function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; o
         placeholder="Une autre réponse…"
         aria-label={`Réponse libre à ${questionKey(question.number)}`}
       />
+      <Button type="button" variant="ghost" onClick={onDiscuss}>
+        Discuter
+      </Button>
     </form>
   );
 }
