@@ -54,6 +54,8 @@ export interface GrillingInput {
   messages: ThreadMessage[];
   /** Les réponses non envoyées telles que stockées, sans garantie de forme. */
   unsentAnswers?: unknown;
+  /** L'agent travaille encore : son dernier message peut être en cours d'écriture. */
+  agentWorking?: boolean;
 }
 
 /**
@@ -72,14 +74,16 @@ export interface GrillingView {
  * Le message de réponse de la dernière série est le premier message de l'humain qui la suit sans s'ouvrir sur le
  * préfixe d'un message de discussion : `currentSeries` vaut alors `null`. Un message de discussion d'une question
  * absente de la série ne la ferme pas, mais n'est rattaché à aucune question, ni les messages de l'agent qui le suivent.
+ * Tant que l'agent travaille, son dernier message n'est pas lu : il n'est peut-être pas terminé.
  */
-export function readGrilling({ messages, unsentAnswers }: GrillingInput): GrillingView {
+export function readGrilling({ messages, unsentAnswers, agentWorking = false }: GrillingInput): GrillingView {
+  const finishedMessages = agentWorking && messages.at(-1)?.author === "agent" ? messages.slice(0, -1) : messages;
   const series: Series[] = [];
   let answered = false;
   let discussions = new Map<number, ThreadMessage[]>();
   // La discussion où vont les messages de l'agent : celle du dernier message de discussion, tant que la série est en cours.
   let openDiscussion: ThreadMessage[] | null = null;
-  for (const message of messages) {
+  for (const message of finishedMessages) {
     if (message.author === "human") {
       const number = answered ? undefined : discussionMessageQuestion(message.text);
       if (number === undefined) {
@@ -187,7 +191,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const QUESTION_START = /❓️?\s*\*\*Q/;
-const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)\*\*\s*-\s*\*\*(.+?)\*\*\s*:\s*(.*)$/;
+// ❓ **Qn<annotation en gras>** <*annotation en italique*> -|–|— **titre** <:> corps (D5)
+const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)([^*]*)\*\*\s*((?:\*[^*]+\*|_[^_]+_)\s*)?[-–—]\s*\*\*(.+?)\*\*\s*:?\s*(.*)$/;
 const RECOMMENDATION = /^➡️?\s*/;
 const SEPARATOR = /^\s*---\s*$/;
 
@@ -210,18 +215,19 @@ function parseQuestion(lines: string[], isLast: boolean): Question | null {
   const header = QUESTION_HEADER.exec(lines[0]!);
   const recommendationAt = lines.findIndex((line) => RECOMMENDATION.test(line));
   if (header === null || recommendationAt < 1) return null;
-  const [, number, title, bodyStart] = header;
+  const [, number, boldAnnotation, italicAnnotation, title, bodyStart] = header;
   const body = [bodyStart!, ...lines.slice(1, recommendationAt)].join("\n").trim();
   const fromRecommendation = [lines[recommendationAt]!.replace(RECOMMENDATION, ""), ...lines.slice(recommendationAt + 1)];
   // La dernière recommandation s'arrête à son paragraphe : la suite est le texte final du message.
   const recommendationEnd = fromRecommendation.findIndex(
     (line) => SEPARATOR.test(line) || (isLast && line.trim() === ""),
   );
-  // Une question qui n'est pas la dernière se clôt par ---, que suivent seulement des lignes vides (D5).
-  const afterSeparator = recommendationEnd === -1 ? [] : fromRecommendation.slice(recommendationEnd + 1);
-  if (!isLast && (recommendationEnd === -1 || afterSeparator.some((line) => line.trim() !== ""))) return null;
+  // Une question qui n'est pas la dernière se clôt par --- ; le texte entre --- et la question suivante est ignoré (D5).
+  if (!isLast && recommendationEnd === -1) return null;
   const recommendationLines = recommendationEnd === -1 ? fromRecommendation : fromRecommendation.slice(0, recommendationEnd);
   const recommendation = recommendationLines.join("\n").trim();
   if (title!.trim() === "" || body === "" || recommendation === "") return null;
-  return { number: Number(number), title: title!.trim(), body, recommendation };
+  const annotation = [boldAnnotation!.trim(), italicAnnotation?.trim() ?? ""].filter((part) => part !== "").join(" ");
+  const bodyLead = annotation === "" ? "" : annotation + (bodyStart!.trim() === "" ? "\n\n" : " ");
+  return { number: Number(number), title: title!.trim(), body: bodyLead + body, recommendation };
 }

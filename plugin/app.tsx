@@ -72,7 +72,8 @@ function SeriesBanner() {
   };
 
   return (
-    <div className="flex flex-col gap-3 p-3 text-sm">
+    // Toute la carte défile, actions comprises : sur mobile, elle ne dépasse pas l'écran.
+    <div className="flex max-h-[min(60dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm">
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
       <Discussion question={question} />
@@ -123,7 +124,7 @@ function SeriesNav({
 
 function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
   return (
-    <section aria-label={questionKey(question.number)} className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+    <section aria-label={questionKey(question.number)} className="flex flex-col gap-2">
       <h3 className="font-semibold">
         {questionKey(question.number)} · {question.title}
       </h3>

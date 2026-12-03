@@ -49,6 +49,50 @@ describe("découpage des séries", () => {
     ]);
   });
 
+  it("garde en tête du corps une annotation en italique après le numéro, `**Q14** *(sans réponse)*`", () => {
+    const view = readGrilling({ messages: [agent("1239", fixture("series-thr_gye3guj85e-1239.assistant.txt"))] });
+
+    const questions = view.currentSeries!.questions;
+    expect(questions.map((q) => q.number)).toEqual([16, 17, 18, 14]);
+    expect(questions[3]).toMatchObject({ title: "L'écran du verdict", recommendation: "Oui." });
+    expect(questions[3]!.body).toMatch(/^\*\(sans réponse\)\* chat de l'élément ouvert ;/);
+  });
+
+  it("garde en tête du corps une annotation dans le gras du numéro, et ignore le texte entre --- et la question suivante", () => {
+    const view = readGrilling({ messages: [agent("1", fixture("series-annotation-gras.assistant.txt"))] });
+
+    const questions = view.currentSeries!.questions;
+    expect(questions.map((q) => [q.number, q.title])).toEqual([
+      [2, "Le sens de « uniquement le contexte »"],
+      [1, "Le contenu"],
+      [7, "Quand le dernier snapshot n'a pas de catégories"],
+      [8, "La jauge dans l'onglet"],
+    ]);
+    expect(questions[0]!.body).toMatch(/^\(à préciser\) je lis \*\*seulement/);
+    expect(questions[0]!.recommendation).toBe("Oui aux deux : le remplissage seul, et le thread sélectionné seul.");
+    expect(questions[1]!.body).toMatch(/^\(à préciser, toujours ouverte\) tu as accepté/);
+    expect(questions[3]!.recommendation).toBe("On la reprend");
+  });
+
+  it("accepte un titre sans deux-points, le corps commençant à la ligne suivante", () => {
+    const view = readGrilling({ messages: [agent("1", fixture("series-thr_kpb73z8jdp.assistant.txt"))] });
+
+    const questions = view.currentSeries!.questions;
+    expect(questions.map((q) => q.title)).toEqual(["Qui pilote le débogueur ?", "Quels programmes déboguer ?", "Lancer ou rejoindre ?"]);
+    expect(questions[0]!.body).toMatch(/^- \(a\) \*\*L'agent seul\*\*/);
+    expect(questions[0]!.body).toMatch(/C'est la question qui décide de presque tout le reste\.$/);
+    expect(questions[0]!.recommendation).toBe("(a), l'agent seul.");
+    expect(questions[2]!.recommendation).toBe("(a), l'agent lance.");
+  });
+
+  it("accepte un tiret demi-cadratin ou cadratin entre le numéro et le titre", () => {
+    const text = fixture("series-thr_kpb73z8jdp.assistant.txt").replace("**Q1** -", "**Q1** –").replace("**Q2** -", "**Q2** —");
+
+    const view = readGrilling({ messages: [agent("1", text)] });
+
+    expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3]);
+  });
+
   it("laisse en texte brut un message sans question", () => {
     const view = readGrilling({ messages: [agent("966", fixture("final-no-series.assistant.txt"))] });
 
@@ -62,8 +106,9 @@ describe("découpage des séries", () => {
     ["ouverte en milieu de ligne", (text: string) => text.replace("Pas encore vérifié :", "Voir ❓ **Q9** plus tard. Pas encore vérifié :")],
     ["sans --- avant la question suivante", (text: string) => text.replace(/\n---\n\n(❓ \*\*Q4\*\*)/, "\n\n$1")],
     [
-      "avec du texte entre --- et la question suivante",
-      (text: string) => text.replace(/\n---\n\n(❓ \*\*Q4\*\*)/, "\n---\n\nUn aparté.\n\n$1"),
+      "sans corps, annotation seule",
+      (text: string) =>
+        text.replace(/❓ \*\*Q4\*\* - \*\*Quand un grilling commence\*\* :[^\n]*/, "❓ **Q4 (à préciser)** - **Quand un grilling commence** :"),
     ],
   ])("laisse tout le message en texte brut quand une question est incomplète : %s", (_, damage) => {
     const text = damage(fixture("series-1.assistant.txt"));
@@ -92,6 +137,29 @@ describe("série en cours", () => {
   it("reste en cours après un message de l'agent qui n'est pas une série", () => {
     const view = readGrilling({
       messages: [agent("333", fixture("series-1.assistant.txt")), agent("334", fixture("final-no-series.assistant.txt"))],
+    });
+
+    expect(view.currentSeries?.id).toBe("333");
+  });
+
+  it("ne lit pas le dernier message de l'agent tant que l'agent travaille : il peut être en cours d'écriture", () => {
+    const view = readGrilling({
+      messages: [
+        agent("333", fixture("series-1.assistant.txt")),
+        human("338", fixture("answers-1.human.txt")),
+        agent("620", fixture("series-2.assistant.txt")),
+      ],
+      agentWorking: true,
+    });
+
+    expect(view.series.map((s) => s.id)).toEqual(["333"]);
+    expect(view.currentSeries).toBeNull();
+  });
+
+  it("garde la série en cours pendant que l'agent écrit un autre message", () => {
+    const view = readGrilling({
+      messages: [agent("333", fixture("series-1.assistant.txt")), agent("334", fixture("series-2.assistant.txt"))],
+      agentWorking: true,
     });
 
     expect(view.currentSeries?.id).toBe("333");

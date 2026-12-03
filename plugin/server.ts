@@ -61,12 +61,17 @@ async function readTimeline(bb: BbPluginApi, threadId: string): Promise<Conversa
   return pages.flat();
 }
 
+type ThreadStatus = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>["status"];
+// Les statuts où l'agent peut encore écrire son dernier message ; thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
+const AGENT_WORKING: readonly ThreadStatus[] = ["active", "starting", "stopping"];
+
 async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView> {
-  const [rows, unsentAnswers] = await Promise.all([
+  const [rows, unsentAnswers, thread] = await Promise.all([
     readTimeline(bb, threadId),
     bb.sdk.threads.getPluginMetadata({ threadId }),
+    bb.sdk.threads.get({ threadId }),
   ]);
-  return readGrilling({ messages: toMessages(rows), unsentAnswers });
+  return readGrilling({ messages: toMessages(rows), unsentAnswers, agentWorking: AGENT_WORKING.includes(thread.status) });
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -89,5 +94,6 @@ export default async function plugin(bb: BbPluginApi) {
 
   const onThreadChange = ({ thread }: { thread: { id: string } }) => signal(thread.id);
   bb.events.on("thread.idle", onThreadChange);
+  bb.events.on("thread.failed", onThreadChange);
   bb.events.on("experimental_thread.events", onThreadChange);
 }
