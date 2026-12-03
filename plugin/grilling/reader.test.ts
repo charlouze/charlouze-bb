@@ -447,11 +447,25 @@ describe("discussion d'une question", () => {
       agent("74", "Parce que."),
       human("75", "Sur Q1, pas encore une réponse : et ici ?"),
     ];
-    const current = readGrilling({ messages }).currentSeries!;
 
-    expect(current.seriesIds).toEqual(["71", "72"]);
-    expect(current.questions.find((q) => q.number === 5)?.discussion).toEqual([human("73", "pourquoi ?"), agent("74", "Parce que.")]);
-    expect(current.questions.find((q) => q.number === 1)?.discussion).toEqual([human("75", "et ici ?")]);
+    expect(readGrilling({ messages }).currentSeries?.seriesIds).toEqual(["71", "72"]);
+    expect(discussionOf(messages, 5)).toEqual([human("73", "pourquoi ?"), agent("74", "Parce que.")]);
+    expect(discussionOf(messages, 1)).toEqual([human("75", "et ici ?")]);
+  });
+
+  it("donne à la question reposée sous un autre numéro, par son titre, la discussion de celle qu'elle remplace", () => {
+    // Q5 reprend le titre de Q3 : elle la remplace, et un « Sur Q3 » ne trouve plus de question.
+    const reposed = ghj2.replace("**Construire ou installer**", "**Terme : Ticket ou Issue**");
+    const messages = [
+      agent("71", ghj1),
+      human("72", "Sur Q3, pas encore une réponse : pourquoi ?"),
+      agent("73", reposed),
+      human("74", "Sur Q3, pas encore une réponse : et encore ?"),
+      agent("75", "Q3 n'est plus."),
+    ];
+
+    expect(readGrilling({ messages }).currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 5, 4]);
+    expect(discussionOf(messages, 5)).toEqual([human("72", "pourquoi ?")]);
   });
 
   it("ne ferme pas la série sur un « Sur Qn » dont Qn est absente de la série, sans le rattacher à aucune question", () => {

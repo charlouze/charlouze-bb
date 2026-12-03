@@ -36,6 +36,6 @@ Le composer reste disponible pendant toute la série en cours.
 
 Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est pré-rempli de « Sur Qn, pas encore une réponse : », et le message envoyé ainsi est un message de discussion.
 
-Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
+Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain ou à la prochaine série, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
 
-Un message de discussion ne ferme pas la série en cours : une série qui le suit la rejoint. La discussion d'une question dure jusqu'au message de réponse, et la question reposée sous le même numéro la garde.
+Un message de discussion ne ferme pas la série en cours : une série qui le suit la rejoint. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
