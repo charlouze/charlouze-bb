@@ -118,7 +118,7 @@ export function readGrilling({ messages, unsentAnswers, agentWorking = false }: 
         openDiscussion = null;
         continue;
       }
-      if (!series.at(-1)?.questions.some((q) => q.number === number)) {
+      if (!last?.questions.some((q) => q.number === number)) {
         openDiscussion = null;
         continue;
       }
