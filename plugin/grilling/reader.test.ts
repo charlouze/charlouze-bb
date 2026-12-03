@@ -617,6 +617,13 @@ describe("fichier d'état", () => {
     ]);
   });
 
+  it("ne propose plus une sous-question suggérée déjà partie dans la discussion de sa question", () => {
+    const suggested = readGrilling({ messages: [series], stateFileContent }).currentSeries!.questions[1]!.suggestedSubQuestions[0]!;
+    const view = readGrilling({ messages: [series, human("817", suggested.message), agent("818", "Parce que…")], stateFileContent });
+
+    expect(view.currentSeries?.questions[1]!.suggestedSubQuestions).toEqual([]);
+  });
+
   it("décrit son schéma en JSON Schema, la version seule requise", () => {
     const schema = JSON.parse(stateFileSchemaText);
 

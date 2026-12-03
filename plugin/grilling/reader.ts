@@ -341,12 +341,17 @@ function readCurrentSeries(
     const key = questionKey(question.number);
     // Object.hasOwn : une question n'hérite pas des sous-questions d'une clé du prototype.
     const suggested = Object.hasOwn(stateFile.suggestedSubQuestions, key) ? stateFile.suggestedSubQuestions[key]! : [];
+    const discussion = discussions.get(question.number) ?? [];
+    // Comparé au blanc près : le message envoyé n'a plus le préfixe de discussion, mais peut garder des blancs.
+    const sentTexts = new Set(discussion.filter((message) => message.author === "human").map((message) => message.text.trim()));
     return {
       ...question,
       unsentAnswer: stored[key] ?? null,
       discussionPrefix: prefix,
-      discussion: discussions.get(question.number) ?? [],
-      suggestedSubQuestions: suggested.map((text) => ({ text, message: `${prefix}${text}` })),
+      discussion,
+      suggestedSubQuestions: suggested
+        .filter((text) => !sentTexts.has(text.trim()))
+        .map((text) => ({ text, message: `${prefix}${text}` })),
     };
   });
   return {

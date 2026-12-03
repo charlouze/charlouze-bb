@@ -40,7 +40,7 @@ Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est p
 
 Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
 
-L'écran d'une question montre ses sous-questions suggérées, quand le fichier d'état en donne. En choisir une envoie un message de discussion de cette question qui la reprend.
+L'écran d'une question montre ses sous-questions suggérées, quand le fichier d'état en donne, sauf celles dont le texte est déjà parti dans sa discussion. En choisir une envoie un message de discussion de cette question qui la reprend.
 
 ### Onglet Grilling
 
