@@ -85,6 +85,14 @@ describe("découpage des séries", () => {
     expect(questions[2]!.recommendation).toBe("(a), l'agent lance.");
   });
 
+  it("accepte un tiret demi-cadratin ou cadratin entre le numéro et le titre", () => {
+    const text = fixture("series-thr_kpb73z8jdp.assistant.txt").replace("**Q1** -", "**Q1** –").replace("**Q2** -", "**Q2** —");
+
+    const view = readGrilling({ messages: [agent("1", text)] });
+
+    expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3]);
+  });
+
   it("laisse en texte brut un message sans question", () => {
     const view = readGrilling({ messages: [agent("966", fixture("final-no-series.assistant.txt"))] });
 

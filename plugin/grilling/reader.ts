@@ -68,10 +68,10 @@ export interface GrillingView {
  * Tant que l'agent travaille, son dernier message n'est pas lu : il n'est peut-être pas terminé.
  */
 export function readGrilling({ messages, unsentAnswers, agentWorking = false }: GrillingInput): GrillingView {
-  const finished = agentWorking && messages.at(-1)?.author === "agent" ? messages.slice(0, -1) : messages;
+  const finishedMessages = agentWorking && messages.at(-1)?.author === "agent" ? messages.slice(0, -1) : messages;
   const series: Series[] = [];
   let answered = false;
-  for (const message of finished) {
+  for (const message of finishedMessages) {
     if (message.author === "human") {
       answered = true;
       continue;
@@ -139,8 +139,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const QUESTION_START = /❓️?\s*\*\*Q/;
-// ❓ **Qn<annotation en gras>** <*annotation en italique*> - **titre** <:> corps (D5)
-const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)([^*]*)\*\*\s*((?:\*[^*]+\*|_[^_]+_)\s*)?-\s*\*\*(.+?)\*\*\s*:?\s*(.*)$/;
+// ❓ **Qn<annotation en gras>** <*annotation en italique*> -|–|— **titre** <:> corps (D5)
+const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)([^*]*)\*\*\s*((?:\*[^*]+\*|_[^_]+_)\s*)?[-–—]\s*\*\*(.+?)\*\*\s*:?\s*(.*)$/;
 const RECOMMENDATION = /^➡️?\s*/;
 const SEPARATOR = /^\s*---\s*$/;
 
