@@ -42,7 +42,7 @@ La réponse qui reporte une question, que l'agent reposera.
 _Code_: `deferred`, « en suspens » dans l'interface
 
 **Série en cours** :
-Les dernières séries d'un grilling, qui se suivent sans message de l'humain entre elles, tant que l'humain n'y a pas répondu.
+Les dernières séries d'un grilling, qui se suivent sans message de réponse entre elles, tant que l'humain n'y a pas répondu.
 _Code_: `currentSeries`, « Série en cours » dans l'interface
 
 **Message de réponse** :
