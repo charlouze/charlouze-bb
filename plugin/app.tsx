@@ -93,7 +93,6 @@ function SeriesNav({
 }) {
   return (
     <nav aria-label="Questions de la série" className="flex flex-wrap items-center gap-1.5">
-      <span className="text-muted-foreground">Série en cours ·</span>
       {series.questions.map((q) => (
         <button
           key={q.number}
