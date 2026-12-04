@@ -222,7 +222,7 @@ function AnswerForm({
 function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: boolean; onSend: () => void }) {
   const total = series.questions.length;
   return (
-    <div className="flex flex-col items-start gap-0.5 md:flex-row md:items-center md:gap-3">
+    <div className="flex flex-col gap-0.5 md:flex-row md:items-center md:gap-3">
       <Button type="button" disabled={series.answeredCount === 0 || sending} onClick={onSend}>
         Envoyer la série ({series.answeredCount}/{total})
       </Button>
