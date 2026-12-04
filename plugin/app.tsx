@@ -163,11 +163,11 @@ function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; o
 function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: boolean; onSend: () => void }) {
   const total = series.questions.length;
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-col items-start gap-0.5">
       <Button type="button" disabled={series.answeredCount === 0 || sending} onClick={onSend}>
         Envoyer la série ({series.answeredCount}/{total})
       </Button>
-      <span className="text-xs text-muted-foreground">
+      <span className="text-[11px] leading-tight text-muted-foreground">
         {series.answeredCount === total ? "toutes répondues" : "les questions sans réponse partent « en suspens »"}
       </span>
     </div>
