@@ -92,7 +92,7 @@ function SeriesBanner() {
     <div className="flex max-h-[min(60dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm">
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
-      <Discussion question={question} />
+      <Discussion key={`${question.seriesId}/${question.number}`} question={question} />
       <SuggestedSubQuestions
         question={question}
         disabled={sending}
@@ -168,18 +168,29 @@ function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
  * Sans défilement propre : elle reste dans le contenu de la carte, qui défile en entier, boutons compris.
  */
 function Discussion({ question }: { question: CurrentSeriesQuestion }) {
+  const [open, setOpen] = useState(true);
   if (question.discussion.length === 0) return null;
   return (
-    <section
-      aria-label={`Discussion de ${questionKey(question.number)}`}
-      className="flex flex-col gap-2 border-t pt-2"
-    >
-      {question.discussion.map((message) => (
-        <div key={message.id} className={message.author === "human" ? "text-muted-foreground" : undefined}>
-          <span className="text-xs font-medium">{message.author === "human" ? "Toi" : "Agent"}</span>
-          <Markdown content={message.text} />
-        </div>
-      ))}
+    <section aria-label={`Discussion de ${questionKey(question.number)}`} className="flex flex-col gap-2">
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span className="h-px flex-1 bg-border" />
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="shrink-0 py-1 hover:text-foreground"
+        >
+          {open ? "Masquer la discussion" : `Afficher la discussion (${question.discussion.length})`}
+        </button>
+        <span className="h-px flex-1 bg-border" />
+      </div>
+      {open &&
+        question.discussion.map((message) => (
+          <div key={message.id} className={message.author === "human" ? "text-muted-foreground" : undefined}>
+            <span className="text-xs font-medium">{message.author === "human" ? "Toi" : "Agent"}</span>
+            <Markdown content={message.text} />
+          </div>
+        ))}
     </section>
   );
 }
