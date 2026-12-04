@@ -101,8 +101,7 @@ function SeriesNav({
   onSelect: (number: number) => void;
 }) {
   return (
-    <nav aria-label="Questions de la série" className="flex flex-wrap items-center gap-1.5">
-      <span className="text-muted-foreground">Série en cours ·</span>
+    <nav aria-label="Questions de la série" className="flex flex-col gap-1.5 md:flex-row md:flex-wrap md:items-center">
       {series.questions.map((q) => (
         <button
           key={q.number}
@@ -111,7 +110,7 @@ function SeriesNav({
           aria-current={q.number === current ? "true" : undefined}
           aria-label={`${questionKey(q.number)} ${q.title}, ${q.unsentAnswer === null ? "sans réponse" : "répondue"}`}
           className={cn(
-            "max-w-56 truncate rounded-full border px-2.5 py-0.5 text-xs",
+            "truncate rounded-full border px-2.5 py-0.5 text-left text-xs md:max-w-56",
             q.number === current ? "border-primary text-foreground" : "border-border text-muted-foreground",
           )}
         >
