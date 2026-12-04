@@ -42,6 +42,9 @@ function SeriesBanner() {
   const composer = useComposer();
   const [selected, setSelected] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
+  // La question dont « Discuter » vient de pré-remplir le composer, jusqu'au prochain envoi.
+  const [discussing, setDiscussing] = useState<number | null>(null);
+  useEffect(() => composer.onSubmitted(() => setDiscussing(null)), [composer]);
 
   const series = view?.currentSeries ?? null;
   const question = series?.questions.find((q) => q.number === selected) ?? series?.questions[0] ?? null;
@@ -81,9 +84,11 @@ function SeriesBanner() {
         key={`${question.seriesId}/${question.number}`}
         question={question}
         onAnswer={(value) => void answer(value)}
+        discussing={discussing === question.number}
         onDiscuss={() => {
           composer.replace({ text: question.discussionPrefix, mentions: [] });
           composer.focus();
+          setDiscussing(question.number);
         }}
       />
       <SendBar series={series} sending={sending} onSend={() => void send()} />
@@ -168,16 +173,18 @@ function Discussion({ question }: { question: CurrentSeriesQuestion }) {
 function AnswerForm({
   question,
   onAnswer,
+  discussing,
   onDiscuss,
 }: {
   question: CurrentSeriesQuestion;
   onAnswer: (answer: Answer) => void;
+  discussing: boolean;
   onDiscuss: () => void;
 }) {
   const [freeText, setFreeText] = useState("");
   return (
     <form
-      className="flex items-center gap-2"
+      className="flex flex-wrap items-center gap-2"
       onSubmit={(event) => {
         event.preventDefault();
         if (freeText.trim() !== "") onAnswer({ kind: "free", text: freeText });
@@ -194,10 +201,19 @@ function AnswerForm({
         value={freeText}
         onChange={(event) => setFreeText(event.target.value)}
         placeholder="Une autre réponse…"
+        className="min-w-0 flex-1"
         aria-label={`Réponse libre à ${questionKey(question.number)}`}
       />
-      <Button type="button" variant="ghost" onClick={onDiscuss}>
-        Discuter
+      {/* Sur mobile, le composer peut ne pas prendre le focus : le bouton dit où écrire. */}
+      <Button type="button" variant="ghost" className="max-md:basis-full" onClick={onDiscuss}>
+        {discussing ? (
+          <>
+            <span className="md:hidden">↓ Écris ta question dans le composer</span>
+            <span className="max-md:hidden">Discuter</span>
+          </>
+        ) : (
+          "Discuter"
+        )}
       </Button>
     </form>
   );
