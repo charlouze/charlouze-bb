@@ -1,6 +1,6 @@
 // L'app du plugin Grilling : la série en cours, en bannière au-dessus du composer.
 // Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Markdown, definePluginApp, useBbContext, useComposer, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
@@ -79,18 +79,20 @@ function SeriesBanner() {
     <div className="flex max-h-[min(60dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm">
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
-      <Discussion key={`${question.seriesId}/${question.number}`} question={question} />
-      <AnswerForm
-        key={`${question.seriesId}/${question.number}`}
-        question={question}
-        onAnswer={(value) => void answer(value)}
-        discussing={discussing === question.number}
-        onDiscuss={() => {
-          composer.replace({ text: question.discussionPrefix, mentions: [] });
-          composer.focus();
-          setDiscussing(question.number);
-        }}
-      />
+      {/* Une seule clé pour tout ce qui tient à la question : deux frères de même clé laisseraient l'ancien à l'écran. */}
+      <Fragment key={`${question.seriesId}/${question.number}`}>
+        <Discussion question={question} />
+        <AnswerForm
+          question={question}
+          onAnswer={(value) => void answer(value)}
+          discussing={discussing === question.number}
+          onDiscuss={() => {
+            composer.replace({ text: question.discussionPrefix, mentions: [] });
+            composer.focus();
+            setDiscussing(question.number);
+          }}
+        />
+      </Fragment>
       <SendBar series={series} sending={sending} onSend={() => void send()} />
     </div>
   );
