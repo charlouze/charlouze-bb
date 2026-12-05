@@ -1,5 +1,6 @@
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
-import { finishedMessages } from "./server";
+import plugin, { finishedMessages } from "./server";
 
 // Des lignes du timeline de bb réduites à ce que le serveur en lit ; `sourceSeqStart` dit quand chacune commence.
 const human = (seq: number, text: string) => ({ kind: "conversation", role: "user", initiator: "user", messageSeq: seq, sourceSeqStart: seq, text });
@@ -43,5 +44,36 @@ describe("message terminé", () => {
     const rows = [human(1, "/grill-with-docs"), agent(10, "Q1")];
 
     expect(finishedMessages(rows, false).map((m) => m.id)).toEqual(["1", "10"]);
+  });
+});
+
+describe("réponses non envoyées", () => {
+  /** Un plugin chargé sur un hôte factice, dont les métadonnées du thread vivent en mémoire comme chez bb (`set` fusionne, `remove` efface). */
+  async function loaded(metadata: Record<string, unknown>) {
+    const { bb, harness } = createFakePluginHost({
+      sdk: {
+        threads: {
+          getPluginMetadata: async () => metadata,
+          updatePluginMetadata: async ({ set = {}, remove = [] }: { set?: Record<string, unknown>; remove?: string[] }) => {
+            Object.assign(metadata, set);
+            for (const key of remove) delete metadata[key];
+            return metadata;
+          },
+        },
+      },
+    });
+    await plugin(bb);
+    return harness;
+  }
+
+  it("efface à l'envoi les réponses de toutes les séries réunies dans la série en cours, et elles seules", async () => {
+    const metadata: Record<string, unknown> = { "333": { Q1: { kind: "yes" } } };
+    const harness = await loaded(metadata);
+    await harness.callRpc("saveAnswer", { threadId: "t", seriesId: "816", number: 17, answer: { kind: "yes" } });
+    await harness.callRpc("saveAnswer", { threadId: "t", seriesId: "817", number: 20, answer: { kind: "free", text: "non" } });
+
+    await harness.callRpc("clearSeries", { threadId: "t", seriesIds: ["816", "817"] });
+
+    expect(metadata).toEqual({ "333": { Q1: { kind: "yes" } } });
   });
 });
