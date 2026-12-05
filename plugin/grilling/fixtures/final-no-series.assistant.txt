@@ -1,0 +1,5 @@
+L'arbre est épuisé : toutes les questions ont une réponse. Le bilan reste celui de mon message précédent, et aucun fichier n'a été écrit dans le dépôt.
+
+La suite est `/to-spec` sur #13. Il écrira, sous forme de blocs, les fichiers du contexte *Plugin* (`SPEC.md`, `GLOSSARY.md` et `GLOSSARY-MAP.md`), les termes de Q19, et l'ADR reprise de #5 dans sa section `ADRs`. Lance-le dans cette session : la liste des termes et l'ADR ne vivent que dans cette conversation. Si tu préfères une autre session, je peux d'abord les poster en commentaire sur #13.
+
+Il reste un point à vérifier pendant `/to-spec` : la façon dont le SDK conserve des données par thread côté plugin, dont dépend la série conservée jusqu'à l'envoi (Q15). La note pour #12 sur le renommage de « Ma réponse » n'est postée nulle part : elle ne figure que dans le bilan.

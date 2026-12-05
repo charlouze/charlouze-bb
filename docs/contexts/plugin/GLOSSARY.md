@@ -1,0 +1,50 @@
+# Plugin
+
+Le plugin bb qui met en lumière, dans bb, le flux que mène le framework.
+
+## Language
+
+**Framework** :
+charlouze-skills et mattpocock-skills, les plugins Claude Code qui portent le flux.
+_Avoid_: skills
+_Code_: `framework`
+
+**Plugin** :
+Le plugin bb qui met en lumière le flux du framework. À ne pas confondre avec un plugin Claude Code.
+_Avoid_: extension
+_Code_: `plugin`
+
+**Grilling** :
+Une session où l'agent pose des séries de questions jusqu'à épuiser l'arbre de décisions.
+_Avoid_: interview
+_Code_: `grilling`, « Grilling » dans l'interface
+
+**Série** :
+Les questions que l'agent pose en un message, et auxquelles l'humain répond en un message.
+_Avoid_: round, lot
+_Code_: `series`, « Série » dans l'interface
+
+**Question** :
+Une décision que l'agent soumet à l'humain, posée dans une série avec sa recommandation, ou en attente de l'être.
+_Avoid_: élément
+_Code_: `question`, « Question » dans l'interface
+
+**Recommandation** :
+La réponse que l'agent propose à une question, que « Oui » accepte.
+_Code_: `recommendation`
+
+**Réponse** :
+Ce que l'humain donne à une question : « Oui », une réponse libre, ou « en suspens ».
+_Code_: `answer`
+
+**En suspens** :
+La réponse qui reporte une question, que l'agent reposera.
+_Code_: `deferred`, « en suspens » dans l'interface
+
+**Série en cours** :
+Les dernières séries d'un grilling, qui se suivent sans message de l'humain entre elles, tant que l'humain n'y a pas répondu.
+_Code_: `currentSeries`, « Série en cours » dans l'interface
+
+**Message de réponse** :
+Le message par lequel l'humain répond à une série.
+_Code_: `answerMessage`

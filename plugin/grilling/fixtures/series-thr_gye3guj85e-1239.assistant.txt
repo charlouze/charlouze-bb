@@ -1,0 +1,31 @@
+Vocabulaire réglé : **framework** = charlouze-skills et mattpocock-skills ; **plugin** = le plugin bb. Je m'y tiens à partir de maintenant.
+
+Q11 et Q12 : d'accord. Si le fichier est une consigne interne du plugin, le framework ne bouge pas, en dehors de la navigation de charlouze/charlouze-skills#131. On perd la reprise en natif, mais tu as dit qu'au pire on perd une couche, et ça te va. Pas de souci côté technique : les instructions du plugin s'appliquent à la construction de la session, et `/guided-review` se lance toujours dans une session neuve.
+
+Q10 : tu as raison, le plugin lit aussi GitHub. Il reste à tracer la frontière entre les deux sources, et sur ce point je garde une réserve (Q16).
+
+---
+
+❓ **Q16** - **Ce qui vient de GitHub, ce qui vient du fichier**: le plugin lit-il sur GitHub, côté hôte sous ton identité, les couches de la pile et les reviews déjà postées (lien, événement) ? Et lit-il dans le fichier ce que GitHub ne sait pas encore : la liste des éléments de chaque couche, l'élément en cours, les verdicts et réponses rédigées pas encore postés, la présentation riche de l'élément ?
+
+Ma réserve : la liste des éléments est sur GitHub en matière brute (corps de PR, fils), mais l'en tirer est le travail du framework : sections, cases cochées, classement, et bientôt la fusion de charlouze/charlouze-skills#129. Si le plugin la reconstruit depuis GitHub, on a deux lecteurs à garder d'accord. Je la mettrais dans le fichier, écrite par l'agent.
+
+➡️ Oui : GitHub pour les couches et les reviews postées, le fichier pour le reste, liste des éléments comprise.
+
+---
+
+❓ **Q17** - **Le fichier, consigne du plugin**: le plugin porte-t-il, par ses instructions (`contributeInstructions`), la consigne « pendant `/guided-review`, tiens ce fichier à jour, à tel endroit, sous tel format » ? Le fichier vivrait dans `$BB_THREAD_STORAGE`, le répertoire du thread, puisqu'il n'y a plus de reprise d'un thread à l'autre. Ça clôt Q13.
+
+➡️ Oui.
+
+---
+
+❓ **Q18** - **Des hooks dans le framework**: les instructions du plugin peuvent-elles, pour l'instant, s'accrocher aux étapes que `guided-review` nomme déjà (lecture de la pile, chaque élément, chaque verdict, soumission) ? On n'ouvrirait une issue sur charlouze-skills pour des hooks explicites que si cet accrochage se révèle fragile en jouant le flux.
+
+➡️ Oui, pas de hook pour l'instant. Les étapes de la skill sont déjà nommées et stables. Un hook sans besoin constaté serait une surface de plus à maintenir dans le framework.
+
+---
+
+❓ **Q14** *(sans réponse)* - **L'écran du verdict**: chat de l'élément ouvert ; champ « Ma réponse » en lecture seule, rempli par l'agent d'après la discussion, via le fichier ; « Accepter » toujours actif, il envoie « ok » ; « Demander ce changement » actif seulement une fois le champ rempli, il envoie le texte du champ ; les deux boutons verrouillés après le verdict, et on revient à l'élément par l'onglet « Pile » pour changer d'avis. Est-ce bien ça ?
+
+➡️ Oui.

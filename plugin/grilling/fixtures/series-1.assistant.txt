@@ -1,0 +1,58 @@
+J'ai lu #13 et ses sources (#1, #2, #5, #8, #12) ainsi que les règles du dépôt. Deux faits vérifiés dans l'environnement servent la série :
+
+- `/grill-with-docs` appelle l'outil `Skill` avec `grilling`, comme dans cette session. Cet appel est visible dans le journal des événements (#2). `grilling` peut aussi être lancée par le modèle. Seul `/grilling` tapé à la main ne passe pas par un appel d'outil.
+- Le dépôt n'a encore ni contexte, ni glossaire, ni ADR. #12 n'est pas encore passé au grilling, alors que c'est lui qui pose la base : le plugin, le fichier d'état et le panneau.
+
+Comme l'exige le CLAUDE.md, rien ne sera écrit dans le dépôt pendant la session : les termes et les ADR restent ici jusqu'à `/to-spec`.
+
+---
+
+❓ **Q1** - **Ordre par rapport à #12** : #13 reprend « le plugin, son fichier d'état, son panneau à onglets » que #12 doit poser, mais #12 n'a pas encore son grilling ni sa change spec. Faut-il griller #13 maintenant et ne lancer son `/to-spec` qu'après la publication de la change spec de #12 ? Ses tickets seraient alors bloqués nativement par les tickets de base de #12 (plugin, panneau).
+
+➡️ Oui. On grille maintenant et on rédige la spec après celle de #12. Ce qui touche la base est noté ici comme hypothèse, à vérifier quand on écrira la spec.
+
+---
+
+❓ **Q2** - **Un contexte à part pour le grilling** : la revue parle d'*élément*, de *couche*, de *verdict*. Le grilling parle de *question*, de *série*, de *réponse*, de *terme*, d'*ADR*. Ce sont deux langages calqués sur deux skills différentes. Je propose un contexte « Grilling » avec ses propres `SPEC.md` et `GLOSSARY.md`. Il emprunterait au contexte que #12 ouvrira les termes *plugin*, *framework*, *panneau* et *fichier d'état*. L'autre option est un seul contexte pour tout le plugin.
+
+➡️ Oui, un contexte « Grilling » à part, en aval du contexte de base de #12, avec une relation conformiste.
+
+---
+
+❓ **Q3** - **« Question », pas « élément »** : #8 écrit « une question = un élément ». Dans la revue, *élément* désigne déjà un sujet d'une couche. Utiliser le même mot pour les deux surfaces ferait collision. Le terme canonique côté grilling serait donc **Question** : une décision posée dans une série, avec sa recommandation. *Élément* irait sous « À éviter ».
+
+➡️ Oui. On dit *Question*, on évite *élément*. On dit aussi *Série*, une série de questions envoyée en un message, et on évite *round* et *lot*.
+
+---
+
+❓ **Q4** - **Quand un grilling commence** : il n'existe pas de signal « skill lancée ». Je propose que le format lui-même serve de signal. Un message de l'agent qui se découpe en questions au format de `grilling` est une série, et la première série fait apparaître l'onglet « Grilling ». On ne cherche pas l'appel `Skill`, qui manque quand `/grilling` est tapé à la main. La consigne du palier 2 est injectée dans tout thread claude-code, sous forme conditionnelle (« quand tu mènes un grilling… »), puisqu'elle ne s'applique pas à chaud. Le revers : un agent qui emprunte ce format hors grilling déclenche l'onglet. C'est sans gravité, puisque ce sont de vraies questions.
+
+➡️ Oui : la première série découpée ouvre le grilling, et la consigne est toujours injectée.
+
+---
+
+❓ **Q5** - **Lire les réponses dans le transcript (palier 1)** : on admet qu'une question est répondue quand le message suivant de l'humain contient une ligne qui commence par son numéro (`Q4 : oui.`, `Q4 oui`, `> **Q4**`). Une question « en suspens » ou sans ligne lue reste hors de *Réglé*. Elle apparaît comme « sans réponse lue » quand on n'a rien trouvé. Une question reposée dans une série suivante devient une nouvelle question, et l'ancienne renvoie vers elle. Enfin, « Je reviens sur Qn » remplace la réponse affichée dans *Réglé*.
+
+➡️ Oui, avec cette règle de lecture, indulgente sur la forme de la ligne.
+
+---
+
+❓ **Q6** - **Retour au texte brut** : si un message contient `❓ **Q` mais que le découpage échoue, faut-il afficher tout le message en texte brut, sans écrans de questions, plutôt que de découper ce qui passe et d'afficher le reste brut ?
+
+➡️ Oui, on bascule en brut message par message : une série à moitié découpée tromperait sur ce qui reste à répondre.
+
+---
+
+❓ **Q7** - **Fichier d'état : un par surface** : je propose un fichier `grilling` dans `$BB_THREAD_STORAGE`, distinct de celui de la revue. Il ne contient que ce que le texte ne dit pas : les questions en attente avec ce qu'elles attendent (une question ou une exploration), les termes (nom, définition, réglé ou en discussion, à éviter), les ADR proposées et les sous-questions suggérées par question. Questions et réponses n'y sont pas copiées : le transcript fait foi. Le partage avec la revue se limite aux conventions : emplacement, format, version du schéma, réécriture complète à chaque changement.
+
+➡️ Oui : un fichier par surface, sans doublon avec le transcript.
+
+---
+
+❓ **Q8** - **Le panneau et `/to-spec`** : #8 dit que le panneau « sert de liste à `/to-spec` ». Je l'entends comme une aide pour l'humain seulement. `/to-spec` continue de lire la conversation, ou le commentaire de résolution d'un ticket wayfinder, et ne lit jamais le fichier d'état. Sinon le framework dépendrait de bb et ne marcherait plus dans Claude Code natif.
+
+➡️ Oui, le panneau est une aide pour l'humain, et `/to-spec` ignore le fichier d'état.
+
+---
+
+Pas encore vérifié : comment bb rend en pratique une commande `/grilling` tapée dans le journal, ce qui ne compte que si tu refuses Q4. Il reste un risque : `grilling` ne fixe pas la numérotation d'une série à l'autre, et Q5 suppose des numéros qui continuent.

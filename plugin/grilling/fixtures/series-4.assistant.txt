@@ -1,0 +1,29 @@
+Va pour **Plugin** (`docs/contexts/plugin/`). Le contexte porte simplement le nom du terme central, et je n'en fais pas une question de plus.
+
+Q19, la liste des termes, n'a pas eu de réponse. C'est la dernière question ouverte :
+
+❓ **Q19** - **Les termes du glossaire de Plugin** : Framework, Plugin, Grilling, Série, Question, Recommandation, Réponse, En suspens, Décision réglée, Question en attente, Sous-question suggérée et Fichier d'état, avec les définitions et les « à éviter » du message précédent. *Terme* et *ADR* gardent le sens du framework.
+
+➡️ Oui, on les garde tels quels.
+
+Si tu dis oui, l'arbre est épuisé. Voici le bilan pour `/to-spec`, puisque rien n'est écrit dans le dépôt avant :
+
+- **Contexte** : *Plugin*, nouveau et seul, `cœur`. La change spec de #13 ouvre son `SPEC.md`, son `GLOSSARY.md` et le `GLOSSARY-MAP.md`. #13 passe avant #12, et le framework ne bouge pas.
+- **Base minimale ouverte par #13** : le paquet du plugin, pour claude-code seulement, la consigne toujours injectée et formulée sous condition, le panneau avec le seul onglet « Grilling », et les conventions du fichier d'état.
+- **Lecture du transcript**
+  - La première série découpée ouvre le grilling.
+  - Une question est répondue quand une ligne commence par son numéro.
+  - Une question reposée devient une nouvelle question.
+  - Si le découpage échoue, tout le message s'affiche en brut.
+  - La discussion d'une question se fait dans le thread avec le préfixe « Sur Qn », sans side agent.
+- **Écran et panneau**
+  - L'écran de la question est propre au grilling.
+  - Une série en cours est conservée jusqu'à l'envoi.
+  - Une section vide est masquée.
+  - Le panneau aide l'humain : `/to-spec` ne lit jamais le fichier d'état.
+- **Fichier d'état** : un par surface. Il ne copie pas le transcript et ne contient que les questions en attente, les termes, les ADR et les sous-questions suggérées.
+- **Termes** : la liste de Q19.
+- **ADR** : « Le plugin se branche sur le framework par ses instructions et un fichier d'état interne, sans outil ni changement du framework », reprise de #5.
+- **Pour #12** : renommer « Ma réponse » de la revue, par exemple en *Changement demandé*, puisque le grilling a pris *Réponse*.
+
+Pas encore vérifié : comment le SDK conserve des données par thread côté plugin, ce dont dépend la série conservée jusqu'à l'envoi. Je le regarderai pendant `/to-spec`.
