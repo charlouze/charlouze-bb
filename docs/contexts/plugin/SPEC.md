@@ -6,6 +6,8 @@ Le plugin met en lumière dans bb le flux que mène le framework : il le montre 
 
 Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR. Le framework fonctionne sans le plugin comme dans Claude Code.
 
+Le plugin ne sert que dans les threads bb du provider claude-code. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread et le fichier d'état, et ne parle à l'agent que par des messages ordinaires du thread.
+
 ## Grilling
 
 ### Séries
@@ -19,6 +21,8 @@ Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'un él�
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
 
 Une question d'une série suivante qui porte le même titre qu'une question sans décision réglée d'une série déjà répondue la remplace. Dans la série en cours, c'est la règle de remplacement des Réponses qui vaut.
+
+Le plugin demande à l'agent de tout thread claude-code, quand il mène un grilling, de tenir ce format à la lettre, plus strict que ce que le plugin accepte : un en-tête sans annotation, ni dans le gras ni hors du gras, une recommandation en un paragraphe, une question reposée sous son titre exact, une série posée avant la réponse de l'humain numérotée à la suite de la série en cours, et, après un message de discussion, une réponse en texte, la question discutée n'étant reposée au format des séries que si la discussion la change.
 
 ### Réponses
 
@@ -46,6 +50,8 @@ Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain 
 
 Un message de discussion ne ferme pas la série en cours, même quand sa question n'y figure pas : une série qui le suit la rejoint. Quand sa question n'y figure pas, ni lui ni les messages de l'agent qui le suivent n'appartiennent à une question. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
 
+L'écran d'une question montre ses sous-questions suggérées, quand le fichier d'état en donne, sauf celles dont le texte est déjà parti dans sa discussion. En choisir une envoie un message de discussion de cette question qui la reprend.
+
 ### Onglet Grilling
 
 L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
@@ -53,3 +59,11 @@ L'onglet « Grilling » du panneau du thread apparaît avec la première série.
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée pré-remplit le composer de « Je reviens sur Qn : », sans l'envoyer.
 
 Série en cours montre les questions de la série en cours qui ont une réponse pas encore envoyée, avec cette réponse.
+
+En attente montre chaque question en attente et ce qu'elle attend, Termes chaque terme avec sa définition, réglé ou en discussion, et ADR chaque ADR proposée. Ces trois sections viennent du fichier d'état seul.
+
+### Fichier d'état
+
+Le plugin demande à l'agent de tout thread claude-code de tenir, quand il mène un grilling, un fichier d'état dans le stockage du thread : les questions en attente et ce que chacune attend, les termes réglés ou en discussion, les ADR proposées, et les sous-questions suggérées de chaque question de la série en cours.
+
+Le fichier d'état ne reprend ni les questions posées ni leurs réponses : le transcript seul en fait foi. Seul le plugin le lit : ni le framework ni `/to-spec` n'en dépendent.
