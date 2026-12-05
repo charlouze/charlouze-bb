@@ -332,3 +332,158 @@ describe("enregistrer une réponse non envoyée", () => {
     expect(withUnsentAnswer(stored, "816", 17, { kind: "yes" })).toEqual({ "816": { Q17: { kind: "yes" } } });
   });
 });
+
+describe("discussion d'une question", () => {
+  const series = agent("816", fixture("series-3.assistant.txt"));
+  /** Le message que l'humain envoie après avoir ouvert la discussion de `number` dans la bannière. */
+  const discussing = (id: string, number: number, text: string) => {
+    const question = readGrilling({ messages: [series] }).currentSeries!.questions.find((q) => q.number === number)!;
+    return human(id, `${question.discussionPrefix}${text}`);
+  };
+  const discussionOf = (messages: ThreadMessage[], number: number) =>
+    readGrilling({ messages }).currentSeries?.questions.find((q) => q.number === number)?.discussion;
+
+  it("pré-remplit le composer de « Sur Qn, pas encore une réponse : »", () => {
+    const view = readGrilling({ messages: [series] });
+
+    expect(view.currentSeries?.questions.map((q) => q.discussionPrefix)).toEqual([
+      "Sur Q17, pas encore une réponse : ",
+      "Sur Q18, pas encore une réponse : ",
+      "Sur Q19, pas encore une réponse : ",
+    ]);
+  });
+
+  it("ne met pas fin à la série en cours", () => {
+    const view = readGrilling({
+      messages: [series, discussing("817", 18, "pourquoi un seul contexte ?"), agent("818", "Parce que…")],
+    });
+
+    expect(view.currentSeries?.seriesIds).toEqual(["816"]);
+  });
+
+  it("rattache à la question discutée les messages de l'agent qui suivent, dans l'ordre", () => {
+    const messages = [
+      series,
+      discussing("817", 18, "pourquoi un seul contexte ?"),
+      agent("818", "Parce que le plugin n'a qu'une frontière."),
+      agent("819", "Et le framework reste à part."),
+    ];
+
+    expect(discussionOf(messages, 18)).toEqual([
+      human("817", "pourquoi un seul contexte ?"),
+      agent("818", "Parce que le plugin n'a qu'une frontière."),
+      agent("819", "Et le framework reste à part."),
+    ]);
+    expect(discussionOf(messages, 17)).toEqual([]);
+  });
+
+  it("garde la discussion de chaque question quand l'humain en discute plusieurs", () => {
+    const messages = [
+      series,
+      discussing("817", 18, "pourquoi ?"),
+      agent("818", "Parce que."),
+      discussing("819", 17, "et ici ?"),
+      agent("820", "Pareil."),
+      discussing("821", 18, "d'accord, mais encore ?"),
+      agent("822", "Rien de plus."),
+    ];
+
+    expect(discussionOf(messages, 18)).toEqual([
+      human("817", "pourquoi ?"),
+      agent("818", "Parce que."),
+      human("821", "d'accord, mais encore ?"),
+      agent("822", "Rien de plus."),
+    ]);
+    expect(discussionOf(messages, 17)).toEqual([human("819", "et ici ?"), agent("820", "Pareil.")]);
+  });
+
+  it("n'y rattache pas les messages de l'agent qui précèdent la discussion", () => {
+    const messages = [series, agent("817", "Une précision."), discussing("818", 19, "lequel ?"), agent("819", "Celui-ci.")];
+
+    expect(discussionOf(messages, 19)).toEqual([human("818", "lequel ?"), agent("819", "Celui-ci.")]);
+  });
+
+  it("prend fin au premier message de l'humain qui n'est pas un message de discussion", () => {
+    const view = readGrilling({
+      messages: [series, discussing("817", 18, "pourquoi ?"), agent("818", "Parce que."), human("819", "Q18 : oui")],
+    });
+
+    expect(view.currentSeries).toBeNull();
+  });
+
+  it("repart de zéro avec une nouvelle série", () => {
+    const messages = [
+      agent("333", fixture("series-1.assistant.txt")),
+      human("334", "Sur Q1, pas encore une réponse : pourquoi ?"),
+      agent("335", "Parce que."),
+      human("338", fixture("answers-1.human.txt")),
+      agent("620", fixture("series-2.assistant.txt")),
+    ];
+
+    expect(readGrilling({ messages }).currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
+  });
+
+  it("réunit à la série en cours une série qui suit la discussion, la question reposée gardant sa discussion", () => {
+    // series-4 repose Q19 après sa discussion : elle remplace Q19, à sa place, sans fermer la série.
+    const messages = [series, discussing("817", 19, "et Flux ?"), agent("927", fixture("series-4.assistant.txt"))];
+    const view = readGrilling({ messages });
+
+    expect(view.series.map((s) => s.id)).toEqual(["816", "927"]);
+    expect(view.currentSeries?.seriesIds).toEqual(["816", "927"]);
+    expect(view.currentSeries?.questions.map((q) => [q.number, q.seriesId])).toEqual([
+      [17, "816"],
+      [18, "816"],
+      [19, "927"],
+    ]);
+    expect(discussionOf(messages, 19)).toEqual([human("817", "et Flux ?")]);
+  });
+
+  it("cherche la question discutée dans toute la série en cours, séries réunies comprises", () => {
+    // thr_ghjixak8c6 : Q5 vient de la seconde série réunie, Q1 de la première.
+    const messages = [
+      agent("71", ghj1),
+      agent("72", ghj2),
+      human("73", "Sur Q5, pas encore une réponse : pourquoi ?"),
+      agent("74", "Parce que."),
+      human("75", "Sur Q1, pas encore une réponse : et ici ?"),
+    ];
+
+    expect(readGrilling({ messages }).currentSeries?.seriesIds).toEqual(["71", "72"]);
+    expect(discussionOf(messages, 5)).toEqual([human("73", "pourquoi ?"), agent("74", "Parce que.")]);
+    expect(discussionOf(messages, 1)).toEqual([human("75", "et ici ?")]);
+  });
+
+  it("donne à la question reposée sous un autre numéro, par son titre, la discussion de celle qu'elle remplace", () => {
+    // Q5 reprend le titre de Q3 : elle la remplace, et un « Sur Q3 » ne trouve plus de question.
+    const reposed = ghj2.replace("**Construire ou installer**", "**Terme : Ticket ou Issue**");
+    const messages = [
+      agent("71", ghj1),
+      human("72", "Sur Q3, pas encore une réponse : pourquoi ?"),
+      agent("73", reposed),
+      human("74", "Sur Q3, pas encore une réponse : et encore ?"),
+      agent("75", "Q3 n'est plus."),
+    ];
+
+    expect(readGrilling({ messages }).currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 5, 4]);
+    expect(discussionOf(messages, 5)).toEqual([human("72", "pourquoi ?")]);
+  });
+
+  it("ne ferme pas la série sur un « Sur Qn » dont Qn est absente de la série, sans le rattacher à aucune question", () => {
+    const view = readGrilling({
+      messages: [series, human("817", "Sur Q4, pas encore une réponse : pourquoi ?"), agent("818", "Parce que.")],
+      unsentAnswers: { "816": { Q17: { kind: "yes" } } },
+    });
+
+    expect(view.currentSeries?.seriesIds).toEqual(["816"]);
+    expect(view.currentSeries?.questions[0]?.unsentAnswer).toEqual({ kind: "yes" });
+    expect(view.currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
+  });
+
+  it("lit comme un message de réponse un message dont le préfixe n'ouvre pas le message", () => {
+    const view = readGrilling({
+      messages: [series, human("817", "Q17 : oui. Sur Q18, pas encore une réponse : pourquoi ?")],
+    });
+
+    expect(view.currentSeries).toBeNull();
+  });
+});
