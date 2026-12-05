@@ -38,4 +38,4 @@ Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est p
 
 Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain ou à la prochaine série, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
 
-Un message de discussion ne ferme pas la série en cours : une série qui le suit la rejoint. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
+Un message de discussion ne ferme pas la série en cours, même quand sa question n'y figure pas : une série qui le suit la rejoint. Quand sa question n'y figure pas, ni lui ni les messages de l'agent qui le suivent n'appartiennent à une question. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
