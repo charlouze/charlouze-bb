@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Markdown, definePluginApp, useBbContext, useComposer, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
+import { sendText } from "./composer";
 import type { rpcContract } from "./server";
 import { questionKey, type Answer, type CurrentSeries, type CurrentSeriesQuestion, type GrillingView } from "./grilling/reader";
 import { Button } from "@/components/ui/button";
@@ -61,18 +62,19 @@ function SeriesBanner() {
     }
   };
 
-  const send = async () => {
+  /** Envoie `text` tel quel par le composer, puis `after` une fois le message parti. */
+  const submit = async (text: string, after?: () => Promise<unknown>) => {
     setSending(true);
     try {
-      composer.replace({ text: series.answerMessage, mentions: [] });
-      await composer.submit();
-      await rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds });
+      await sendText(composer, text);
+      await after?.();
     } catch (cause) {
       reportError(cause);
     } finally {
       setSending(false);
     }
   };
+  const send = () => submit(series.answerMessage, () => rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds }));
 
   return (
     // Toute la carte défile, actions comprises : sur mobile, elle ne dépasse pas l'écran.
