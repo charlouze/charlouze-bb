@@ -668,6 +668,20 @@ describe("revenir sur une décision réglée", () => {
     expect(settled.map((d) => d.number)).toEqual([17]);
   });
 
+  // series-4 ne pose que Q19 : la discussion de Q4 vise une question absente de la série en cours.
+  it.each([
+    ["présente dans", "Sur Q19, pas encore une réponse : pourquoi ?"],
+    ["absente de", "Sur Q4, pas encore une réponse : pourquoi ?"],
+  ])("remplace la réponse par une ligne d'un message de discussion d'une question %s la série en cours", (_, opening) => {
+    const messages = [...answered, agent("927", fixture("series-4.assistant.txt")), human("930", `${opening}\nJe reviens sur Q18 : non`)];
+
+    expect(readGrilling({ messages }).currentSeries).not.toBeNull();
+    expect(settledOf(messages).map((d) => [d.number, d.answer])).toEqual([
+      [17, expect.stringMatching(/^sinon simplement plugin/)],
+      [18, "non"],
+    ]);
+  });
+
   it.each([
     ["une question sans décision réglée", "Je reviens sur Q19 : oui"],
     ["une ligne sans réponse", "Je reviens sur Q18 :"],

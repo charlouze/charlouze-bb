@@ -1,9 +1,18 @@
 // L'app du plugin Grilling : la série en cours, en bannière au-dessus du composer, et l'onglet Grilling du panneau du thread.
 // Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Markdown, definePluginApp, useBbContext, useComposer, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  Markdown,
+  definePluginApp,
+  experimental_useAppPanel,
+  useBbContext,
+  useComposer,
+  useRealtime,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
+import { sendText } from "./composer";
 import type { rpcContract } from "./server";
 import {
   questionKey,
@@ -76,8 +85,7 @@ function SeriesBanner() {
   const submit = async (text: string, after?: () => Promise<unknown>) => {
     setSending(true);
     try {
-      composer.replace({ text, mentions: [] });
-      await composer.submit();
+      await sendText(composer, text);
       await after?.();
     } catch (cause) {
       reportError(cause);
@@ -92,23 +100,25 @@ function SeriesBanner() {
     <div className="flex max-h-[min(60dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm">
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
-      <Discussion key={`${question.seriesId}/${question.number}`} question={question} />
-      <SuggestedSubQuestions
-        question={question}
-        disabled={sending}
-        onChoose={(suggested) => void submit(suggested.message)}
-      />
-      <AnswerForm
-        key={`${question.seriesId}/${question.number}`}
-        question={question}
-        onAnswer={(value) => void answer(value)}
-        discussing={discussing === question.number}
-        onDiscuss={() => {
-          composer.replace({ text: question.discussionPrefix, mentions: [] });
-          composer.focus();
-          setDiscussing(question.number);
-        }}
-      />
+      {/* Une seule clé pour tout ce qui tient à la question : deux frères de même clé laisseraient l'ancien à l'écran. */}
+      <Fragment key={`${question.seriesId}/${question.number}`}>
+        <Discussion question={question} />
+        <SuggestedSubQuestions
+          question={question}
+          disabled={sending}
+          onChoose={(suggested) => void submit(suggested.message)}
+        />
+        <AnswerForm
+          question={question}
+          onAnswer={(value) => void answer(value)}
+          discussing={discussing === question.number}
+          onDiscuss={() => {
+            composer.replace({ text: question.discussionPrefix, mentions: [] });
+            composer.focus();
+            setDiscussing(question.number);
+          }}
+        />
+      </Fragment>
       <SendBar series={series} sending={sending} onSend={() => void send()} />
     </div>
   );
@@ -316,9 +326,13 @@ function GrillingTab({ threadId }: { threadId: string }) {
   );
 }
 
-/** Réglé : choisir une décision pré-remplit le composer du texte que donne la vue, sans l'envoyer (D19). */
+/**
+ * Réglé : choisir une décision pré-remplit le composer du texte que donne la vue, sans l'envoyer (D19), et, sur mobile,
+ * ferme le panneau pour le montrer.
+ */
 function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
   const composer = useComposer();
+  const panel = experimental_useAppPanel();
   return (
     <TabSectionList title="Réglé">
       {decisions.map((decision) => (
@@ -327,6 +341,8 @@ function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
             type="button"
             onClick={() => {
               composer.replace({ text: decision.revisitPrefix, mentions: [] });
+              // Sur mobile, le panneau couvre le thread : le fermer met le composer sous les yeux (même seuil que max-md).
+              if (window.matchMedia("(width < 48rem)").matches) panel.close();
               composer.focus();
             }}
             title={`Revenir sur ${questionKey(decision.number)}`}

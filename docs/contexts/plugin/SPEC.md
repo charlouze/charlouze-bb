@@ -16,7 +16,7 @@ Un message de l'agent est une série quand il se découpe entièrement au format
 
 Une question commence à une ligne `❓ **Qn`. Ce qui suit le numéro jusqu'à la fin de son gras, ou en italique juste après, est une annotation, montrée en tête du corps : `❓ **Qn (à préciser)**`, `❓ **Qn** *(sans réponse)*`. Le titre est le segment en gras qui suit le tiret ; les deux-points après lui sont facultatifs. Le corps va jusqu'à la recommandation. Un texte entre `---` et la question suivante est ignoré. Chaque question garde un titre, un corps et une recommandation non vides, et deux questions restent séparées par `---`.
 
-Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès que quelque chose le suit dans le thread : un autre message, un appel d'outil, l'activité d'un sous-agent. Seul le message en cours d'écriture, le dernier élément du thread, n'ouvre pas de série tant que l'agent travaille.
+Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'un élément le suit dans le thread : un autre message, un appel d'outil, une délégation à un sous-agent. Ce que fait un sous-agent sous sa délégation n'est pas un élément du thread : un sous-agent en arrière-plan ne termine pas le message que l'agent écrit. Seul le message en cours d'écriture, le dernier élément du thread, n'ouvre pas de série tant que l'agent travaille.
 
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
 
@@ -48,7 +48,7 @@ Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est p
 
 Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain ou à la prochaine série, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
 
-Un message de discussion ne ferme pas la série en cours : une série qui le suit la rejoint. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
+Un message de discussion ne ferme pas la série en cours, même quand sa question n'y figure pas : une série qui le suit la rejoint. Quand sa question n'y figure pas, ni lui ni les messages de l'agent qui le suivent n'appartiennent à une question. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
 
 L'écran d'une question montre ses sous-questions suggérées, quand le fichier d'état en donne, sauf celles dont le texte est déjà parti dans sa discussion. En choisir une envoie un message de discussion de cette question qui la reprend.
 
