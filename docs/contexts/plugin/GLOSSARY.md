@@ -41,6 +41,11 @@ _Code_: `answer`
 La réponse qui reporte une question, que l'agent reposera.
 _Code_: `deferred`, « en suspens » dans l'interface
 
+**Décision réglée** :
+Une question qui a une réponse autre que « en suspens ».
+_Avoid_: validé
+_Code_: `settled`, « Réglé » dans l'interface
+
 **Série en cours** :
 Les dernières séries d'un grilling, qui se suivent sans message de réponse entre elles, tant que l'humain n'y a pas répondu.
 _Code_: `currentSeries`, « Série en cours » dans l'interface

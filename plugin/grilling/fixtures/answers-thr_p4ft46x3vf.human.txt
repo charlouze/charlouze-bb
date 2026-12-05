@@ -1,0 +1,15 @@
+> **Q1** - **Destination**
+
+j'aurais dis un ou plusieurs tickets destiné à devenir des specs de changement par la suite pour construire le plugin bb
+> **Q2** - **La friction à résoudre**
+
+j'ai pas la réponse à cette question car je n'ai jamais essayé mais il parait que dans BB, on peut construire son IDE parfait pour coller à sa façon de bosser...
+> **Q3** - **Rapport avec charlouze-skills**
+
+il n'a pas besoin d'être complété mais mis en lumière pour une expérience utilisateur au top dans un logiciel conçu pour !
+> **Q4** - **Public**
+
+yes
+> **Q5** - **Provider**
+
+pour le moment ouais !

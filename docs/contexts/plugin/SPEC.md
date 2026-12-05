@@ -18,7 +18,13 @@ Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'un él�
 
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
 
+Une question d'une série suivante qui porte le même titre qu'une question sans décision réglée d'une série déjà répondue la remplace. Dans la série en cours, c'est la règle de remplacement des Réponses qui vaut.
+
 ### Réponses
+
+Une question a pour réponse, dans le premier message de l'humain qui suit sa série, hors message de discussion, le texte qui suit son numéro en début de ligne : le reste de cette ligne, ou les lignes suivantes jusqu'au prochain numéro. Le numéro peut s'écrire seul, `Q4`, en gras ou en citation.
+
+Une question est une décision réglée quand elle a une réponse qui n'est pas « en suspens ». Un message de l'humain dont une ligne commence par « Je reviens sur Qn » remplace la réponse de cette décision réglée.
 
 Les séries de l'agent qui se suivent sans message de réponse entre elles forment la série en cours, jusqu'à son message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place.
 
@@ -39,3 +45,11 @@ Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est p
 Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain ou à la prochaine série, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
 
 Un message de discussion ne ferme pas la série en cours, même quand sa question n'y figure pas : une série qui le suit la rejoint. Quand sa question n'y figure pas, ni lui ni les messages de l'agent qui le suivent n'appartiennent à une question. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
+
+### Onglet Grilling
+
+L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
+
+Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée pré-remplit le composer de « Je reviens sur Qn : », sans l'envoyer.
+
+Série en cours montre les questions de la série en cours qui ont une réponse pas encore envoyée, avec cette réponse.

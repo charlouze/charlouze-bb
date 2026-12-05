@@ -1,0 +1,9 @@
+> **Q1**
+
+ok
+> **Q2**
+
+dans le déroulé, on a les point qui viennent un par un et qui sont analysé par l'ia au fur et à mesure... pour afficher la pile et passer d'un point à un autre, il faut envisager de nouvelle feat ou alors faire lire les points par le plugin BB... je pense qu'il pourrait lire pour afficher le sidepanel sur la pile et ensuite on pourrait ajouter une commande dans le plugin claude qui, lorsque l'on est en guided review, permet de switch vers un point d'attention différent
+> **Q3**
+
+aujourd'hui effectivement un petit /guided-review qui lance le truc mais demain, on pourrait surtout imaginé avoir nos liste de change spec dans un genre de kanban et on voit l'état de chaque avec des bouton pour lancere les actions du flow (le flow décrit dans charlouze-skills)
