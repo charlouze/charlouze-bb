@@ -2,7 +2,15 @@
 // Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Markdown, definePluginApp, useBbContext, useComposer, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  Markdown,
+  definePluginApp,
+  experimental_useAppPanel,
+  useBbContext,
+  useComposer,
+  useRealtime,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
 import type { rpcContract } from "./server";
 import {
@@ -268,9 +276,13 @@ function GrillingTab({ threadId }: { threadId: string }) {
   );
 }
 
-/** Réglé : choisir une décision pré-remplit le composer du texte que donne la vue, sans l'envoyer (D19). */
+/**
+ * Réglé : choisir une décision pré-remplit le composer du texte que donne la vue, sans l'envoyer (D19), et, sur mobile,
+ * ferme le panneau pour le montrer.
+ */
 function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
   const composer = useComposer();
+  const panel = experimental_useAppPanel();
   return (
     <TabSectionList title="Réglé">
       {decisions.map((decision) => (
@@ -279,6 +291,8 @@ function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
             type="button"
             onClick={() => {
               composer.replace({ text: decision.revisitPrefix, mentions: [] });
+              // Sur mobile, le panneau couvre le thread : le fermer met le composer sous les yeux (même seuil que max-md).
+              if (window.matchMedia("(width < 48rem)").matches) panel.close();
               composer.focus();
             }}
             title={`Revenir sur ${questionKey(decision.number)}`}
