@@ -1,6 +1,6 @@
 // L'app du plugin Grilling : la série en cours, en bannière au-dessus du composer, et l'onglet Grilling du panneau du thread.
 // Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   Markdown,
@@ -12,6 +12,7 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
+import { sendText } from "./composer";
 import type { rpcContract } from "./server";
 import {
   questionKey,
@@ -76,36 +77,39 @@ function SeriesBanner() {
     }
   };
 
-  const send = async () => {
+  /** Envoie `text` tel quel par le composer, puis `after` une fois le message parti. */
+  const submit = async (text: string, after?: () => Promise<unknown>) => {
     setSending(true);
     try {
-      composer.replace({ text: series.answerMessage, mentions: [] });
-      await composer.submit();
-      await rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds });
+      await sendText(composer, text);
+      await after?.();
     } catch (cause) {
       reportError(cause);
     } finally {
       setSending(false);
     }
   };
+  const send = () => submit(series.answerMessage, () => rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds }));
 
   return (
     // Toute la carte défile, actions comprises : sur mobile, elle ne dépasse pas l'écran.
     <div className="flex max-h-[min(60dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm">
       <SeriesNav series={series} current={question.number} onSelect={setSelected} />
       <QuestionCard question={question} />
-      <Discussion key={`${question.seriesId}/${question.number}`} question={question} />
-      <AnswerForm
-        key={`${question.seriesId}/${question.number}`}
-        question={question}
-        onAnswer={(value) => void answer(value)}
-        discussing={discussing === question.number}
-        onDiscuss={() => {
-          composer.replace({ text: question.discussionPrefix, mentions: [] });
-          composer.focus();
-          setDiscussing(question.number);
-        }}
-      />
+      {/* Une seule clé pour tout ce qui tient à la question : deux frères de même clé laisseraient l'ancien à l'écran. */}
+      <Fragment key={`${question.seriesId}/${question.number}`}>
+        <Discussion question={question} />
+        <AnswerForm
+          question={question}
+          onAnswer={(value) => void answer(value)}
+          discussing={discussing === question.number}
+          onDiscuss={() => {
+            composer.replace({ text: question.discussionPrefix, mentions: [] });
+            composer.focus();
+            setDiscussing(question.number);
+          }}
+        />
+      </Fragment>
       <SendBar series={series} sending={sending} onSend={() => void send()} />
     </div>
   );

@@ -49,19 +49,18 @@ function toMessages(rows: ConversationRow[]): ThreadMessage[] {
   });
 }
 
-/** Le début le plus récent d'une ligne et de ses lignes filles, celles d'un sous-agent comprises. */
-const lastStart = (row: ConversationRow): number =>
-  Math.max(row.sourceSeqStart ?? -Infinity, ...(row.childRows ?? []).map(lastStart));
+const startOf = (row: ConversationRow): number => row.sourceSeqStart ?? -Infinity;
 
 /**
  * Les messages terminés du thread : tous, sauf celui que l'agent écrit encore.
- * Un message est terminé dès que quelque chose le suit dans le thread, à toute profondeur, sous-agents compris :
- * tant que l'agent travaille, seul le dernier élément commencé du thread, s'il est un message de l'agent, est en cours d'écriture.
+ * Un message est terminé dès qu'un élément de premier niveau le suit dans le thread : message, appel d'outil, délégation.
+ * Les lignes filles d'une délégation ne comptent pas : un sous-agent en arrière-plan ne termine pas le message en cours.
+ * Tant que l'agent travaille, seul le dernier élément commencé du thread, s'il est un message de l'agent, est en cours d'écriture.
  */
 export function finishedMessages(rows: ConversationRow[], agentWorking: boolean): ThreadMessage[] {
   // À égalité, la dernière ligne l'emporte : sans début connu, c'est la dernière du timeline.
   const latest = agentWorking
-    ? rows.reduce<ConversationRow | undefined>((a, b) => (a === undefined || lastStart(b) >= lastStart(a) ? b : a), undefined)
+    ? rows.reduce<ConversationRow | undefined>((a, b) => (a === undefined || startOf(b) >= startOf(a) ? b : a), undefined)
     : undefined;
   const writing = latest?.kind === "conversation" && latest.role === "assistant" ? latest : undefined;
   return toMessages(rows.filter((row) => row !== writing));
