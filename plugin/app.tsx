@@ -17,6 +17,7 @@ import { grillingTab, useClosePanelOverThread, useOpenQuestion, useQuestionTarge
 import { useVisibleMaxHeight } from "./visible-height";
 import type { rpcContract } from "./server";
 import {
+  discussionMessage,
   questionKey,
   revisitMessage,
   type Adr,
@@ -341,14 +342,8 @@ function GrillingTab({ threadId }: { threadId: string }) {
  * la bannière seulement.
  */
 function QuestionScreen({ question, onBack }: { question: CurrentSeriesQuestion; onBack: () => void }) {
-  const composer = useComposer();
-  const closePanelOverThread = useClosePanelOverThread();
-  const { sending, submit } = useSubmit();
-  const discuss = () => {
-    composer.replace({ text: question.discussionPrefix, mentions: [] });
-    closePanelOverThread();
-    composer.focus();
-  };
+  const submitter = useSubmit();
+  // Le panneau reste ouvert, sur téléphone aussi : la réponse de l'agent arrive dans la discussion (D6, D8).
   return (
     <div className="flex flex-col gap-3 text-sm">
       <Button type="button" variant="ghost" size="sm" className="self-start" onClick={onBack}>
@@ -356,15 +351,17 @@ function QuestionScreen({ question, onBack }: { question: CurrentSeriesQuestion;
       </Button>
       <QuestionCard question={question} withBody />
       <Discussion question={question} />
-      <SuggestedSubQuestions question={question} disabled={sending} onChoose={(suggested) => void submit(suggested.message)} />
-      <Button
-        type="button"
-        variant="outline"
-        className="self-start"
-        onClick={discuss}
-      >
-        Discuter
-      </Button>
+      <SuggestedSubQuestions
+        question={question}
+        disabled={submitter.sending}
+        onChoose={(suggested) => void submitter.submit(suggested.message)}
+      />
+      <MessageForm
+        submitter={submitter}
+        label={`Discuter de ${questionKey(question.number)}`}
+        placeholder="Discuter de la question…"
+        compose={(text) => discussionMessage(question.number, text)}
+      />
     </div>
   );
 }
@@ -396,39 +393,70 @@ function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
 }
 
 /**
- * Le champ d'un retour sur la décision `number` : son envoi passe par le composer, qui garde le brouillon de l'humain,
- * puis, quand le panneau couvre le thread, le ferme pour lire la réponse dans le chat (D10).
+ * Le champ d'un retour sur la décision `number` : une fois le message parti, quand le panneau couvre le thread, il le
+ * ferme pour lire la réponse dans le chat (D10).
  */
 function RevisitForm({ number, onSent }: { number: number; onSent: () => void }) {
-  const composer = useComposer();
   const closePanelOverThread = useClosePanelOverThread();
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (text.trim() === "") return;
-    setSending(true);
-    try {
-      await sendText(composer, revisitMessage(number, text));
-      onSent();
-      closePanelOverThread();
-    } catch (cause) {
-      reportError(cause);
-    } finally {
-      setSending(false);
-    }
-  };
   return (
-    <form className="flex items-center gap-2 px-2 py-1" onSubmit={(event) => void submit(event)}>
+    <MessageForm
+      autoFocus
+      label={`Retour sur ${questionKey(number)}`}
+      placeholder="Ta nouvelle réponse…"
+      compose={(text) => revisitMessage(number, text)}
+      onSent={() => {
+        onSent();
+        closePanelOverThread();
+      }}
+    />
+  );
+}
+
+/**
+ * Un champ dont l'envoi part comme un message ordinaire du thread, composé par la vue : il passe par le composer, qui
+ * garde le brouillon de l'humain, puis se vide.
+ */
+function MessageForm({
+  label,
+  placeholder,
+  compose,
+  onSent,
+  autoFocus = false,
+  submitter,
+}: {
+  label: string;
+  placeholder: string;
+  compose: (text: string) => string;
+  onSent?: () => void;
+  autoFocus?: boolean;
+  /** L'envoi partagé avec les autres envois de l'écran : deux envois à la fois se rendraient l'un l'autre comme brouillon. */
+  submitter?: ReturnType<typeof useSubmit>;
+}) {
+  const own = useSubmit();
+  const { sending, submit } = submitter ?? own;
+  const [text, setText] = useState("");
+  const empty = text.trim() === "";
+  return (
+    <form
+      className="flex items-center gap-2 px-2 py-1"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (empty) return;
+        void submit(compose(text), async () => {
+          setText("");
+          onSent?.();
+        });
+      }}
+    >
       <Input
-        autoFocus
+        autoFocus={autoFocus}
         value={text}
         onChange={(event) => setText(event.target.value)}
-        placeholder="Ta nouvelle réponse…"
+        placeholder={placeholder}
         className="min-w-0 flex-1"
-        aria-label={`Retour sur ${questionKey(number)}`}
+        aria-label={label}
       />
-      <Button type="submit" size="sm" disabled={sending || text.trim() === ""}>
+      <Button type="submit" size="sm" disabled={sending || empty}>
         Envoyer
       </Button>
     </form>

@@ -43,8 +43,6 @@ export interface CurrentSeriesQuestion extends Question {
   seriesId: string;
   /** La réponse non envoyée, ou `null` tant qu'il n'y en a pas : la question partira « en suspens ». */
   unsentAnswer: Answer | null;
-  /** Le texte dont « Discuter » pré-remplit le composer : le préfixe d'un message de discussion (D15). */
-  discussionPrefix: string;
   /**
    * La discussion de la question, dans l'ordre (D16) : chaque message de discussion, sans son préfixe,
    * suivi des messages de l'agent qui lui répondent.
@@ -236,7 +234,6 @@ export function readGrilling({ messages, unsentAnswers, stateFileContent }: Gril
         ...question,
         seriesId: added.id,
         unsentAnswer: stored[questionKey(question.number)] ?? null,
-        discussionPrefix: discussionPrefix(question.number),
         discussion: [],
       });
     }
@@ -331,8 +328,8 @@ function replaceAskedAgain(series: Series[], settled: SettledDecision[], asked: 
   }
 }
 
-/** Le préfixe d'un message de discussion de la question `number` (D15) ; `DISCUSSION_PREFIX` le reconnaît. */
-const discussionPrefix = (number: number) => `Sur ${questionKey(number)}, pas encore une réponse : `;
+/** Le message de discussion de la question `number`, composé du texte de son champ (D6) ; `DISCUSSION_PREFIX` le reconnaît. */
+export const discussionMessage = (number: number, text: string) => `Sur ${questionKey(number)}, pas encore une réponse : ${text}`;
 const DISCUSSION_PREFIX = /^\s*Sur Q(\d+), pas encore une réponse :\s*/;
 
 /**
@@ -391,7 +388,7 @@ function suggestedSubQuestions(question: QuestionBeingRead, stateFile: StateFile
   const sentTexts = new Set(question.discussion.filter((message) => message.author === "human").map((message) => message.text.trim()));
   return suggested
     .filter((text) => !sentTexts.has(text.trim()))
-    .map((text) => ({ text, message: `${question.discussionPrefix}${text}` }));
+    .map((text) => ({ text, message: discussionMessage(question.number, text) }));
 }
 
 /** La série en cours, une fois toutes ses questions lues : chacune y reçoit ses sous-questions suggérées. */

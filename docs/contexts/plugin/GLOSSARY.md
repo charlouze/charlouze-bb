@@ -80,6 +80,10 @@ _Code_: `currentSeries`, « Série en cours » dans l'interface
 Le message de l'humain qui répond à au moins une question de la série en cours, et la ferme.
 _Code_: `answerMessage`
 
+**Discussion** :
+Les messages de discussion d'une question et les messages de l'agent qui leur répondent.
+_Code_: `discussion`, « Discuter » dans l'interface
+
 **Message de discussion** :
 Un message de l'humain sur une question, qui n'y répond pas encore.
 _Avoid_: sous-conversation

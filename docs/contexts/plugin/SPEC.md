@@ -46,13 +46,12 @@ Le composer reste disponible pendant toute la série en cours.
 
 ### Discussion d'une question
 
-Depuis l'écran d'une question, l'humain ouvre sa discussion : le composer est pré-rempli de « Sur Qn, pas encore une réponse : », et le message envoyé ainsi est un message de discussion.
+L'écran d'une question a un champ de discussion. Son envoi part comme un message ordinaire du thread, « Sur Qn, pas encore une réponse : » suivi du texte, sans toucher au brouillon du composer, et ce message est un message de discussion.
 
 Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain ou à la prochaine série, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
-
 Un message de discussion ne ferme pas la série en cours, même quand sa question n'y figure pas : une série qui le suit la rejoint. Quand sa question n'y figure pas, ni lui ni les messages de l'agent qui le suivent n'appartiennent à une question. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
 
-L'écran d'une question montre ses sous-questions suggérées, quand le fichier d'état en donne, sauf celles dont le texte est déjà parti dans sa discussion. En choisir une envoie un message de discussion de cette question qui la reprend.
+L'écran d'une question montre ses sous-questions suggérées, quand le fichier d'état en donne, sauf celles dont le texte est déjà parti dans sa discussion. En choisir une envoie un message de discussion de cette question qui la reprend, sans toucher au brouillon du composer.
 
 ### Onglet Grilling
 

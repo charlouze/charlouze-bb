@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { readGrilling, revisitMessage, stateFileSchemaText, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
+import { discussionMessage, readGrilling, revisitMessage, stateFileSchemaText, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -389,21 +389,18 @@ describe("enregistrer une réponse non envoyée", () => {
 
 describe("discussion d'une question", () => {
   const series = agent("816", fixture("series-3.assistant.txt"));
-  /** Le message que l'humain envoie après avoir ouvert la discussion de `number` dans la bannière. */
-  const discussing = (id: string, number: number, text: string) => {
-    const question = readGrilling({ messages: [series] }).currentSeries!.questions.find((q) => q.number === number)!;
-    return human(id, `${question.discussionPrefix}${text}`);
-  };
+  /** Le message que l'humain envoie depuis le champ de discussion de `number`, dans l'écran de la question. */
+  const discussing = (id: string, number: number, text: string) => human(id, discussionMessage(number, text));
   const discussionOf = (messages: ThreadMessage[], number: number) =>
     readGrilling({ messages }).currentSeries?.questions.find((q) => q.number === number)?.discussion;
 
-  it("pré-remplit le composer de « Sur Qn, pas encore une réponse : »", () => {
-    const view = readGrilling({ messages: [series] });
+  it("compose le message « Sur Qn, pas encore une réponse : » suivi du texte du champ", () => {
+    expect(discussionMessage(18, "pourquoi un seul contexte ?")).toBe("Sur Q18, pas encore une réponse : pourquoi un seul contexte ?");
+  });
 
-    expect(view.currentSeries?.questions.map((q) => q.discussionPrefix)).toEqual([
-      "Sur Q17, pas encore une réponse : ",
-      "Sur Q18, pas encore une réponse : ",
-      "Sur Q19, pas encore une réponse : ",
+  it("relit le message composé comme un message de discussion de sa question, avec le texte du champ", () => {
+    expect(discussionOf([series, discussing("817", 18, "pourquoi un seul contexte ?")], 18)).toEqual([
+      human("817", "pourquoi un seul contexte ?"),
     ]);
   });
 
