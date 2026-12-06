@@ -148,8 +148,6 @@ export interface SettledDecision {
   title: string;
   /** La réponse lue dans le message de réponse, ou dans la dernière ligne « Je reviens sur Qn » qui la remplace. */
   answer: string;
-  /** Le texte dont choisir la décision pré-remplit le composer : « Je reviens sur Qn : » (D19). */
-  revisitPrefix: string;
 }
 
 /**
@@ -255,8 +253,8 @@ interface AnswerLine {
   answer: string;
 }
 
-/** Le préfixe dont choisir une décision réglée pré-remplit le composer (D19) ; `ANSWER_LINE` le reconnaît. */
-const revisitPrefix = (number: number) => `Je reviens sur ${questionKey(number)} : `;
+/** Le message d'un retour sur la décision réglée `number`, composé du texte de son champ (D10) ; `ANSWER_LINE` le reconnaît. */
+export const revisitMessage = (number: number, text: string) => `Je reviens sur ${questionKey(number)} : ${text}`;
 /** Les débuts de ligne `Qn` suivis d'un non-chiffre, après `>`, espaces et `**`, ou `Je reviens sur Qn` (D8, D9). */
 const ANSWER_LINE = /^(?:\s|>|\*\*)*([Jj]e reviens sur\s+)?Q(\d+)(?!\d)(.*)$/;
 /** Ce qui précède la réponse sur la ligne de son numéro : `**` fermant, un titre ` - **…**` et `:`. */
@@ -290,7 +288,7 @@ function settledDecisions(questions: QuestionBeingRead[], lines: AnswerLine[]): 
     const answer = answers.get(question.number) ?? "";
     if (!isSettled(answer)) return [];
     const { seriesId, number, title } = question;
-    return [{ seriesId, number, title, answer, revisitPrefix: revisitPrefix(number) }];
+    return [{ seriesId, number, title, answer }];
   });
 }
 

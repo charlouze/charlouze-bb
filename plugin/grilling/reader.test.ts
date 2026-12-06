@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { readGrilling, stateFileSchemaText, withUnsentAnswer, type ThreadMessage } from "./reader";
+import { readGrilling, revisitMessage, stateFileSchemaText, withUnsentAnswer, type ThreadMessage } from "./reader";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -647,14 +647,14 @@ describe("revenir sur une décision réglée", () => {
   const settledOf = (messages: ThreadMessage[]) =>
     readGrilling({ messages }).tab.flatMap((section) => (section.kind === "settled" ? section.decisions : []));
 
-  it("pré-remplit le composer de « Je reviens sur Qn : »", () => {
-    expect(settledOf(answered).map((d) => d.revisitPrefix)).toEqual(["Je reviens sur Q17 : ", "Je reviens sur Q18 : "]);
+  it("compose le message « Je reviens sur Qn : » suivi du texte du champ", () => {
+    expect(revisitMessage(18, "non, deux contextes")).toBe("Je reviens sur Q18 : non, deux contextes");
   });
 
-  it("remplace la réponse par celle du message composé à partir du pré-remplissage", () => {
-    const prefix = settledOf(answered)[1]!.revisitPrefix;
+  it("remplace la réponse par celle du message composé", () => {
+    const { number } = settledOf(answered)[1]!;
 
-    const settled = settledOf([...answered, agent("822", "Noté."), human("823", `Un mot d'abord.\n${prefix}non, deux contextes`)]);
+    const settled = settledOf([...answered, agent("822", "Noté."), human("823", `Un mot d'abord.\n${revisitMessage(number, "non, deux contextes")}`)]);
 
     expect(settled.map((d) => [d.number, d.answer])).toEqual([
       [17, expect.stringMatching(/^sinon simplement plugin/)],

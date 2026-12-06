@@ -56,7 +56,9 @@ L'écran d'une question montre ses sous-questions suggérées, quand le fichier 
 
 L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
 
-Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée pré-remplit le composer de « Je reviens sur Qn : », sans l'envoyer.
+Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
+
+Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision.
 
 Série en cours montre les questions de la série en cours qui ont une réponse pas encore envoyée, avec cette réponse.
 

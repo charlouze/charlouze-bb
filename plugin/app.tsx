@@ -16,6 +16,7 @@ import { sendText } from "./composer";
 import type { rpcContract } from "./server";
 import {
   questionKey,
+  revisitMessage,
   type Adr,
   type Answer,
   type CurrentSeries,
@@ -333,33 +334,70 @@ function GrillingTab({ threadId }: { threadId: string }) {
   );
 }
 
-/**
- * Réglé : choisir une décision pré-remplit le composer du texte que donne la vue, sans l'envoyer (D19), et, sur mobile,
- * ferme le panneau pour le montrer.
- */
+/** Réglé : choisir une décision ouvre sous elle le champ d'un retour sur cette décision (D10). */
 function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
-  const composer = useComposer();
-  const panel = experimental_useAppPanel();
+  const [openKey, setOpenKey] = useState<string | null>(null);
   return (
     <TabSectionList title="Réglé">
-      {decisions.map((decision) => (
-        <li key={`${decision.seriesId}/${decision.number}`}>
-          <button
-            type="button"
-            onClick={() => {
-              composer.replace({ text: decision.revisitPrefix, mentions: [] });
-              // Sur mobile, le panneau couvre le thread : le fermer met le composer sous les yeux (même seuil que max-md).
-              if (window.matchMedia("(width < 48rem)").matches) panel.close();
-              composer.focus();
-            }}
-            title={`Revenir sur ${questionKey(decision.number)}`}
-            className="w-full rounded-md px-2 py-1 text-left hover:bg-muted"
-          >
-            <TabEntry number={decision.number} title={decision.title} answer={decision.answer} />
-          </button>
-        </li>
-      ))}
+      {decisions.map((decision) => {
+        const key = `${decision.seriesId}/${decision.number}`;
+        return (
+          <li key={key}>
+            <button
+              type="button"
+              onClick={() => setOpenKey(openKey === key ? null : key)}
+              aria-expanded={openKey === key}
+              title={`Revenir sur ${questionKey(decision.number)}`}
+              className="w-full rounded-md px-2 py-1 text-left hover:bg-muted"
+            >
+              <TabEntry number={decision.number} title={decision.title} answer={decision.answer} />
+            </button>
+            {openKey === key && <RevisitForm number={decision.number} onSent={() => setOpenKey(null)} />}
+          </li>
+        );
+      })}
     </TabSectionList>
+  );
+}
+
+/**
+ * Le champ d'un retour sur la décision `number` : son envoi passe par le composer, qui garde le brouillon de l'humain,
+ * puis, quand le panneau couvre le thread, le ferme pour lire la réponse dans le chat (D10).
+ */
+function RevisitForm({ number, onSent }: { number: number; onSent: () => void }) {
+  const composer = useComposer();
+  const panel = experimental_useAppPanel();
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (text.trim() === "") return;
+    setSending(true);
+    try {
+      await sendText(composer, revisitMessage(number, text));
+      onSent();
+      // Sous ce seuil (celui de max-md), le panneau couvre le thread.
+      if (window.matchMedia("(width < 48rem)").matches) panel.close();
+    } catch (cause) {
+      reportError(cause);
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <form className="flex items-center gap-2 px-2 py-1" onSubmit={(event) => void submit(event)}>
+      <Input
+        autoFocus
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        placeholder="Ta nouvelle réponse…"
+        className="min-w-0 flex-1"
+        aria-label={`Retour sur ${questionKey(number)}`}
+      />
+      <Button type="submit" size="sm" disabled={sending || text.trim() === ""}>
+        Envoyer
+      </Button>
+    </form>
   );
 }
 
