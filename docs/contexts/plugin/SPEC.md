@@ -26,7 +26,9 @@ Le plugin demande à l'agent de tout thread claude-code, quand il mène un grill
 
 ### Réponses
 
-Une question a pour réponse, dans le premier message de l'humain qui suit sa série, hors message de discussion, le texte qui suit son numéro en début de ligne : le reste de cette ligne, ou les lignes suivantes jusqu'au prochain numéro. Le numéro peut s'écrire seul, `Q4`, en gras ou en citation.
+Le message de réponse de la série en cours est le premier message de l'humain qui suit l'une de ses séries, hors message de discussion, et dont une ligne commence par le numéro de l'une de ses questions. Un autre message de l'humain ne la ferme pas.
+
+Une question a pour réponse, dans le message de réponse de sa série, le texte qui suit son numéro en début de ligne : le reste de cette ligne, ou les lignes suivantes jusqu'au prochain numéro. Le numéro peut s'écrire seul, `Q4`, en gras ou en citation.
 
 Une question est une décision réglée quand elle a une réponse qui n'est pas « en suspens ». Un message de l'humain dont une ligne commence par « Je reviens sur Qn » remplace la réponse de cette décision réglée.
 
@@ -38,7 +40,7 @@ L'humain répond à une question de la série en cours par « Oui », qui accept
 
 « Envoyer la série » envoie un seul message ordinaire, une ligne par question de la série dans son ordre, au format `Qn : <réponse>`, « Oui » s'écrivant `oui`. Une question sans réponse y part « en suspens ». L'envoi est possible dès qu'une question a une réponse, et le bouton indique combien en ont une.
 
-Les réponses données et pas encore envoyées sont conservées pour le thread, rechargement, changement de thread et arrivée d'une série suivante compris, jusqu'à l'envoi de la série. Une question remplacée perd la réponse donnée à celle qu'elle remplace.
+Les réponses données et pas encore envoyées sont conservées pour le thread, rechargement, changement de thread, message de l'humain qui n'est pas un message de réponse et arrivée d'une série suivante compris, jusqu'à l'envoi de la série. Une question remplacée perd la réponse donnée à celle qu'elle remplace.
 
 Le composer reste disponible pendant toute la série en cours.
 

@@ -225,6 +225,32 @@ describe("série en cours", () => {
     expect(view.currentSeries?.seriesIds).toEqual(["20"]);
   });
 
+  it("reste en cours après un message de l'humain qui ne répond à aucune de ses questions, avec ses réponses non envoyées", () => {
+    const view = readGrilling({
+      messages: [agent("816", fixture("series-3.assistant.txt")), human("817", "Fais-moi un résumé, avec Q4 en tête.")],
+      unsentAnswers: { "816": { Q17: { kind: "yes" } } },
+    });
+
+    expect(view.currentSeries?.seriesIds).toEqual(["816"]);
+    expect(view.currentSeries?.questions[0]?.unsentAnswer).toEqual({ kind: "yes" });
+  });
+
+  it("prend fin sur une ligne `Qn` tapée à la main", () => {
+    const view = readGrilling({
+      messages: [agent("816", fixture("series-3.assistant.txt")), human("817", "Un mot d'abord.\nQ18 : non")],
+    });
+
+    expect(view.currentSeries).toBeNull();
+  });
+
+  it("réunit à la série en cours une série posée après un message de l'humain qui n'y répond pas", () => {
+    const view = readGrilling({
+      messages: [agent("10", ghj1), human("15", "Fais-moi un résumé."), agent("16", "Voici le résumé."), agent("20", ghj2)],
+    });
+
+    expect(view.currentSeries?.seriesIds).toEqual(["10", "20"]);
+  });
+
   it("est la dernière série du thread", () => {
     const view = readGrilling({
       messages: [
@@ -409,6 +435,19 @@ describe("discussion d'une question", () => {
     });
 
     expect(view.currentSeries).toBeNull();
+  });
+
+  it("prend fin, sans fermer la série, sur un message de l'humain qui ne répond à aucune question", () => {
+    const messages = [
+      series,
+      discussing("817", 18, "pourquoi ?"),
+      agent("818", "Parce que."),
+      human("819", "Fais-moi un résumé."),
+      agent("820", "Voici le résumé."),
+    ];
+
+    expect(readGrilling({ messages }).currentSeries?.seriesIds).toEqual(["816"]);
+    expect(discussionOf(messages, 18)).toEqual([human("817", "pourquoi ?"), agent("818", "Parce que.")]);
   });
 
   it("repart de zéro avec une nouvelle série", () => {
@@ -666,6 +705,18 @@ describe("revenir sur une décision réglée", () => {
     const settled = settledOf([...answered, human("823", "Je reviens sur Q18 : en suspens")]);
 
     expect(settled.map((d) => d.number)).toEqual([17]);
+  });
+
+  it("remplace la réponse sans fermer la série en cours, avec un message fait de la seule ligne « Je reviens sur Qn »", () => {
+    const messages = [...answered, agent("927", fixture("series-4.assistant.txt")), human("930", "Je reviens sur Q18 : non")];
+    const view = readGrilling({ messages, unsentAnswers: { "927": { Q19: { kind: "yes" } } } });
+
+    expect(view.currentSeries?.seriesIds).toEqual(["927"]);
+    expect(view.currentSeries?.questions[0]?.unsentAnswer).toEqual({ kind: "yes" });
+    expect(settledOf(messages).map((d) => [d.number, d.answer])).toEqual([
+      [17, expect.stringMatching(/^sinon simplement plugin/)],
+      [18, "non"],
+    ]);
   });
 
   // series-4 ne pose que Q19 : la discussion de Q4 vise une question absente de la série en cours.

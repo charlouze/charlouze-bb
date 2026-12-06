@@ -174,11 +174,13 @@ export interface GrillingView {
 }
 
 /**
- * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5 à D9, D12, D16 à D23).
+ * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5 à D9, D12, D16 à D23 de #13 ; D2 de #34).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
  * Les séries qui se suivent sans message de réponse entre elles forment la série en cours. Son message de réponse est
- * le premier message de l'humain qui suit l'une d'elles sans s'ouvrir sur le préfixe d'un message de discussion :
- * les réponses à toutes ses questions y sont lues, et `currentSeries` vaut alors `null`. Un message de discussion d'une
+ * le premier message de l'humain qui suit l'une d'elles sans s'ouvrir sur le préfixe d'un message de discussion, et dont
+ * une ligne de réponse, hors « Je reviens sur Qn », porte le numéro de l'une de ses questions : les réponses à toutes
+ * ses questions y sont lues, et `currentSeries` vaut alors `null`. Un autre message de l'humain ne la ferme pas, mais
+ * ses lignes « Je reviens sur Qn » s'appliquent et il clôt la discussion ouverte. Un message de discussion d'une
  * question absente de la série en cours ne la ferme pas, mais n'est rattaché à aucune question, ni les messages de
  * l'agent qui le suivent.
  */
@@ -195,12 +197,15 @@ export function readGrilling({ messages, unsentAnswers, stateFileContent }: Gril
     if (message.author === "human") {
       const lines = answerLines(message.text);
       const number = seriesIds.length === 0 ? undefined : discussionMessageQuestion(message.text);
+      const isAnswerMessage = number === undefined && answersCurrentSeries(lines, questions);
       // Le message de réponse règle avant qu'une ligne « Je reviens sur Qn » du même message vise ce qu'il règle.
-      if (number === undefined) settled.push(...settledDecisions(questions, lines));
+      if (isAnswerMessage) settled.push(...settledDecisions(questions, lines));
       applyRevisits(settled, lines);
-      if (number === undefined) {
+      if (isAnswerMessage) {
         seriesIds = [];
         questions = [];
+      }
+      if (number === undefined) {
         openDiscussion = null;
         continue;
       }
@@ -344,6 +349,13 @@ export function withUnsentAnswer(
 ): Record<string, Record<string, Answer>> {
   return { [seriesId]: { ...storedAnswers(stored, seriesId), [questionKey(number)]: answer } };
 }
+
+/**
+ * Vrai quand une ligne de réponse, hors « Je reviens sur Qn », porte le numéro d'une question de la série en cours :
+ * hors message de discussion, le message est alors son message de réponse (D2 de #34).
+ */
+const answersCurrentSeries = (lines: AnswerLine[], questions: QuestionBeingRead[]) =>
+  lines.some((line) => !line.revisit && questions.some((q) => q.number === line.number));
 
 /**
  * Les clés à effacer pour oublier les réponses non envoyées de la série en cours, une fois envoyée.

@@ -34,7 +34,7 @@ La réponse que l'agent propose à une question, que « Oui » accepte.
 _Code_: `recommendation`
 
 **Réponse** :
-Ce que l'humain donne à une question : « Oui », une réponse libre, ou « en suspens ».
+Ce que l'humain donne à une question : « Oui », une réponse libre, ou « en suspens », que l'envoi donne aussi à une question restée sans réponse.
 _Code_: `answer`
 
 **En suspens** :
@@ -73,7 +73,7 @@ Les dernières séries d'un grilling, qui se suivent sans message de réponse en
 _Code_: `currentSeries`, « Série en cours » dans l'interface
 
 **Message de réponse** :
-Le message par lequel l'humain répond à une série.
+Le message de l'humain qui répond à au moins une question de la série en cours, et la ferme.
 _Code_: `answerMessage`
 
 **Message de discussion** :
