@@ -1,0 +1,184 @@
+// Le serveur du plugin Grilling : un adaptateur mince entre bb et le lecteur du grilling.
+// Il lit le transcript, le fichier d'état et les réponses non envoyées, les donne au lecteur, et stocke ce que l'app lui confie.
+// Il ne sert que les threads claude-code (D4), où il injecte aussi la consigne du grilling, et ne tient qu'une règle,
+// parce qu'elle lit le timeline de bb : quel message de l'agent est terminé.
+import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { VIEW_CHANGED } from "./channel";
+import {
+  answerSchema,
+  readGrilling,
+  seriesFormatText,
+  stateFileSchemaText,
+  unsentAnswerKeys,
+  withUnsentAnswer,
+  type GrillingView,
+  type ThreadMessage,
+} from "./grilling/reader";
+
+const PROVIDER = "claude-code";
+const STATE_FILE = "grilling.json";
+
+/**
+ * La consigne du grilling (D22, D23), injectée dans les seuls threads claude-code : le format des séries et le schéma
+ * du fichier d'état viennent du lecteur.
+ */
+const GRILLING_INSTRUCTIONS = `Quand tu mènes un grilling (les séries de questions des skills \`grilling\` ou \`domain-modeling\`), le plugin Grilling de bb lit tes séries dans le transcript. Tiens-en le format à la lettre, et tiens pour lui un fichier d'état.
+
+Le format des séries :
+
+${seriesFormatText}
+
+Le fichier d'état : \`${STATE_FILE}\`, à la racine du dossier \`$BB_THREAD_STORAGE\`.
+
+- Réécris-le en entier, en JSON, à chaque changement de ce qu'il contient : jamais de modification partielle.
+- Il ne reprend ni les questions posées ni leurs réponses : le transcript seul en fait foi.
+- Ni le grilling ni \`/to-spec\` n'en dépendent : ce que le grilling règle reste dans la conversation, comme sans bb.
+- Hors grilling, ne le crée pas.
+
+Son schéma, en JSON Schema :
+
+\`\`\`json
+${stateFileSchemaText}
+\`\`\``;
+
+const threadInput = z.object({ threadId: z.string().min(1) }).strict();
+const seriesInput = threadInput.extend({ seriesId: z.string().min(1) }).strict();
+const currentSeriesInput = threadInput.extend({ seriesIds: z.array(z.string().min(1)).min(1) }).strict();
+
+// La vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
+const viewOutput = z.custom<GrillingView>(() => true);
+
+export const rpcContract = defineRpcContract({
+  getView: { input: threadInput, output: viewOutput },
+  saveAnswer: {
+    input: seriesInput.extend({ number: z.number().int().positive(), answer: answerSchema }).strict(),
+    output: z.null(),
+  },
+  clearSeries: { input: currentSeriesInput, output: z.null() },
+});
+
+interface ConversationRow {
+  kind: string;
+  role?: string;
+  initiator?: string;
+  messageSeq?: number;
+  sourceSeqStart?: number;
+  text?: string;
+  workKind?: string;
+  childRows?: ConversationRow[];
+}
+
+/**
+ * Les messages de l'humain et de l'agent principal, dans l'ordre du thread.
+ * Les lignes des sous-agents (sous une délégation) ne sont pas des messages du grilling.
+ */
+function toMessages(rows: ConversationRow[]): ThreadMessage[] {
+  return rows.flatMap((row): ThreadMessage[] => {
+    if (row.kind === "conversation" && typeof row.text === "string" && typeof row.messageSeq === "number") {
+      if (row.role === "assistant") return [{ id: String(row.messageSeq), author: "agent", text: row.text }];
+      if (row.role === "user" && row.initiator === "user") return [{ id: String(row.messageSeq), author: "human", text: row.text }];
+      return [];
+    }
+    if (row.workKind === "delegation") return [];
+    return toMessages(row.childRows ?? []);
+  });
+}
+
+const startOf = (row: ConversationRow): number => row.sourceSeqStart ?? -Infinity;
+
+/**
+ * Les messages terminés du thread : tous, sauf celui que l'agent écrit encore.
+ * Un message est terminé dès qu'un élément de premier niveau le suit dans le thread : message, appel d'outil, délégation.
+ * Les lignes filles d'une délégation ne comptent pas : un sous-agent en arrière-plan ne termine pas le message en cours.
+ * Tant que l'agent travaille, seul le dernier élément commencé du thread, s'il est un message de l'agent, est en cours d'écriture.
+ */
+export function finishedMessages(rows: ConversationRow[], agentWorking: boolean): ThreadMessage[] {
+  // À égalité, la dernière ligne l'emporte : sans début connu, c'est la dernière du timeline.
+  const latest = agentWorking
+    ? rows.reduce<ConversationRow | undefined>((a, b) => (a === undefined || startOf(b) >= startOf(a) ? b : a), undefined)
+    : undefined;
+  const writing = latest?.kind === "conversation" && latest.role === "assistant" ? latest : undefined;
+  return toMessages(rows.filter((row) => row !== writing));
+}
+
+async function readTimeline(bb: BbPluginApi, threadId: string): Promise<ConversationRow[]> {
+  const pages: ConversationRow[][] = [];
+  let before = null as { anchorId: string; anchorSeq: number } | null;
+  do {
+    const page = await bb.sdk.threads.timeline({
+      threadId,
+      segmentLimit: "100",
+      ...(before === null ? {} : { beforeAnchorId: before.anchorId, beforeAnchorSeq: String(before.anchorSeq) }),
+    });
+    pages.unshift(page.rows as ConversationRow[]);
+    before = page.timelinePage.olderCursor;
+  } while (before !== null);
+  return pages.flat();
+}
+
+/** Le contenu du fichier d'état du thread, ou `null` quand il est absent ou ne se lit pas. */
+async function readStateFileContent(bb: BbPluginApi, threadId: string): Promise<string | null> {
+  try {
+    const { hostId, storageRootPath } = await bb.sdk.threads.storageLocation({ threadId });
+    const separator = storageRootPath.includes("\\") ? "\\" : "/";
+    const file = await bb.sdk.files.read({ hostId, path: `${storageRootPath}${separator}${STATE_FILE}` });
+    return file.contentEncoding === "base64" ? Buffer.from(file.content, "base64").toString("utf8") : file.content;
+  } catch {
+    // Absent ou illisible, le fichier compte comme absent : l'onglet garde ce que dit le transcript.
+    return null;
+  }
+}
+
+type ThreadStatus = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>["status"];
+// Les statuts où l'agent peut encore écrire son dernier message ; thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
+const AGENT_WORKING: readonly ThreadStatus[] = ["active", "starting", "stopping"];
+
+/** La vue du grilling du thread ; celle d'un thread sans message hors des threads claude-code, que le plugin ne sert pas (D4). */
+async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView> {
+  const thread = await bb.sdk.threads.get({ threadId });
+  if (thread.providerId !== PROVIDER) return readGrilling({ messages: [] });
+  const [rows, unsentAnswers, stateFileContent] = await Promise.all([
+    readTimeline(bb, threadId),
+    bb.sdk.threads.getPluginMetadata({ threadId }),
+    readStateFileContent(bb, threadId),
+  ]);
+  return readGrilling({
+    messages: finishedMessages(rows, AGENT_WORKING.includes(thread.status)),
+    unsentAnswers,
+    stateFileContent,
+  });
+}
+
+export default async function plugin(bb: BbPluginApi) {
+  const signal = (threadId: string) => bb.realtime.publish(VIEW_CHANGED, { threadId });
+
+  bb.rpc.register(rpcContract, {
+    getView: ({ threadId }) => readView(bb, threadId),
+    async saveAnswer({ threadId, seriesId, number, answer }) {
+      const stored = await bb.sdk.threads.getPluginMetadata({ threadId });
+      await bb.sdk.threads.updatePluginMetadata({ threadId, set: withUnsentAnswer(stored, seriesId, number, answer) });
+      signal(threadId);
+      return null;
+    },
+    async clearSeries({ threadId, seriesIds }) {
+      await bb.sdk.threads.updatePluginMetadata({ threadId, remove: unsentAnswerKeys(seriesIds) });
+      signal(threadId);
+      return null;
+    },
+  });
+
+  bb.agents.configure(({ provider }) => ({
+    tools: [],
+    skills: [],
+    ...(provider.id === PROVIDER ? { instructions: GRILLING_INSTRUCTIONS } : {}),
+  }));
+
+  // Le plugin ne sert que les threads claude-code (D4).
+  const onThreadChange = ({ thread }: { thread: { id: string; providerId: string } }) => {
+    if (thread.providerId === PROVIDER) signal(thread.id);
+  };
+  bb.events.on("thread.idle", onThreadChange);
+  bb.events.on("thread.failed", onThreadChange);
+  bb.events.on("experimental_thread.events", onThreadChange);
+}

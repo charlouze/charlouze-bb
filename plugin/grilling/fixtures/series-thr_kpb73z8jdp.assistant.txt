@@ -1,0 +1,31 @@
+❓ **Q1** - **Qui pilote le débogueur ?**
+
+- (a) **L'agent seul** : il pose les points d'arrêt, avance pas à pas et lit les variables pour diagnostiquer. L'humain voit au mieux ce que l'agent en dit.
+- (b) **L'agent et l'humain**, sur la même session : l'humain voit l'état dans l'interface de bb (pile, variables, ligne en cours) et peut reprendre la main.
+- (c) **L'humain d'abord**, avec un débogueur visuel dans bb, et l'agent en lecture.
+
+C'est la question qui décide de presque tout le reste.
+
+➡️ (a), l'agent seul.
+
+---
+
+❓ **Q2** - **Quels programmes déboguer ?**
+
+- (a) **Node.js** : scripts, tests (vitest, jest), serveurs.
+- (b) Node.js **et le navigateur** (le code front dans Chrome).
+
+➡️ (a), Node.js seul, TypeScript compris par les source maps.
+
+---
+
+❓ **Q3** - **Lancer ou rejoindre ?**
+
+- (a) **L'agent lance** le programme sous débogueur.
+- (b) **L'agent rejoint** un processus qui tourne déjà avec `--inspect`.
+
+➡️ (a), l'agent lance.
+
+---
+
+Après tes réponses, la série suivante portera sur deux points.

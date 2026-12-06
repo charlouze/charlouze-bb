@@ -1,0 +1,43 @@
+J'ai fait le tour de ce qui existe : le dépôt est vide (il ne contient que la configuration des skills), un plugin bb est un paquet TypeScript (code serveur, UI, skills et outils pour les agents, sous-commandes `bb`), charlouze-skills complète le flux de Matt par des consignes, et ce flux va de `/wayfinder` jusqu'à `/finalize-stack`.
+
+Avant le premier tour, un point de vocabulaire. « Plugin » désigne ici deux choses : le **plugin bb** (TypeScript, tourne dans bb) et le **plugin Claude Code** (des skills, comme charlouze-skills). J'emploie ces deux noms complets dans la suite.
+
+Ce premier tour sert à fixer la **destination** de la carte.
+
+❓ **Q1** - **Destination** : la carte aboutit-elle à une **spec de changement** publiée (via `/to-spec`) pour la v1 du plugin bb, prête pour `/to-tickets` puis `/implement-spec` ? L'autre possibilité serait de s'arrêter avant, sur une simple décision du type « que doit faire le plugin ».
+
+➡️ Oui, une spec de changement de la v1. C'est la sortie que le flux charlouze-skills prévoit pour `/wayfinder`.
+
+---
+
+❓ **Q2** - **La friction à résoudre** : qu'est-ce qui coince aujourd'hui quand tu suis ton flux dans bb ? Plusieurs réponses possibles :
+- **(a) Orchestration** : `/implement-spec` et `/implement` lancent des sous-agents invisibles dans des worktrees. Le plugin en ferait des **threads bb**, visibles, interruptibles, chacun dans son environnement.
+- **(b) Visibilité de l'état du flux** : un panneau qui montre la carte wayfinder, la spec de changement, les tickets et la pile de PR avec ses couches, ses points d'attention et ses *À trancher*.
+- **(c) Revue** : faire la relecture de pile, `/rework-stack` et `/finalize-stack` depuis l'UI de bb.
+- **(d) Distribution** : installer et configurer charlouze-skills et les skills de Matt dans chaque projet bb.
+
+➡️ (a) d'abord, puis (b). C'est là que bb apporte ce que Claude Code seul n'a pas : des threads et des environnements visibles. (d) se fait déjà très bien par la marketplace Claude Code.
+
+---
+
+❓ **Q3** - **Rapport avec charlouze-skills** : le plugin bb **complète** charlouze-skills, sans le porter ni le remplacer ? charlouze-skills resterait la source du flux, et le plugin bb n'ajouterait que ce qui est propre à bb (threads, UI, commandes `bb`), comme charlouze-skills complète Matt par des consignes (son ADR 0004).
+
+➡️ Oui, en complément. Dupliquer le flux dans le plugin bb ferait dériver les deux.
+
+---
+
+❓ **Q4** - **Public** : un plugin **personnel**, installé depuis ce dépôt (git ou chemin local), et pas publié sur la marketplace bb-community pour l'instant ?
+
+➡️ Oui, personnel d'abord. Le publier imposerait de rendre configurable tout ce qui est propre à ta façon de travailler, par exemple le wrapper `as-agent.sh`.
+
+---
+
+❓ **Q5** - **Provider** : seulement **claude-code** (les skills sont des plugins Claude Code), sans prise en charge de codex ?
+
+➡️ Oui, claude-code seulement.
+
+---
+
+Comme le demande ton CLAUDE.md, rien n'est écrit dans le dépôt pendant ce grilling. Les termes tranchés restent dans la conversation jusqu'au `/to-spec`.
+
+Je n'ai pas encore lu en détail l'API des plugins bb (`bb guide plugins` montre seulement la surface). Si tu retiens (a), c'est le premier sujet du tour suivant : bb permet-il à un plugin de lancer des threads et d'en suivre la fin ?
