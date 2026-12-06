@@ -32,7 +32,7 @@ Une question est une décision réglée quand elle a une réponse qui n'est pas 
 
 Les séries de l'agent qui se suivent sans message de réponse entre elles forment la série en cours, jusqu'à son message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place.
 
-La série en cours se montre dans le thread, au-dessus du composer, une question à la fois : une puce par question, répondue ou non, mène à l'écran de la question, qui montre son titre, son corps et sa recommandation.
+La série en cours se montre dans une bannière au-dessus du composer, une question à la fois : une puce par question, répondue ou non, y montre le titre et la recommandation de la question, et la bannière ouvre l'écran de cette question dans l'onglet Grilling.
 
 L'humain répond à une question de la série en cours par « Oui », qui accepte sa recommandation, ou par une réponse libre, et peut changer cette réponse jusqu'à l'envoi.
 
@@ -56,11 +56,13 @@ L'écran d'une question montre ses sous-questions suggérées, quand le fichier 
 
 L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
 
+L'écran d'une question de la série en cours s'ouvre dans l'onglet, depuis la bannière ou depuis la section Série en cours, et ramène aux sections. Il montre son titre, son corps, sa recommandation, sa réponse non envoyée quand elle en a une, et sa discussion.
+
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
 
 Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision.
 
-Série en cours montre les questions de la série en cours qui ont une réponse pas encore envoyée, avec cette réponse.
+Série en cours montre chaque question de la série en cours, avec sa réponse non envoyée quand elle en a une. Choisir une question ouvre son écran.
 
 En attente montre chaque question en attente et ce qu'elle attend, Termes chaque terme avec sa définition, réglé ou en discussion, et ADR chaque ADR proposée. Ces trois sections viennent du fichier d'état seul.
 
