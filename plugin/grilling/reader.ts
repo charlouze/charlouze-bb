@@ -156,7 +156,7 @@ export interface SettledDecision {
  */
 export type TabSection =
   | { kind: "settled"; decisions: SettledDecision[] }
-  /** Les questions de la série en cours qui ont une réponse non envoyée (D20). */
+  /** Toutes les questions de la série en cours, répondues ou non (D11). */
   | { kind: "currentSeries"; questions: CurrentSeriesQuestion[] }
   | { kind: "pending"; questions: PendingQuestion[] }
   | { kind: "terms"; terms: Term[] }
@@ -236,10 +236,9 @@ export function readGrilling({ messages, unsentAnswers, stateFileContent }: Gril
 
 /** Les sections de l'onglet, dans son ordre ; chacune n'y entre que si elle a du contenu (D18, D21). */
 function tabSections(settled: SettledDecision[], currentSeries: CurrentSeries | null, stateFile: StateFile): TabSection[] {
-  const unsent = currentSeries?.questions.filter((q) => q.unsentAnswer !== null) ?? [];
   return [
     ...(settled.length > 0 ? [{ kind: "settled" as const, decisions: settled }] : []),
-    ...(unsent.length > 0 ? [{ kind: "currentSeries" as const, questions: unsent }] : []),
+    ...(currentSeries === null ? [] : [{ kind: "currentSeries" as const, questions: currentSeries.questions }]),
     ...(stateFile.pending.length > 0 ? [{ kind: "pending" as const, questions: stateFile.pending }] : []),
     ...(stateFile.terms.length > 0 ? [{ kind: "terms" as const, terms: stateFile.terms }] : []),
     ...(stateFile.adrs.length > 0 ? [{ kind: "adrs" as const, adrs: stateFile.adrs }] : []),

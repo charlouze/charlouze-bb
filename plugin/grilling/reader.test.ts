@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { readGrilling, revisitMessage, stateFileSchemaText, withUnsentAnswer, type ThreadMessage } from "./reader";
+import { readGrilling, revisitMessage, stateFileSchemaText, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -763,13 +763,13 @@ describe("sections de l'onglet", () => {
     expect(readGrilling({ messages: [human("1", "Bonjour")] }).tab).toEqual([]);
   });
 
-  it("masque Réglé sans décision réglée et Série en cours sans réponse non envoyée", () => {
+  it("masque Réglé sans décision réglée et Série en cours sans série en cours", () => {
     const view = readGrilling({ messages: [agent("816", fixture("series-3.assistant.txt")), human("821", "Q17 : en suspens")] });
 
     expect(view.tab).toEqual([]);
   });
 
-  it("montre dans Série en cours les seules questions qui ont une réponse non envoyée, après Réglé", () => {
+  it("montre Série en cours après Réglé, avec la réponse non envoyée", () => {
     const view = readGrilling({
       messages: [
         agent("816", fixture("series-3.assistant.txt")),
@@ -783,6 +783,21 @@ describe("sections de l'onglet", () => {
     const current = view.tab[1]!;
     expect(current.kind === "currentSeries" && current.questions.map((q) => [q.number, q.unsentAnswer])).toEqual([
       [19, { kind: "free", text: "Plugin" }],
+    ]);
+  });
+
+  it("montre dans Série en cours toutes les questions de la série en cours, celles sans réponse comprises", () => {
+    const view = readGrilling({
+      messages: [agent("816", fixture("series-3.assistant.txt"))],
+      unsentAnswers: { "816": { Q18: { kind: "yes" } } },
+    });
+
+    expect(view.tab.map((section) => section.kind)).toEqual(["currentSeries"]);
+    const current = view.tab[0]!;
+    expect(current.kind === "currentSeries" && current.questions.map((q) => [q.number, q.unsentAnswer])).toEqual([
+      [17, null],
+      [18, { kind: "yes" }],
+      [19, null],
     ]);
   });
 });
@@ -799,6 +814,9 @@ describe("fichier d'état", () => {
     adrs: [{ title: "Le plugin se branche par ses instructions", summary: "Sans outil ni changement du framework." }],
     suggestedSubQuestions: { Q18: ["Pourquoi un seul contexte ?"], Q99: ["Hors série"] },
   });
+  /** Les sections de l'onglet tirées du fichier d'état, sans Série en cours, qui accompagne toujours `series`. */
+  const stateFileSections = (view: GrillingView) =>
+    view.tab.filter((section) => ["pending", "terms", "adrs"].includes(section.kind));
 
   it("ajoute En attente, Termes et ADR, dans cet ordre, après les sections du transcript", () => {
     const view = readGrilling({ messages: [series], unsentAnswers: { "816": { Q17: { kind: "yes" } } }, stateFileContent });
@@ -826,7 +844,7 @@ describe("fichier d'état", () => {
       stateFileContent: JSON.stringify({ version: 1, adrs: [{ title: "A", summary: "B", status: "proposée" }], notes: "…" }),
     });
 
-    expect(view.tab).toEqual([{ kind: "adrs", adrs: [{ title: "A", summary: "B" }] }]);
+    expect(stateFileSections(view)).toEqual([{ kind: "adrs", adrs: [{ title: "A", summary: "B" }] }]);
   });
 
   it.each([
@@ -839,7 +857,7 @@ describe("fichier d'état", () => {
   ])("traite comme absent un fichier %s", (_, file) => {
     const view = readGrilling({ messages: [series], stateFileContent: file });
 
-    expect(view.tab).toEqual([]);
+    expect(stateFileSections(view)).toEqual([]);
     expect(view.currentSeries?.questions.every((q) => q.suggestedSubQuestions.length === 0)).toBe(true);
   });
 
