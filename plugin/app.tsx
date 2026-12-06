@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import {
   Markdown,
   definePluginApp,
+  experimental_Icon as Icon,
   useBbContext,
   useComposer,
   useRealtime,
@@ -60,6 +61,9 @@ const answerText = (answer: Answer) => (answer.kind === "yes" ? "Oui" : answer.t
 const nextOpen = (series: CurrentSeries, after: number) =>
   series.questions.find((q) => q.number > after && q.unsentAnswer === null)?.number ?? after;
 
+// L'envoi est possible dès qu'une question a une réponse : la bannière et son bandeau tiennent la même règle.
+const canSend = (series: CurrentSeries) => series.answeredCount > 0;
+
 /** Envoie `text` tel quel par le composer, puis `after` une fois le message parti ; `sending` dure jusque-là. */
 function useSubmit() {
   const composer = useComposer();
@@ -81,6 +85,7 @@ function useSubmit() {
 /**
  * La bannière compacte : les puces, le titre et la recommandation de la question choisie, de quoi y répondre et envoyer
  * la série. Le corps et la discussion sont dans l'écran de la question, que son bouton ouvre dans l'onglet.
+ * Réduite, elle n'est plus qu'un bandeau, qui envoie la série et la rouvre.
  */
 function SeriesBanner() {
   const { threadId } = useBbContext();
@@ -115,6 +120,21 @@ function SeriesBanner() {
 
   const send = () => submit(series.answerMessage, () => rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds }));
 
+  // Réduite jusqu'à la dernière série que l'humain a vue : une série qui rejoint la série en cours la rouvre.
+  const setCollapsed = (lastSeriesId: string | null) =>
+    void rpc.call("setBannerCollapsed", { threadId, lastSeriesId }).then(refetch, reportError);
+
+  if (series.collapsed) {
+    return (
+      <CollapsedBanner
+        series={series}
+        sending={sending}
+        onSend={() => void send()}
+        onReopen={() => setCollapsed(null)}
+      />
+    );
+  }
+
   return (
     // Bornée par la hauteur réellement visible, au-dessus du clavier et en paysage, la bannière défile en entier : sur
     // téléphone, on remonte toujours jusqu'à ses puces.
@@ -123,7 +143,23 @@ function SeriesBanner() {
       className="flex flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm"
       style={{ maxHeight }}
     >
-      <SeriesNav series={series} current={question.number} onSelect={setSelected} />
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <SeriesNav series={series} current={question.number} onSelect={setSelected} />
+        </div>
+        {/* Sur téléphone, un chevron seul, pour laisser leur largeur aux puces. */}
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-label="Réduire"
+          className="size-6 shrink-0 px-0 md:h-8 md:w-auto md:px-3"
+          onClick={() => setCollapsed(series.seriesIds.at(-1) ?? null)}
+        >
+          <Icon name="ChevronDown" aria-hidden className="md:hidden" />
+          <span className="hidden md:inline">Réduire</span>
+        </Button>
+      </div>
       <QuestionCard question={question} />
       {/* La clé remonte le formulaire à chaque question : son texte libre repart vide. */}
       <AnswerForm
@@ -133,6 +169,30 @@ function SeriesBanner() {
         onOpen={() => openQuestion(question)}
       />
       <SendBar series={series} sending={sending} onSend={() => void send()} />
+    </div>
+  );
+}
+
+/** Le bandeau de la bannière réduite : l'envoi de la série, qui porte combien de questions ont une réponse, et sa réouverture. */
+function CollapsedBanner({
+  series,
+  sending,
+  onSend,
+  onReopen,
+}: {
+  series: CurrentSeries;
+  sending: boolean;
+  onSend: () => void;
+  onReopen: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
+      <Button type="button" size="sm" disabled={!canSend(series) || sending} onClick={onSend}>
+        Envoyer la série ({series.answeredCount}/{series.questions.length})
+      </Button>
+      <Button type="button" size="sm" variant="ghost" onClick={onReopen}>
+        Rouvrir
+      </Button>
     </div>
   );
 }
@@ -300,7 +360,7 @@ function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: 
   const total = series.questions.length;
   return (
     <div className="flex flex-col gap-0.5 md:flex-row md:items-center md:gap-3">
-      <Button type="button" disabled={series.answeredCount === 0 || sending} onClick={onSend}>
+      <Button type="button" disabled={!canSend(series) || sending} onClick={onSend}>
         Envoyer la série ({series.answeredCount}/{total})
       </Button>
       <span className="text-[11px] leading-tight text-muted-foreground md:text-xs md:leading-normal">

@@ -1,6 +1,6 @@
 // Le lecteur du grilling : pur, sans rien de bb. Il lit les messages du thread et rend la vue du grilling.
-// Il tient aussi la forme sous laquelle les réponses non envoyées sont stockées, et le schéma du fichier d'état :
-// ils ne sont décrits qu'ici.
+// Il tient aussi la forme sous laquelle les réponses non envoyées et l'état réduit de la bannière sont stockés, et le
+// schéma du fichier d'état : ils ne sont décrits qu'ici.
 import { z } from "zod";
 
 export interface ThreadMessage {
@@ -64,12 +64,14 @@ export interface CurrentSeries {
   answeredCount: number;
   /** Le message de réponse que « Envoyer la série » envoie (D12). */
   answerMessage: string;
+  /** La bannière est réduite en bandeau : l'humain l'a réduite depuis que sa dernière série a rejoint la série en cours. */
+  collapsed: boolean;
 }
 
 export interface GrillingInput {
   messages: ThreadMessage[];
-  /** Les réponses non envoyées telles que stockées, sans garantie de forme. */
-  unsentAnswers?: unknown;
+  /** Les métadonnées du plugin pour le thread, telles que stockées, sans garantie de forme. */
+  metadata?: unknown;
   /** Le contenu du fichier d'état, ou rien quand il est absent ; sans garantie de forme. */
   stateFileContent?: string | null;
   /** Vrai tant que l'agent travaille : son tour n'est pas fini. */
@@ -193,7 +195,7 @@ export interface GrillingView {
  * question absente de la série en cours ne la ferme pas, mais n'est rattaché à aucune question, ni les messages de
  * l'agent qui le suivent.
  */
-export function readGrilling({ messages, unsentAnswers, stateFileContent, agentWorking = false }: GrillingInput): GrillingView {
+export function readGrilling({ messages, metadata, stateFileContent, agentWorking = false }: GrillingInput): GrillingView {
   const stateFile = parseStateFile(stateFileContent);
   const series: Series[] = [];
   const settled: SettledDecision[] = [];
@@ -232,7 +234,7 @@ export function readGrilling({ messages, unsentAnswers, stateFileContent, agentW
     const added = { id: message.id, questions: asked };
     series.push(added);
     seriesIds.push(added.id);
-    const stored = storedAnswers(unsentAnswers, added.id);
+    const stored = storedAnswers(metadata, added.id);
     for (const question of asked) {
       questions = addQuestion(questions, {
         ...question,
@@ -243,7 +245,7 @@ export function readGrilling({ messages, unsentAnswers, stateFileContent, agentW
     }
     openDiscussion = null;
   }
-  const current = seriesIds.length === 0 ? null : currentSeries(seriesIds, questions, stateFile, agentWorking);
+  const current = seriesIds.length === 0 ? null : currentSeries(seriesIds, questions, stateFile, agentWorking, metadata);
   return { series, currentSeries: current, tab: tabSections(settled, current, stateFile) };
 }
 
@@ -371,6 +373,18 @@ export function withUnsentAnswer(
  */
 export const unsentAnswerKeys = (seriesIds: string[]): string[] => seriesIds;
 
+// Les réponses non envoyées sont stockées sous l'identifiant de leur série, un numéro de message : cette clé n'en est pas un.
+const BANNER_COLLAPSED = "bannerCollapsed";
+
+/**
+ * L'état réduit de la bannière, à écrire quand l'humain la réduit : la dernière série de la série en cours. Une série
+ * qui rejoint la série en cours la rouvre donc sans écriture.
+ */
+export const withBannerCollapsed = (lastSeriesId: string): Record<string, string> => ({ [BANNER_COLLAPSED]: lastSeriesId });
+
+/** Les clés à effacer quand l'humain rouvre la bannière. */
+export const bannerCollapsedKeys: string[] = [BANNER_COLLAPSED];
+
 /** Les réponses valides stockées pour une série, par clé de question. */
 function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer> {
   const forSeries = isRecord(stored) ? stored[seriesId] : undefined;
@@ -396,7 +410,13 @@ function suggestedSubQuestions(question: QuestionBeingRead, stateFile: StateFile
 }
 
 /** La série en cours, une fois toutes ses questions lues : chacune y reçoit ses sous-questions suggérées. */
-function currentSeries(seriesIds: string[], read: QuestionBeingRead[], stateFile: StateFile, agentWorking: boolean): CurrentSeries {
+function currentSeries(
+  seriesIds: string[],
+  read: QuestionBeingRead[],
+  stateFile: StateFile,
+  agentWorking: boolean,
+  metadata: unknown,
+): CurrentSeries {
   const questions = read.map((question) => ({
     ...question,
     suggestedSubQuestions: suggestedSubQuestions(question, stateFile),
@@ -407,6 +427,7 @@ function currentSeries(seriesIds: string[], read: QuestionBeingRead[], stateFile
     questions,
     answeredCount: questions.filter((q) => q.unsentAnswer !== null).length,
     answerMessage: questions.map((q) => `${questionKey(q.number)} : ${composeAnswer(q.unsentAnswer)}`).join("\n"),
+    collapsed: isRecord(metadata) && metadata[BANNER_COLLAPSED] === seriesIds.at(-1),
   };
 }
 
