@@ -40,7 +40,7 @@ L'humain répond à une question de la série en cours par « Oui », qui accept
 
 « Envoyer la série » envoie un seul message ordinaire, une ligne par question de la série dans son ordre, au format `Qn : <réponse>`, « Oui » s'écrivant `oui`. Une question sans réponse y part « en suspens ». L'envoi est possible dès qu'une question a une réponse, et le bouton indique combien en ont une.
 
-Les réponses données et pas encore envoyées sont conservées pour le thread, rechargement, changement de thread, message de l'humain qui n'est pas un message de réponse et arrivée d'une série suivante compris, jusqu'à l'envoi de la série. Une question remplacée perd la réponse donnée à celle qu'elle remplace.
+Les réponses non envoyées sont conservées pour le thread, rechargement, changement de thread, message de l'humain qui n'est pas un message de réponse et arrivée d'une série suivante compris, jusqu'à l'envoi de la série. Une question qui en remplace une garde sa réponse non envoyée quand son titre, son corps et sa recommandation sont ceux de la question remplacée ; sinon, cette réponse est perdue.
 
 Le composer reste disponible pendant toute la série en cours.
 

@@ -16,6 +16,13 @@ export interface Question {
   recommendation: string;
 }
 
+/**
+ * Deux questions sont la même quand leur titre, leur corps et leur recommandation le sont, aux blancs des extrémités
+ * près : la question qui en remplace une garde alors sa réponse non envoyée (D5 de #34).
+ */
+const sameQuestion = (a: Question, b: Question) =>
+  a.title.trim() === b.title.trim() && a.body.trim() === b.body.trim() && a.recommendation.trim() === b.recommendation.trim();
+
 export interface Series {
   id: string;
   questions: Question[];
@@ -117,7 +124,7 @@ export const seriesFormatText = `- Chaque question s'ouvre sur l'en-tête exact 
 - Les questions sont séparées par une ligne \`---\`.
 - Une série que tu poses avant la réponse de l'humain s'ajoute à la série en cours : poursuis sa numérotation. Une question qui y reprend le numéro ou le titre d'une question déjà posée la remplace.
 - Une question que tu reposes garde exactement son titre : c'est par lui que le plugin la reconnaît, même une fois sa série répondue.
-- Après un message de discussion (« Sur Qn, pas encore une réponse : … »), réponds en texte. Ne repose la question discutée au format des séries que si la discussion la change : elle remplacera l'ancienne dans la série en cours, à sa place, sans la réponse déjà donnée.`;
+- Après un message de discussion (« Sur Qn, pas encore une réponse : … »), réponds en texte. Ne repose la question discutée au format des séries que si la discussion la change : elle remplacera l'ancienne dans la série en cours, à sa place, et ne gardera la réponse déjà donnée que si son titre, son corps et sa recommandation restent les mêmes.`;
 
 const NO_STATE_FILE: StateFile = { version: 1, pending: [], terms: [], adrs: [], suggestedSubQuestions: {} };
 
@@ -174,7 +181,7 @@ export interface GrillingView {
 }
 
 /**
- * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5 à D9, D12, D16 à D23 de #13 ; D2 de #34).
+ * Lit les messages du thread, dans leur ordre, et rend la vue du grilling (D5 à D9, D12, D16 à D23 de #13 ; D2 et D13 de #34).
  * Un message de l'agent est une série s'il se découpe entièrement en questions ; sinon il reste du texte brut.
  * Les séries qui se suivent sans message de réponse entre elles forment la série en cours. Son message de réponse est
  * le premier message de l'humain qui suit l'une d'elles sans s'ouvrir sur le préfixe d'un message de discussion, et dont
@@ -338,6 +345,13 @@ function discussionMessageQuestion(text: string): number | undefined {
 }
 
 /**
+ * Vrai quand une ligne de réponse, hors « Je reviens sur Qn », porte le numéro d'une question de la série en cours :
+ * hors message de discussion, le message est alors son message de réponse (D2 de #34).
+ */
+const answersCurrentSeries = (lines: AnswerLine[], questions: QuestionBeingRead[]) =>
+  lines.some((line) => !line.revisit && questions.some((q) => q.number === line.number));
+
+/**
  * Les réponses non envoyées d'une série, une fois `answer` donnée à la question `number`, à écrire sous `seriesId`.
  * `stored` est ce qui est stocké, sans garantie de forme ; les réponses invalides y sont laissées de côté.
  */
@@ -349,13 +363,6 @@ export function withUnsentAnswer(
 ): Record<string, Record<string, Answer>> {
   return { [seriesId]: { ...storedAnswers(stored, seriesId), [questionKey(number)]: answer } };
 }
-
-/**
- * Vrai quand une ligne de réponse, hors « Je reviens sur Qn », porte le numéro d'une question de la série en cours :
- * hors message de discussion, le message est alors son message de réponse (D2 de #34).
- */
-const answersCurrentSeries = (lines: AnswerLine[], questions: QuestionBeingRead[]) =>
-  lines.some((line) => !line.revisit && questions.some((q) => q.number === line.number));
 
 /**
  * Les clés à effacer pour oublier les réponses non envoyées de la série en cours, une fois envoyée.
@@ -401,15 +408,17 @@ function currentSeries(seriesIds: string[], read: QuestionBeingRead[], stateFile
 /**
  * Les questions de la série en cours, une fois `added` posée : elle prend la place de la première question d'une série
  * précédente qui porte son numéro ou son titre, et en efface une autre qui porterait l'un ou l'autre ; sinon elle s'ajoute.
- * Chaque question lit ses réponses sous sa propre série : la question qui en remplace une n'emporte pas sa réponse,
- * mais garde sa discussion, qui l'a souvent fait reposer.
+ * La question qui en remplace une garde sa discussion, qui l'a souvent fait reposer, et n'emporte sa réponse non
+ * envoyée que si elle est la même question ; une réponse stockée sous sa propre série l'emporte.
  */
 function addQuestion(questions: QuestionBeingRead[], added: QuestionBeingRead): QuestionBeingRead[] {
   const replaces = (q: QuestionBeingRead) =>
     q.seriesId !== added.seriesId && (q.number === added.number || q.title === added.title);
   const at = questions.findIndex(replaces);
   if (at === -1) return [...questions, added];
-  const replacing = { ...added, discussion: questions[at]!.discussion };
+  const former = questions[at]!;
+  const unsentAnswer = added.unsentAnswer ?? (sameQuestion(former, added) ? former.unsentAnswer : null);
+  const replacing = { ...added, unsentAnswer, discussion: former.discussion };
   return questions.map((q, index) => (index === at ? replacing : q)).filter((q) => !replaces(q));
 }
 

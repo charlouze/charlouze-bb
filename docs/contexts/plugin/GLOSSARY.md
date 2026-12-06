@@ -37,6 +37,10 @@ _Code_: `recommendation`
 Ce que l'humain donne à une question : « Oui », une réponse libre, ou « en suspens », que l'envoi donne aussi à une question restée sans réponse.
 _Code_: `answer`
 
+**Réponse non envoyée** :
+Une réponse donnée à une question de la série en cours, pas encore partie dans un message de réponse.
+_Code_: `unsentAnswer`
+
 **En suspens** :
 La réponse qui reporte une question, que l'agent reposera.
 _Code_: `deferred`, « en suspens » dans l'interface

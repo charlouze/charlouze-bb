@@ -189,6 +189,34 @@ describe("série en cours", () => {
     expect(questions[0]!.unsentAnswer).toEqual({ kind: "yes" });
   });
 
+  describe("question reposée à l'identique ou reformulée", () => {
+    // Q3 de thr_ghjixak8c6, reposée seule dans une série suivante.
+    const q3Start = ghj1.indexOf("❓ **Q3**");
+    const q3 = ghj1.slice(q3Start, ghj1.indexOf("\n---", q3Start));
+    const reposedQ3 = (repose: (text: string) => string, unsentAnswers: unknown = { "10": { Q3: { kind: "yes" } } }) =>
+      readGrilling({ messages: [agent("10", ghj1), agent("20", repose(q3))], unsentAnswers }).currentSeries!.questions[2]!;
+
+    it("garde la réponse non envoyée d'une question reposée à l'identique", () => {
+      expect(reposedQ3((text) => text)).toMatchObject({ seriesId: "20", unsentAnswer: { kind: "yes" } });
+    });
+
+    it.each([
+      ["le titre", (text: string) => text.replace("Terme : Ticket ou Issue", "Terme : Ticket")],
+      ["le corps", (text: string) => text.replace("Tu dis « ticket »", "Tu dis souvent « ticket »")],
+      ["la recommandation", (text: string) => text.replace("➡️ Oui : on dit", "➡️ Non : on dit")],
+    ])("perd la réponse non envoyée d'une question reposée dont change %s", (_, reformulate) => {
+      expect(reformulate(q3)).not.toBe(q3);
+
+      expect(reposedQ3(reformulate).unsentAnswer).toBeNull();
+    });
+
+    it("préfère à la réponse de la question remplacée celle donnée sous la série de la question reposée", () => {
+      const unsent = { "10": { Q3: { kind: "yes" } }, "20": { Q3: { kind: "free", text: "Issue" } } };
+
+      expect(reposedQ3((text) => text, unsent).unsentAnswer).toEqual({ kind: "free", text: "Issue" });
+    });
+  });
+
   it("remplace d'un coup les deux questions dont une question reposée prend le titre de l'une et le numéro de l'autre", () => {
     const reposed = ghj2.replace(
       "**Q5** - **Construire ou installer**",
