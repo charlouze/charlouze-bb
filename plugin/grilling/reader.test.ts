@@ -709,7 +709,7 @@ describe("question reposée", () => {
     ]);
   });
 
-  it("ne remplace ni une décision réglée, ni une question d'un autre titre", () => {
+  it("ne remplace pas une question d'un autre titre", () => {
     const view = readGrilling({
       messages: [
         agent("816", fixture("series-3.assistant.txt")),
@@ -720,7 +720,41 @@ describe("question reposée", () => {
       ],
     });
 
-    expect(view.series.map((s) => s.questions.map((q) => q.number))).toEqual([[17, 18, 19], [19], [19]]);
+    expect(view.series.map((s) => s.questions.map((q) => q.number))).toEqual([[17, 18], [19], [19]]);
+  });
+
+  // thr_kpb73z8jdp, tel quel (series-thr_kpb73z8jdp.assistant.txt en est une version abrégée) : « Je ne comprend pas »
+  // à Q3, que l'agent repose sous le même titre avec Q4.
+  const kpb = [
+    agent("1", fixture("series-thr_kpb73z8jdp-1.assistant.txt")),
+    human("2", "Q1 : oui\nQ2 : oui\nQ3 : Je ne comprend pas"),
+    agent("3", fixture("series-thr_kpb73z8jdp-2.assistant.txt")),
+  ];
+  const settledOf = (messages: ThreadMessage[]) =>
+    readGrilling({ messages }).tab.flatMap((s) => (s.kind === "settled" ? s.decisions : []));
+
+  it("remplace une décision réglée que l'agent repose sous le même titre, et la retire de Réglé", () => {
+    const view = readGrilling({ messages: kpb });
+
+    expect(view.series.map((s) => [s.id, s.questions.map((q) => q.number)])).toEqual([
+      ["1", [1, 2]],
+      ["3", [3, 4]],
+    ]);
+    expect(settledOf(kpb).map((d) => [d.seriesId, d.number, d.answer])).toEqual([
+      ["1", 1, "oui"],
+      ["1", 2, "oui"],
+    ]);
+  });
+
+  it("ne garde dans Réglé qu'une décision par question une fois la question reposée répondue", () => {
+    const settled = settledOf([...kpb, human("4", "Q3 : oui\nQ4 : oui")]);
+
+    expect(settled.map((d) => [d.seriesId, d.number, d.answer])).toEqual([
+      ["1", 1, "oui"],
+      ["1", 2, "oui"],
+      ["3", 3, "oui"],
+      ["3", 4, "oui"],
+    ]);
   });
 });
 

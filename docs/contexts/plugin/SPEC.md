@@ -20,7 +20,7 @@ Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'un él�
 
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
 
-Une question d'une série suivante qui porte le même titre qu'une question sans décision réglée d'une série déjà répondue la remplace. Dans la série en cours, c'est la règle de remplacement des Réponses qui vaut.
+Une question d'une série suivante qui porte le même titre qu'une question d'une série déjà répondue la remplace, que celle-ci soit une décision réglée ou non : une décision réglée ainsi remplacée cesse de l'être. Dans la série en cours, c'est la règle de remplacement des Réponses qui vaut.
 
 Le plugin demande à l'agent de tout thread claude-code, quand il mène un grilling, de tenir ce format à la lettre, plus strict que ce que le plugin accepte : un en-tête sans annotation, ni dans le gras ni hors du gras, une recommandation en un paragraphe, une question reposée sous son titre exact, une série posée avant la réponse de l'humain numérotée à la suite de la série en cours, et, après un message de discussion, une réponse en texte, la question discutée n'étant reposée au format des séries que si la discussion la change.
 

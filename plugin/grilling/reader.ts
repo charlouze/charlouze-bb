@@ -305,13 +305,18 @@ function applyRevisits(settled: SettledDecision[], lines: AnswerLine[]): void {
   }
 }
 
-/** Retire des séries déjà répondues `series` les questions sans décision réglée que `asked` repose sous le même titre (D7). */
+/**
+ * Retire des séries déjà répondues `series` les questions que `asked` repose sous le même titre, et de `settled`
+ * leurs décisions réglées : la reposer dit que la décision n'était pas prise (#34, D1 et D14).
+ */
 function replaceAskedAgain(series: Series[], settled: SettledDecision[], asked: Question[]): void {
   const titles = new Set(asked.map((q) => q.title));
   for (const earlier of series) {
-    earlier.questions = earlier.questions.filter(
-      (q) => !titles.has(q.title) || settled.some((d) => d.seriesId === earlier.id && d.number === q.number),
-    );
+    const replaced = earlier.questions.filter((q) => titles.has(q.title)).map((q) => q.number);
+    earlier.questions = earlier.questions.filter((q) => !replaced.includes(q.number));
+    for (let at = settled.length - 1; at >= 0; at--) {
+      if (settled[at]!.seriesId === earlier.id && replaced.includes(settled[at]!.number)) settled.splice(at, 1);
+    }
   }
 }
 

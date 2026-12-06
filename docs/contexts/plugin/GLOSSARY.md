@@ -42,9 +42,19 @@ La réponse qui reporte une question, que l'agent reposera.
 _Code_: `deferred`, « en suspens » dans l'interface
 
 **Décision réglée** :
-Une question qui a une réponse autre que « en suspens ».
+Une question qui a une réponse autre que « en suspens », tant qu'aucune question reposée ne la remplace.
 _Avoid_: validé
 _Code_: `settled`, « Réglé » dans l'interface
+
+**Question reposée** :
+Une question que l'agent pose à nouveau sous le même titre, ou dans la série en cours sous le même numéro, et qui remplace l'ancienne.
+_Avoid_: reprise
+_Code_: `askedAgain`
+
+**Retour sur une décision** :
+Une ligne « Je reviens sur Qn » d'un message de l'humain, qui remplace la réponse d'une décision réglée.
+_Avoid_: reprise
+_Code_: `revisit`
 
 **Question en attente** :
 Une question que l'agent ne peut pas encore poser, avec ce qu'elle attend.
