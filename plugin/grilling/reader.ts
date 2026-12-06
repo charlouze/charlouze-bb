@@ -48,12 +48,14 @@ export interface CurrentSeriesQuestion extends Question {
    * suivi des messages de l'agent qui lui répondent.
    */
   discussion: ThreadMessage[];
+  /** Vrai quand le dernier message de la discussion vient de l'humain et que l'agent travaille : « L'agent répond… » (D7). */
+  agentReplying: boolean;
   /** Les sous-questions suggérées par le fichier d'état, chacune avec son message prêt à envoyer (D17). */
   suggestedSubQuestions: SuggestedSubQuestion[];
 }
 
-/** Une question de la série en cours en cours de lecture : ses sous-questions suggérées attendent sa discussion entière. */
-type QuestionBeingRead = Omit<CurrentSeriesQuestion, "suggestedSubQuestions">;
+/** Une question de la série en cours en cours de lecture : ce qui suit attend sa discussion entière. */
+type QuestionBeingRead = Omit<CurrentSeriesQuestion, "suggestedSubQuestions" | "agentReplying">;
 
 export interface CurrentSeries {
   /** Les séries réunies dans la série en cours, dans leur ordre. */
@@ -70,6 +72,8 @@ export interface GrillingInput {
   unsentAnswers?: unknown;
   /** Le contenu du fichier d'état, ou rien quand il est absent ; sans garantie de forme. */
   stateFileContent?: string | null;
+  /** Vrai tant que l'agent travaille : son tour n'est pas fini. */
+  agentWorking?: boolean;
 }
 
 /**
@@ -189,7 +193,7 @@ export interface GrillingView {
  * question absente de la série en cours ne la ferme pas, mais n'est rattaché à aucune question, ni les messages de
  * l'agent qui le suivent.
  */
-export function readGrilling({ messages, unsentAnswers, stateFileContent }: GrillingInput): GrillingView {
+export function readGrilling({ messages, unsentAnswers, stateFileContent, agentWorking = false }: GrillingInput): GrillingView {
   const stateFile = parseStateFile(stateFileContent);
   const series: Series[] = [];
   const settled: SettledDecision[] = [];
@@ -239,7 +243,7 @@ export function readGrilling({ messages, unsentAnswers, stateFileContent }: Gril
     }
     openDiscussion = null;
   }
-  const current = seriesIds.length === 0 ? null : currentSeries(seriesIds, questions, stateFile);
+  const current = seriesIds.length === 0 ? null : currentSeries(seriesIds, questions, stateFile, agentWorking);
   return { series, currentSeries: current, tab: tabSections(settled, current, stateFile) };
 }
 
@@ -392,8 +396,12 @@ function suggestedSubQuestions(question: QuestionBeingRead, stateFile: StateFile
 }
 
 /** La série en cours, une fois toutes ses questions lues : chacune y reçoit ses sous-questions suggérées. */
-function currentSeries(seriesIds: string[], read: QuestionBeingRead[], stateFile: StateFile): CurrentSeries {
-  const questions = read.map((question) => ({ ...question, suggestedSubQuestions: suggestedSubQuestions(question, stateFile) }));
+function currentSeries(seriesIds: string[], read: QuestionBeingRead[], stateFile: StateFile, agentWorking: boolean): CurrentSeries {
+  const questions = read.map((question) => ({
+    ...question,
+    suggestedSubQuestions: suggestedSubQuestions(question, stateFile),
+    agentReplying: agentWorking && question.discussion.at(-1)?.author === "human",
+  }));
   return {
     seriesIds,
     questions,

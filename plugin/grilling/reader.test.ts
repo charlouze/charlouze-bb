@@ -404,6 +404,43 @@ describe("discussion d'une question", () => {
     ]);
   });
 
+  describe("« L'agent répond… »", () => {
+    const replying = (messages: ThreadMessage[], agentWorking: boolean) =>
+      readGrilling({ messages, agentWorking }).currentSeries?.questions.map((q) => [q.number, q.agentReplying]);
+
+    it("est vrai pour la question dont la discussion finit sur un message de l'humain pendant que l'agent travaille", () => {
+      expect(replying([series, discussing("817", 18, "pourquoi ?")], true)).toEqual([
+        [17, false],
+        [18, true],
+        [19, false],
+      ]);
+    });
+
+    it("est faux une fois que l'agent ne travaille plus", () => {
+      expect(replying([series, discussing("817", 18, "pourquoi ?")], false)).toEqual([
+        [17, false],
+        [18, false],
+        [19, false],
+      ]);
+    });
+
+    it("est faux quand le dernier message de la discussion vient de l'agent", () => {
+      expect(replying([series, discussing("817", 18, "pourquoi ?"), agent("818", "Parce que.")], true)).toEqual([
+        [17, false],
+        [18, false],
+        [19, false],
+      ]);
+    });
+
+    it("est faux sans discussion, même quand l'agent travaille", () => {
+      expect(replying([series], true)).toEqual([
+        [17, false],
+        [18, false],
+        [19, false],
+      ]);
+    });
+  });
+
   it("ne met pas fin à la série en cours", () => {
     const view = readGrilling({
       messages: [series, discussing("817", 18, "pourquoi un seul contexte ?"), agent("818", "Parce que…")],

@@ -143,11 +143,8 @@ async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView
     bb.sdk.threads.getPluginMetadata({ threadId }),
     readStateFileContent(bb, threadId),
   ]);
-  return readGrilling({
-    messages: finishedMessages(rows, AGENT_WORKING.includes(thread.status)),
-    unsentAnswers,
-    stateFileContent,
-  });
+  const agentWorking = AGENT_WORKING.includes(thread.status);
+  return readGrilling({ messages: finishedMessages(rows, agentWorking), unsentAnswers, stateFileContent, agentWorking });
 }
 
 export default async function plugin(bb: BbPluginApi) {

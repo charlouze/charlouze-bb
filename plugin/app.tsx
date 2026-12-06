@@ -187,7 +187,10 @@ function QuestionCard({ question, withBody = false }: { question: CurrentSeriesQ
   );
 }
 
-/** La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent. */
+/**
+ * La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent, puis
+ * « L'agent répond… » tant que l'agent n'a pas répondu au dernier (D7).
+ */
 function Discussion({ question }: { question: CurrentSeriesQuestion }) {
   const [open, setOpen] = useState(true);
   if (question.discussion.length === 0) return null;
@@ -212,6 +215,11 @@ function Discussion({ question }: { question: CurrentSeriesQuestion }) {
             <Markdown content={message.text} />
           </div>
         ))}
+      {question.agentReplying && (
+        <p role="status" className="animate-pulse text-xs text-muted-foreground">
+          L'agent répond…
+        </p>
+      )}
     </section>
   );
 }
