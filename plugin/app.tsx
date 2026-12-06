@@ -6,7 +6,6 @@ import { toast } from "sonner";
 import {
   Markdown,
   definePluginApp,
-  experimental_useAppPanel,
   useBbContext,
   useComposer,
   useRealtime,
@@ -402,7 +401,7 @@ function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
  */
 function RevisitForm({ number, onSent }: { number: number; onSent: () => void }) {
   const composer = useComposer();
-  const panel = experimental_useAppPanel();
+  const closePanelOverThread = useClosePanelOverThread();
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const submit = async (event: React.FormEvent) => {
@@ -412,8 +411,7 @@ function RevisitForm({ number, onSent }: { number: number; onSent: () => void })
     try {
       await sendText(composer, revisitMessage(number, text));
       onSent();
-      // Sous ce seuil (celui de max-md), le panneau couvre le thread.
-      if (window.matchMedia("(width < 48rem)").matches) panel.close();
+      closePanelOverThread();
     } catch (cause) {
       reportError(cause);
     } finally {

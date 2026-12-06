@@ -1,4 +1,4 @@
-// Le seul module de l'app, Réglé mis à part, qui parle aux API expérimentales du panneau de bb : il ouvre l'onglet
+// Le seul module de l'app qui parle aux API expérimentales du panneau de bb : il ouvre l'onglet
 // Grilling sur une question, rend la question qu'il cible, et ferme le panneau quand il couvre le thread.
 // Si ces API changent, la parade vit ici seule.
 import { experimental_useAppPanel, experimental_useFixedTabTarget, type JsonValue } from "@get-bb/plugin-sdk/app";
@@ -47,7 +47,7 @@ export function useQuestionTarget(): { target: QuestionTarget; clear: () => void
 /** Ferme le panneau quand il couvre le thread, sur téléphone : le composer revient sous les yeux. */
 export function useClosePanelOverThread(): () => void {
   const panel = experimental_useAppPanel();
-  // Même seuil que max-md, et que Réglé.
+  // Sous ce seuil, celui de max-md, le panneau couvre le thread.
   return () => {
     if (window.matchMedia("(width < 48rem)").matches) panel.close();
   };
