@@ -185,7 +185,7 @@ function SeriesBanner() {
         onAnswer={(value) => void saveAnswer(threadId, question, value)}
         onOpen={() => openQuestion(question)}
       />
-      <SendBar series={series} sending={sending} onSend={() => void send()} />
+      <SendSeriesButton series={series} sending={sending} onSend={() => void send()} />
     </div>
   );
 }
@@ -204,9 +204,7 @@ function CollapsedBanner({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
-      <Button type="button" size="sm" disabled={!series.canSend || sending} onClick={onSend}>
-        Envoyer la série ({series.answeredCount}/{series.questions.length})
-      </Button>
+      <SendSeriesButton series={series} sending={sending} onSend={onSend} size="sm" />
       <Button type="button" size="sm" variant="ghost" onClick={onReopen}>
         Rouvrir
       </Button>
@@ -375,25 +373,54 @@ function AnswerForm({
   );
 }
 
-function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: boolean; onSend: () => void }) {
-  const total = series.questions.length;
+/**
+ * « Envoyer la série », qui indique combien de questions ont une réponse. Quand certaines n'en ont pas, il demande
+ * d'abord confirmation à sa place : elles partiront « en suspens ».
+ */
+function SendSeriesButton({
+  series,
+  sending,
+  onSend,
+  size,
+}: {
+  series: CurrentSeries;
+  sending: boolean;
+  onSend: () => void;
+  size?: "sm";
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const unanswered = series.questions.length - series.answeredCount;
+  if (confirming)
+    return (
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="text-xs text-muted-foreground">
+          {unanswered === 1 ? "1 question partira" : `${unanswered} questions partiront`} « en suspens ».
+        </span>
+        <Button
+          type="button"
+          size={size}
+          disabled={sending}
+          onClick={() => {
+            setConfirming(false);
+            onSend();
+          }}
+        >
+          Envoyer quand même
+        </Button>
+        <Button type="button" size={size} variant="ghost" onClick={() => setConfirming(false)}>
+          Annuler
+        </Button>
+      </div>
+    );
   return (
-    <div className="flex flex-col gap-0.5 md:flex-row md:items-center md:gap-3">
-      <Button type="button" disabled={!series.canSend || sending} onClick={onSend}>
-        Envoyer la série ({series.answeredCount}/{total})
-      </Button>
-      <SendHint series={series} />
-    </div>
-  );
-}
-
-function SendHint({ series }: { series: CurrentSeries }) {
-  return (
-    <span className="text-[11px] leading-tight text-muted-foreground md:text-xs md:leading-normal">
-      {series.answeredCount === series.questions.length
-        ? "toutes répondues"
-        : "les questions sans réponse partent « en suspens »"}
-    </span>
+    <Button
+      type="button"
+      size={size}
+      disabled={!series.canSend || sending}
+      onClick={() => (unanswered === 0 ? onSend() : setConfirming(true))}
+    >
+      Envoyer la série ({series.answeredCount}/{series.questions.length})
+    </Button>
   );
 }
 
@@ -486,18 +513,13 @@ function QuestionScreen({
         <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           ← Retour aux sections
         </Button>
-        <div className="flex flex-col items-end gap-0.5">
-          <div className="flex flex-wrap justify-end gap-2">
-            {overThread && (
-              <Button type="button" variant="ghost" size="sm" onClick={closePanelOverThread}>
-                Retour au thread
-              </Button>
-            )}
-            <Button type="button" size="sm" disabled={!series.canSend || submitter.sending} onClick={() => void send()}>
-              Envoyer la série ({series.answeredCount}/{series.questions.length})
+        <div className="flex flex-wrap justify-end gap-2">
+          {overThread && (
+            <Button type="button" variant="ghost" size="sm" onClick={closePanelOverThread}>
+              Retour au thread
             </Button>
-          </div>
-          <SendHint series={series} />
+          )}
+          <SendSeriesButton series={series} sending={submitter.sending} onSend={() => void send()} size="sm" />
         </div>
       </div>
       <SeriesNav series={series} current={question.number} onSelect={open} />

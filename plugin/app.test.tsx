@@ -224,6 +224,7 @@ describe("écran d'une question de la série en cours", () => {
     const slot = renderScreen(17, { "816": { Q17: { kind: "yes" } } });
 
     fireEvent.click(await slot.findByRole("button", { name: "Envoyer la série (1/3)" }));
+    fireEvent.click(await slot.findByRole("button", { name: "Envoyer quand même" }));
 
     await slot.findByRole("heading", { name: "Série en cours" });
     expect(slot.inspection.composer.submits).toHaveLength(1);
@@ -247,10 +248,31 @@ describe("bannière", () => {
     await slot.findByRole("button", { name: "Envoyer la série (1/3)" });
   });
 
+  it("envoie sans confirmation une série dont toutes les questions ont une réponse", async () => {
+    const yes = { kind: "yes" } as const;
+    const slot = renderBanner(fakeServer({ "816": { Q17: yes, Q18: yes, Q19: yes } }));
+
+    fireEvent.click(await slot.findByRole("button", { name: "Envoyer la série (3/3)" }));
+
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+  });
+
+  it("demande confirmation quand des questions partiront en suspens, et n'envoie rien si on annule", async () => {
+    const slot = renderBanner(fakeServer({ "816": { Q17: { kind: "yes" } } }));
+
+    fireEvent.click(await slot.findByRole("button", { name: "Envoyer la série (1/3)" }));
+    await slot.findByText("2 questions partiront « en suspens ».");
+    fireEvent.click(slot.getByRole("button", { name: "Annuler" }));
+
+    await slot.findByRole("button", { name: "Envoyer la série (1/3)" });
+    expect(slot.inspection.composer.submits).toHaveLength(0);
+  });
+
   it("envoie la série et efface ses réponses non envoyées", async () => {
     const slot = renderBanner(fakeServer({ "816": { Q17: { kind: "yes" } } }));
 
     fireEvent.click(await slot.findByRole("button", { name: "Envoyer la série (1/3)" }));
+    fireEvent.click(await slot.findByRole("button", { name: "Envoyer quand même" }));
 
     await waitFor(() =>
       expect(slot.inspection.rpcCalls).toContainEqual({ method: "clearSeries", input: { threadId: "thr_1", seriesIds: ["816"] } }),
