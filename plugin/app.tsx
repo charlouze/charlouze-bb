@@ -1,7 +1,7 @@
 // L'app du plugin Grilling : la série en cours, en bannière compacte au-dessus du composer, et l'onglet Grilling du panneau
 // du thread, où s'ouvre l'écran de la question.
 // Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Markdown,
@@ -489,6 +489,7 @@ function QuestionScreen({
   const openQuestion = useOpenQuestion();
   const overThread = usePanelOverThread();
   const closePanelOverThread = useClosePanelOverThread();
+  const top = useRef<HTMLDivElement>(null);
   const open = (number: number) => {
     const target = series.questions.find((q) => q.number === number);
     if (target) openQuestion(target);
@@ -508,7 +509,7 @@ function QuestionScreen({
 
   // Discuter laisse le panneau ouvert, sur téléphone aussi : la réponse de l'agent arrive dans la discussion.
   return (
-    <div className="flex flex-col gap-3 text-sm">
+    <div ref={top} className="flex flex-col gap-3 text-sm">
       <div className="flex items-start justify-between gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           ← Retour aux sections
@@ -537,6 +538,18 @@ function QuestionScreen({
         placeholder="Discuter de la question…"
         compose={(text) => discussionMessage(question.number, text)}
       />
+      {/* Une longue discussion éloigne la question et sa réponse : ce bouton y ramène. */}
+      {question.discussion.length > 0 && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="self-center"
+          onClick={() => top.current?.scrollIntoView({ block: "start", behavior: "smooth" })}
+        >
+          ↑ Remonter à la question
+        </Button>
+      )}
     </div>
   );
 }
