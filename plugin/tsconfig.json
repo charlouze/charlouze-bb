@@ -27,6 +27,7 @@
     "composer.ts",
     "composer.test.ts",
     "app.tsx",
+    "app.test.tsx",
     "components",
     "lib",
     "grilling"

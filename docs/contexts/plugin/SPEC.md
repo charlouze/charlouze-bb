@@ -30,15 +30,13 @@ Le message de réponse de la série en cours est le premier message de l'humain 
 
 Une question a pour réponse, dans le message de réponse de sa série, le texte qui suit son numéro en début de ligne : le reste de cette ligne, ou les lignes suivantes jusqu'au prochain numéro. Le numéro peut s'écrire seul, `Q4`, en gras ou en citation.
 
-Une question est une décision réglée quand elle a une réponse qui n'est pas « en suspens ». Un message de l'humain dont une ligne commence par « Je reviens sur Qn » remplace la réponse de cette décision réglée.
+Une question est une décision réglée quand elle a une réponse qui n'est pas « en suspens », tant qu'aucune question reposée ne la remplace. Un message de l'humain dont une ligne commence par « Je reviens sur Qn » remplace la réponse de cette décision réglée.
 
 Les séries de l'agent qui se suivent sans message de réponse entre elles forment la série en cours, jusqu'à son message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place.
 
-La série en cours se montre dans une bannière au-dessus du composer, une question à la fois : une puce par question, répondue ou non, y montre le titre et la recommandation de la question, et la bannière ouvre l'écran de cette question dans l'onglet Grilling.
+La série en cours se montre dans une bannière d'une ligne au-dessus du composer, qui montre combien de ses questions ont une réponse et permet d'envoyer la série. La bannière ouvre dans l'onglet Grilling l'écran de la première question sans réponse de la série en cours, ou de sa première question quand toutes en ont une.
 
-L'humain peut réduire la bannière en un bandeau qui montre combien de questions de la série en cours ont une réponse, et permet de l'envoyer. La bannière reste réduite pour le thread, rechargement et changement de thread compris, jusqu'à ce que l'humain la rouvre ou qu'une série de l'agent rejoigne la série en cours.
-
-L'humain répond à une question de la série en cours par « Oui », qui accepte sa recommandation, ou par une réponse libre, et peut changer cette réponse jusqu'à l'envoi.
+L'humain répond à une question de la série en cours depuis son écran, par « Oui », qui accepte sa recommandation, ou par une réponse libre, et peut changer cette réponse jusqu'à l'envoi.
 
 « Envoyer la série » envoie un seul message ordinaire, une ligne par question de la série dans son ordre, au format `Qn : <réponse>`, « Oui » s'écrivant `oui`. Une question sans réponse y part « en suspens ». L'envoi est possible dès qu'une question a une réponse, et le bouton indique combien en ont une.
 
@@ -62,11 +60,19 @@ L'écran d'une question montre ses sous-questions suggérées, quand le fichier 
 
 L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
 
-L'écran d'une question de la série en cours s'ouvre dans l'onglet, depuis la bannière ou depuis la section Série en cours, et ramène aux sections. Il montre son titre, son corps, sa recommandation, sa réponse non envoyée quand elle en a une, et sa discussion.
+L'écran d'une question de la série en cours s'ouvre dans l'onglet, depuis la bannière, depuis la section Série en cours ou depuis l'écran d'une autre question, et ramène aux sections. Il montre son titre, son corps, sa recommandation, sa réponse non envoyée quand elle en a une, et sa discussion, et permet de lui répondre et d'envoyer la série.
+
+L'écran d'une question montre une puce par question de la série en cours, dans son ordre, qui dit si elle a une réponse non envoyée ; la puce de la question de l'écran se distingue des autres. Choisir une puce ouvre l'écran de sa question.
+
+Une réponse donnée sur l'écran d'une question ouvre l'écran de la première question sans réponse qui la suit dans la série en cours ; quand aucune ne la suit, l'écran reste sur la question répondue.
+
+Quand le panneau couvre le thread, l'écran d'une question a un bouton « Retour au thread », qui ferme le panneau.
 
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
 
-Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision.
+Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision, ou le message de réponse envoyé depuis l'écran d'une question.
+
+Une fois la série envoyée depuis l'écran d'une question, l'onglet revient à ses sections.
 
 Série en cours montre chaque question de la série en cours, avec sa réponse non envoyée quand elle en a une. Choisir une question ouvre son écran.
 
