@@ -30,7 +30,7 @@ Le message de réponse de la série en cours est le premier message de l'humain 
 
 Une question a pour réponse, dans le message de réponse de sa série, le texte qui suit son numéro en début de ligne : le reste de cette ligne, ou les lignes suivantes jusqu'au prochain numéro. Le numéro peut s'écrire seul, `Q4`, en gras ou en citation.
 
-Une question est une décision réglée quand elle a une réponse qui n'est pas « en suspens ». Un message de l'humain dont une ligne commence par « Je reviens sur Qn » remplace la réponse de cette décision réglée.
+Une question est une décision réglée quand elle a une réponse qui n'est pas « en suspens », tant qu'aucune question reposée ne la remplace. Un message de l'humain dont une ligne commence par « Je reviens sur Qn » remplace la réponse de cette décision réglée.
 
 Les séries de l'agent qui se suivent sans message de réponse entre elles forment la série en cours, jusqu'à son message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place.
 
