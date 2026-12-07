@@ -8,12 +8,10 @@ import { z } from "zod";
 import { VIEW_CHANGED } from "./channel";
 import {
   answerSchema,
-  bannerCollapsedKeys,
   readGrilling,
   seriesFormatText,
   stateFileSchemaText,
   unsentAnswerKeys,
-  withBannerCollapsed,
   withUnsentAnswer,
   type GrillingView,
   type ThreadMessage,
@@ -59,8 +57,6 @@ export const rpcContract = defineRpcContract({
     output: z.null(),
   },
   clearSeries: { input: currentSeriesInput, output: z.null() },
-  // `lastSeriesId: null` rouvre la bannière. Toujours présent, parce que bb refuse `undefined` sur le transport.
-  setBannerCollapsed: { input: threadInput.extend({ lastSeriesId: z.string().min(1).nullable() }).strict(), output: z.null() },
 });
 
 interface ConversationRow {
@@ -165,12 +161,6 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async clearSeries({ threadId, seriesIds }) {
       await bb.sdk.threads.updatePluginMetadata({ threadId, remove: unsentAnswerKeys(seriesIds) });
-      signal(threadId);
-      return null;
-    },
-    async setBannerCollapsed({ threadId, lastSeriesId }) {
-      const change = lastSeriesId === null ? { remove: bannerCollapsedKeys } : { set: withBannerCollapsed(lastSeriesId) };
-      await bb.sdk.threads.updatePluginMetadata({ threadId, ...change });
       signal(threadId);
       return null;
     },

@@ -1,6 +1,6 @@
 // Le lecteur du grilling : pur, sans rien de bb. Il lit les messages du thread et rend la vue du grilling.
-// Il tient aussi la forme sous laquelle les réponses non envoyées et l'état réduit de la bannière sont stockés, et le
-// schéma du fichier d'état : ils ne sont décrits qu'ici.
+// Il tient aussi la forme sous laquelle les réponses non envoyées sont stockées, et le schéma du fichier d'état : ils ne
+// sont décrits qu'ici.
 import { z } from "zod";
 
 export interface ThreadMessage {
@@ -68,8 +68,8 @@ export interface CurrentSeries {
   canSend: boolean;
   /** Le message de réponse que « Envoyer la série » envoie (D12). */
   answerMessage: string;
-  /** La bannière est réduite en bandeau : l'humain l'a réduite depuis que sa dernière série a rejoint la série en cours. */
-  collapsed: boolean;
+  /** Le numéro de la question qu'ouvre la bannière : la première sans réponse, sinon la première. */
+  openedFromBanner: number;
 }
 
 export interface GrillingInput {
@@ -249,7 +249,7 @@ export function readGrilling({ messages, metadata, stateFileContent, agentWorkin
     }
     openDiscussion = null;
   }
-  const current = seriesIds.length === 0 ? null : currentSeries(seriesIds, questions, stateFile, agentWorking, metadata);
+  const current = seriesIds.length === 0 ? null : currentSeries(seriesIds, questions, stateFile, agentWorking);
   return { series, currentSeries: current, tab: tabSections(settled, current, stateFile) };
 }
 
@@ -377,18 +377,6 @@ export function withUnsentAnswer(
  */
 export const unsentAnswerKeys = (seriesIds: string[]): string[] => seriesIds;
 
-// Les réponses non envoyées sont stockées sous l'identifiant de leur série, un numéro de message : cette clé n'en est pas un.
-const BANNER_COLLAPSED = "bannerCollapsed";
-
-/**
- * L'état réduit de la bannière, à écrire quand l'humain la réduit : la dernière série de la série en cours. Une série
- * qui rejoint la série en cours la rouvre donc sans écriture.
- */
-export const withBannerCollapsed = (lastSeriesId: string): Record<string, string> => ({ [BANNER_COLLAPSED]: lastSeriesId });
-
-/** Les clés à effacer quand l'humain rouvre la bannière. */
-export const bannerCollapsedKeys: string[] = [BANNER_COLLAPSED];
-
 /** Les réponses valides stockées pour une série, par clé de question. */
 function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer> {
   const forSeries = isRecord(stored) ? stored[seriesId] : undefined;
@@ -419,7 +407,6 @@ function currentSeries(
   read: QuestionBeingRead[],
   stateFile: StateFile,
   agentWorking: boolean,
-  metadata: unknown,
 ): CurrentSeries {
   const questions = read.map((question, position) => ({
     ...question,
@@ -434,7 +421,7 @@ function currentSeries(
     answeredCount,
     canSend: answeredCount > 0,
     answerMessage: questions.map((q) => `${questionKey(q.number)} : ${composeAnswer(q.unsentAnswer)}`).join("\n"),
-    collapsed: isRecord(metadata) && metadata[BANNER_COLLAPSED] === seriesIds.at(-1),
+    openedFromBanner: (questions.find((q) => q.unsentAnswer === null) ?? questions[0]!).number,
   };
 }
 

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { discussionMessage, readGrilling, revisitMessage, stateFileSchemaText, withBannerCollapsed, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
+import { discussionMessage, readGrilling, revisitMessage, stateFileSchemaText, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -381,6 +381,18 @@ describe("navigation et envoi depuis l'écran d'une question", () => {
     ]);
   });
 
+  const openedFromBanner = (answers: Record<string, unknown>) =>
+    readGrilling({ messages: thread, metadata: { "816": answers } }).currentSeries!.openedFromBanner;
+
+  it("ouvre depuis la bannière la première question sans réponse", () => {
+    expect(openedFromBanner({})).toBe(17);
+    expect(openedFromBanner({ Q17: { kind: "yes" }, Q19: { kind: "yes" } })).toBe(18);
+  });
+
+  it("ouvre depuis la bannière la première question quand toutes ont une réponse", () => {
+    expect(openedFromBanner({ Q17: { kind: "yes" }, Q18: { kind: "yes" }, Q19: { kind: "yes" } })).toBe(17);
+  });
+
   it("ne permet pas d'envoyer une série sans réponse", () => {
     expect(readGrilling({ messages: thread }).currentSeries?.canSend).toBe(false);
   });
@@ -419,26 +431,6 @@ describe("enregistrer une réponse non envoyée", () => {
     ["des réponses de la série qui ne sont pas un objet", { "816": ["oui"] }],
   ])("repart de zéro sur %s", (_, stored) => {
     expect(withUnsentAnswer(stored, "816", 17, { kind: "yes" })).toEqual({ "816": { Q17: { kind: "yes" } } });
-  });
-});
-
-describe("bannière réduite", () => {
-  it("est réduite quand l'état réduit porte la dernière série de la série en cours", () => {
-    const view = readGrilling({ messages: [agent("10", ghj1), agent("20", ghj2)], metadata: withBannerCollapsed("20") });
-
-    expect(view.currentSeries?.collapsed).toBe(true);
-  });
-
-  it("se rouvre dès qu'une série rejoint la série en cours", () => {
-    const view = readGrilling({ messages: [agent("10", ghj1), agent("20", ghj2)], metadata: withBannerCollapsed("10") });
-
-    expect(view.currentSeries?.collapsed).toBe(false);
-  });
-
-  it("est dépliée sans état réduit, à côté des réponses non envoyées", () => {
-    const view = readGrilling({ messages: [agent("10", ghj1)], metadata: { "10": { Q1: { kind: "yes" } } } });
-
-    expect(view.currentSeries).toMatchObject({ collapsed: false, answeredCount: 1 });
   });
 });
 

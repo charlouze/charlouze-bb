@@ -34,11 +34,9 @@ Une question est une décision réglée quand elle a une réponse qui n'est pas 
 
 Les séries de l'agent qui se suivent sans message de réponse entre elles forment la série en cours, jusqu'à son message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place.
 
-La série en cours se montre dans une bannière au-dessus du composer, une question à la fois : une puce par question, répondue ou non, y montre le titre et la recommandation de la question, et la bannière ouvre l'écran de cette question dans l'onglet Grilling.
+La série en cours se montre dans une bannière d'une ligne au-dessus du composer, qui montre combien de ses questions ont une réponse et permet d'envoyer la série. La bannière ouvre dans l'onglet Grilling l'écran de la première question sans réponse de la série en cours, ou de sa première question quand toutes en ont une.
 
-L'humain peut réduire la bannière en un bandeau qui montre combien de questions de la série en cours ont une réponse, et permet de l'envoyer. La bannière reste réduite pour le thread, rechargement et changement de thread compris, jusqu'à ce que l'humain la rouvre ou qu'une série de l'agent rejoigne la série en cours.
-
-L'humain répond à une question de la série en cours par « Oui », qui accepte sa recommandation, ou par une réponse libre, et peut changer cette réponse jusqu'à l'envoi.
+L'humain répond à une question de la série en cours depuis son écran, par « Oui », qui accepte sa recommandation, ou par une réponse libre, et peut changer cette réponse jusqu'à l'envoi.
 
 « Envoyer la série » envoie un seul message ordinaire, une ligne par question de la série dans son ordre, au format `Qn : <réponse>`, « Oui » s'écrivant `oui`. Une question sans réponse y part « en suspens ». L'envoi est possible dès qu'une question a une réponse, et le bouton indique combien en ont une.
 

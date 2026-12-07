@@ -1,4 +1,4 @@
-// L'app du plugin Grilling : la série en cours, en bannière compacte au-dessus du composer, et l'onglet Grilling du panneau
+// L'app du plugin Grilling : la série en cours, en bannière d'une ligne au-dessus du composer, et l'onglet Grilling du panneau
 // du thread, où s'ouvre l'écran de la question.
 // Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -6,7 +6,6 @@ import { toast } from "sonner";
 import {
   Markdown,
   definePluginApp,
-  experimental_Icon as Icon,
   useBbContext,
   useComposer,
   useRealtime,
@@ -21,7 +20,6 @@ import {
   usePanelOverThread,
   useQuestionTarget,
 } from "./question-tab";
-import { useVisibleMaxHeight } from "./visible-height";
 import type { rpcContract } from "./server";
 import {
   discussionMessage,
@@ -58,7 +56,7 @@ function useGrillingView(threadId: string | null) {
   useRealtime(VIEW_CHANGED, (payload) => {
     if ((payload as { threadId?: unknown } | null)?.threadId === threadId) refetch();
   });
-  return { rpc, view, refetch };
+  return { view, refetch };
 }
 
 const answerText = (answer: Answer) => (answer.kind === "yes" ? "Oui" : answer.text);
@@ -106,108 +104,33 @@ function useSaveAnswer(after: (next: number) => void) {
 }
 
 /**
- * La bannière compacte : les puces, le titre et la recommandation de la question choisie, de quoi y répondre et envoyer
- * la série. Le corps et la discussion sont dans l'écran de la question, que son bouton ouvre dans l'onglet.
- * Réduite, elle n'est plus qu'un bandeau, qui envoie la série et la rouvre.
+ * La bannière, d'une ligne : l'ouverture dans l'onglet de la question que donne la vue, où l'on répond, et l'envoi de
+ * la série, qui porte le compte des questions qui ont une réponse.
  */
 function SeriesBanner() {
   const { threadId } = useBbContext();
-  const { rpc, view, refetch } = useGrillingView(threadId ?? null);
+  const { view } = useGrillingView(threadId ?? null);
   const { sending, sendSeries } = useSeriesSubmit();
-  const saveAnswer = useSaveAnswer((next) => {
-    setSelected(next);
-    refetch();
-  });
   const openQuestion = useOpenQuestion();
-  const [selected, setSelected] = useState<number | null>(null);
 
   const series = view?.currentSeries ?? null;
-  const question = series?.questions.find((q) => q.number === selected) ?? series?.questions[0] ?? null;
-
-  // Chaque changement de question, par une réponse ou une puce, ramène la bannière en haut : sinon, elle garde le
-  // défilement de la question précédente.
-  const [banner, setBanner] = useState<HTMLDivElement | null>(null);
-  const shownKey = question && `${question.seriesId}/${question.number}`;
-  useEffect(() => {
-    banner?.scrollTo({ top: 0 });
-  }, [banner, shownKey]);
-  const maxHeight = useVisibleMaxHeight(banner);
-
-  if (threadId == null || series === null || question === null) return null;
-
-  const send = () => sendSeries(threadId, series);
-
-  // Réduite jusqu'à la dernière série que l'humain a vue : une série qui rejoint la série en cours la rouvre.
-  const setCollapsed = (lastSeriesId: string | null) =>
-    void rpc.call("setBannerCollapsed", { threadId, lastSeriesId }).then(refetch, reportError);
-
-  if (series.collapsed) {
-    return (
-      <CollapsedBanner
-        series={series}
-        sending={sending}
-        onSend={() => void send()}
-        onReopen={() => setCollapsed(null)}
-      />
-    );
-  }
+  if (threadId == null || series === null) return null;
+  const toOpen = series.questions.find((q) => q.number === series.openedFromBanner);
 
   return (
-    // Bornée par la hauteur réellement visible, au-dessus du clavier et en paysage, la bannière défile en entier : sur
-    // téléphone, on remonte toujours jusqu'à ses puces.
-    <div
-      ref={setBanner}
-      className="flex flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm"
-      style={{ maxHeight }}
-    >
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <SeriesNav series={series} current={question.number} onSelect={setSelected} />
-        </div>
-        {/* Sur téléphone, un chevron seul, pour laisser leur largeur aux puces. */}
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          aria-label="Réduire"
-          className="size-6 shrink-0 px-0 md:h-8 md:w-auto md:px-3"
-          onClick={() => setCollapsed(series.seriesIds.at(-1) ?? null)}
-        >
-          <Icon name="ChevronDown" aria-hidden className="md:hidden" />
-          <span className="hidden md:inline">Réduire</span>
-        </Button>
-      </div>
-      <QuestionCard question={question} />
-      {/* La clé remonte le formulaire à chaque question : son texte libre repart vide. */}
-      <AnswerForm
-        key={shownKey}
-        question={question}
-        onAnswer={(value) => void saveAnswer(threadId, question, value)}
-        onOpen={() => openQuestion(question)}
-      />
-      <SendSeriesButton series={series} sending={sending} onSend={() => void send()} />
-    </div>
-  );
-}
-
-/** Le bandeau de la bannière réduite : l'envoi de la série, qui porte combien de questions ont une réponse, et sa réouverture. */
-function CollapsedBanner({
-  series,
-  sending,
-  onSend,
-  onReopen,
-}: {
-  series: CurrentSeries;
-  sending: boolean;
-  onSend: () => void;
-  onReopen: () => void;
-}) {
-  return (
+    // Sur téléphone, un libellé court tient la ligne ; la confirmation d'envoi, plus longue, passe à la ligne.
     <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
-      <SendSeriesButton series={series} sending={sending} onSend={onSend} size="sm" />
-      <Button type="button" size="sm" variant="ghost" onClick={onReopen}>
-        Rouvrir
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        aria-label="Voir les questions"
+        onClick={() => toOpen && openQuestion(toOpen)}
+      >
+        <span className="md:hidden">Questions</span>
+        <span className="hidden md:inline">Voir les questions</span>
       </Button>
+      <SendSeriesButton series={series} sending={sending} onSend={() => void sendSeries(threadId, series)} size="sm" />
     </div>
   );
 }
@@ -247,14 +170,14 @@ function SeriesNav({
   );
 }
 
-/** Le titre, la recommandation et la réponse non envoyée de la question ; son corps aussi avec `withBody`. */
-function QuestionCard({ question, withBody = false }: { question: CurrentSeriesQuestion; withBody?: boolean }) {
+/** Le titre, le corps, la recommandation et la réponse non envoyée de la question. */
+function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
   return (
     <section aria-label={questionKey(question.number)} className="flex flex-col gap-2">
       <h3 className="font-semibold">
         {questionKey(question.number)} · {question.title}
       </h3>
-      {withBody && <Markdown content={question.body} />}
+      <Markdown content={question.body} />
       <blockquote className="rounded-r-md border-l-2 border-primary bg-primary/10 py-1.5 pr-2 pl-3">
         <Markdown content={`➡️ ${question.recommendation}`} />
       </blockquote>
@@ -335,16 +258,8 @@ function SuggestedSubQuestions({
   );
 }
 
-/** « Oui » ou une réponse libre, et, avec `onOpen`, le bouton qui ouvre l'écran de la question dans l'onglet. */
-function AnswerForm({
-  question,
-  onAnswer,
-  onOpen,
-}: {
-  question: CurrentSeriesQuestion;
-  onAnswer: (answer: Answer) => void;
-  onOpen?: () => void;
-}) {
+/** « Oui » ou une réponse libre. */
+function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; onAnswer: (answer: Answer) => void }) {
   const [freeText, setFreeText] = useState("");
   return (
     <form
@@ -368,12 +283,6 @@ function AnswerForm({
         className="min-w-0 flex-1"
         aria-label={`Réponse libre à ${questionKey(question.number)}`}
       />
-      {/* Sur téléphone, sur sa propre ligne : à côté, il écraserait le champ de réponse libre. */}
-      {onOpen && (
-        <Button type="button" variant="ghost" className="max-md:basis-full" onClick={onOpen}>
-          Voir la question
-        </Button>
-      )}
     </form>
   );
 }
@@ -539,7 +448,7 @@ function QuestionScreen({
         </div>
       </div>
       <SeriesNav series={series} current={question.number} onSelect={open} />
-      <QuestionCard question={question} withBody />
+      <QuestionCard question={question} />
       <AnswerForm question={question} onAnswer={(value) => void saveAnswer(threadId, question, value)} />
       <Discussion question={question} />
       <SuggestedSubQuestions

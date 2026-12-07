@@ -130,13 +130,10 @@ function fakeServer(metadata: unknown = null) {
       metadata = null;
       return null;
     },
-    setBannerCollapsed: () => null,
   };
 }
 
-// jsdom ne fait pas défiler : la bannière remonte en haut à chaque question.
 beforeEach(() => {
-  Element.prototype.scrollTo = () => {};
   setWidth("desktop");
 });
 
@@ -235,7 +232,31 @@ describe("écran d'une question de la série en cours", () => {
 
 describe("bannière", () => {
   const renderBanner = (server: ReturnType<typeof fakeServer>) =>
-    renderSlot(banner as never, {}, { rpc: server as never, context: { threadId: "thr_1" } });
+    renderSlot(banner as never, {}, {
+      rpc: server as never,
+      context: { threadId: "thr_1" },
+      experimental_panel: { openTab: () => true },
+    });
+
+  it("montre combien de questions ont une réponse, sans question, formulaire, puces ni « Réduire »", async () => {
+    const slot = renderBanner(fakeServer({ "816": { Q17: { kind: "yes" } } }));
+
+    await slot.findByRole("button", { name: "Voir les questions" });
+    expect(slot.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual([
+      "Voir les questions",
+      "Envoyer la série (1/3)",
+    ]);
+  });
+
+  it("ouvre l'onglet sur la question que la vue donne à ouvrir", async () => {
+    const slot = renderBanner(fakeServer({ "816": { Q17: { kind: "yes" } } }));
+
+    fireEvent.click(await slot.findByRole("button", { name: "Voir les questions" }));
+
+    expect(slot.inspection.experimental_panelCalls).toMatchObject([
+      { method: "openTab", options: { target: { seriesId: "816", number: 18 } } },
+    ]);
+  });
 
   it("remet à jour son compteur quand une réponse est enregistrée ailleurs", async () => {
     const server = fakeServer();
