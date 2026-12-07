@@ -62,13 +62,19 @@ L'écran d'une question montre ses sous-questions suggérées, quand le fichier 
 
 L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
 
-L'écran d'une question de la série en cours s'ouvre dans l'onglet, depuis la bannière ou depuis la section Série en cours, et ramène aux sections. Il montre son titre, son corps, sa recommandation, sa réponse non envoyée quand elle en a une, et sa discussion.
+L'écran d'une question de la série en cours s'ouvre dans l'onglet, depuis la bannière, depuis la section Série en cours ou depuis l'écran d'une autre question, et ramène aux sections. Il montre son titre, son corps, sa recommandation, sa réponse non envoyée quand elle en a une, et sa discussion, et permet de lui répondre et d'envoyer la série.
+
+L'écran d'une question montre une puce par question de la série en cours, dans son ordre, qui dit si elle a une réponse non envoyée ; la puce de la question de l'écran se distingue des autres. Choisir une puce ouvre l'écran de sa question.
+
+Une réponse donnée sur l'écran d'une question ouvre l'écran de la première question sans réponse qui la suit dans la série en cours ; quand aucune ne la suit, l'écran reste sur la question répondue.
 
 Quand le panneau couvre le thread, l'écran d'une question a un bouton « Retour au thread », qui ferme le panneau.
 
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
 
-Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision.
+Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision, ou le message de réponse envoyé depuis l'écran d'une question.
+
+Une fois la série envoyée depuis l'écran d'une question, l'onglet revient à ses sections.
 
 Série en cours montre chaque question de la série en cours, avec sa réponse non envoyée quand elle en a une. Choisir une question ouvre son écran.
 

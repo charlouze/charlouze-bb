@@ -82,6 +82,30 @@ function useSubmit() {
 }
 
 /**
+ * L'envoi de la série, que partagent la bannière et l'écran : le message de réponse, puis l'effacement des réponses non
+ * envoyées de la série en cours, puis `after`. Les autres envois passent par le même `submit` : un seul à la fois.
+ */
+function useSeriesSubmit() {
+  const rpc = useRpc<typeof rpcContract>();
+  const submitter = useSubmit();
+  const sendSeries = (threadId: string, series: CurrentSeries, after?: () => void) =>
+    submitter.submit(series.answerMessage, async () => {
+      await rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds });
+      after?.();
+    });
+  return { ...submitter, sendSeries };
+}
+
+/** Enregistre la réponse non envoyée d'une question, puis `after` avec le numéro de la question qu'ouvre une réponse. */
+function useSaveAnswer(after: (next: number) => void) {
+  const rpc = useRpc<typeof rpcContract>();
+  return (threadId: string, question: CurrentSeriesQuestion, answer: Answer) =>
+    rpc
+      .call("saveAnswer", { threadId, seriesId: question.seriesId, number: question.number, answer })
+      .then(() => after(question.openedByAnswer), reportError);
+}
+
+/**
  * La bannière compacte : les puces, le titre et la recommandation de la question choisie, de quoi y répondre et envoyer
  * la série. Le corps et la discussion sont dans l'écran de la question, que son bouton ouvre dans l'onglet.
  * Réduite, elle n'est plus qu'un bandeau, qui envoie la série et la rouvre.
@@ -89,7 +113,11 @@ function useSubmit() {
 function SeriesBanner() {
   const { threadId } = useBbContext();
   const { rpc, view, refetch } = useGrillingView(threadId ?? null);
-  const { sending, submit } = useSubmit();
+  const { sending, sendSeries } = useSeriesSubmit();
+  const saveAnswer = useSaveAnswer((next) => {
+    setSelected(next);
+    refetch();
+  });
   const openQuestion = useOpenQuestion();
   const [selected, setSelected] = useState<number | null>(null);
 
@@ -107,17 +135,7 @@ function SeriesBanner() {
 
   if (threadId == null || series === null || question === null) return null;
 
-  const answer = async (value: Answer) => {
-    try {
-      await rpc.call("saveAnswer", { threadId, seriesId: question.seriesId, number: question.number, answer: value });
-      setSelected(question.openedByAnswer);
-      refetch();
-    } catch (cause) {
-      reportError(cause);
-    }
-  };
-
-  const send = () => submit(series.answerMessage, () => rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds }));
+  const send = () => sendSeries(threadId, series);
 
   // Réduite jusqu'à la dernière série que l'humain a vue : une série qui rejoint la série en cours la rouvre.
   const setCollapsed = (lastSeriesId: string | null) =>
@@ -164,7 +182,7 @@ function SeriesBanner() {
       <AnswerForm
         key={shownKey}
         question={question}
-        onAnswer={(value) => void answer(value)}
+        onAnswer={(value) => void saveAnswer(threadId, question, value)}
         onOpen={() => openQuestion(question)}
       />
       <SendBar series={series} sending={sending} onSend={() => void send()} />
@@ -314,7 +332,7 @@ function SuggestedSubQuestions({
   );
 }
 
-/** « Oui » ou une réponse libre, et le bouton qui ouvre l'écran de la question dans l'onglet. */
+/** « Oui » ou une réponse libre, et, avec `onOpen`, le bouton qui ouvre l'écran de la question dans l'onglet. */
 function AnswerForm({
   question,
   onAnswer,
@@ -322,7 +340,7 @@ function AnswerForm({
 }: {
   question: CurrentSeriesQuestion;
   onAnswer: (answer: Answer) => void;
-  onOpen: () => void;
+  onOpen?: () => void;
 }) {
   const [freeText, setFreeText] = useState("");
   return (
@@ -348,9 +366,11 @@ function AnswerForm({
         aria-label={`Réponse libre à ${questionKey(question.number)}`}
       />
       {/* Sur téléphone, sur sa propre ligne : à côté, il écraserait le champ de réponse libre. */}
-      <Button type="button" variant="ghost" className="max-md:basis-full" onClick={onOpen}>
-        Voir la question
-      </Button>
+      {onOpen && (
+        <Button type="button" variant="ghost" className="max-md:basis-full" onClick={onOpen}>
+          Voir la question
+        </Button>
+      )}
     </form>
   );
 }
@@ -362,10 +382,18 @@ function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: 
       <Button type="button" disabled={!series.canSend || sending} onClick={onSend}>
         Envoyer la série ({series.answeredCount}/{total})
       </Button>
-      <span className="text-[11px] leading-tight text-muted-foreground md:text-xs md:leading-normal">
-        {series.answeredCount === total ? "toutes répondues" : "les questions sans réponse partent « en suspens »"}
-      </span>
+      <SendHint series={series} />
     </div>
+  );
+}
+
+function SendHint({ series }: { series: CurrentSeries }) {
+  return (
+    <span className="text-[11px] leading-tight text-muted-foreground md:text-xs md:leading-normal">
+      {series.answeredCount === series.questions.length
+        ? "toutes répondues"
+        : "les questions sans réponse partent « en suspens »"}
+    </span>
   );
 }
 
@@ -374,15 +402,24 @@ function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: 
  * entrée de `view.tab`, dans son ordre, le lecteur ayant déjà retiré les vides.
  */
 function GrillingTab({ threadId }: { threadId: string }) {
-  const { view } = useGrillingView(threadId);
+  const { view, refetch } = useGrillingView(threadId);
   const targeted = useQuestionTarget();
+  const series = view?.currentSeries;
   const question = targeted
-    ? view?.currentSeries?.questions.find(
-        (q) => q.seriesId === targeted.target.seriesId && q.number === targeted.target.number,
-      )
+    ? series?.questions.find((q) => q.seriesId === targeted.target.seriesId && q.number === targeted.target.number)
     : undefined;
-  if (targeted && question) {
-    return <QuestionScreen key={`${question.seriesId}/${question.number}`} question={question} onBack={targeted.clear} />;
+  if (targeted && series && question) {
+    // La clé remonte l'écran à chaque question : sa réponse libre et ses champs repartent vides.
+    return (
+      <QuestionScreen
+        key={`${question.seriesId}/${question.number}`}
+        threadId={threadId}
+        series={series}
+        question={question}
+        onAnswered={refetch}
+        onBack={targeted.clear}
+      />
+    );
   }
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -405,27 +442,67 @@ function GrillingTab({ threadId }: { threadId: string }) {
 }
 
 /**
- * L'écran de la question, dans l'onglet : tout ce qu'elle porte et sa discussion. On n'y répond pas : on répond depuis
- * la bannière seulement.
+ * L'écran de la question, dans l'onglet : les puces de la série en cours, tout ce que la question porte, de quoi lui
+ * répondre et envoyer la série, et sa discussion. L'écran suit la cible de l'onglet : une puce ou une réponse la change.
  */
-function QuestionScreen({ question, onBack }: { question: CurrentSeriesQuestion; onBack: () => void }) {
-  const submitter = useSubmit();
+function QuestionScreen({
+  threadId,
+  series,
+  question,
+  onAnswered,
+  onBack,
+}: {
+  threadId: string;
+  series: CurrentSeries;
+  question: CurrentSeriesQuestion;
+  onAnswered: () => void;
+  onBack: () => void;
+}) {
+  const submitter = useSeriesSubmit();
+  const openQuestion = useOpenQuestion();
   const overThread = usePanelOverThread();
   const closePanelOverThread = useClosePanelOverThread();
+  const open = (number: number) => {
+    const target = series.questions.find((q) => q.number === number);
+    if (target) openQuestion(target);
+  };
+  const saveAnswer = useSaveAnswer((next) => {
+    open(next);
+    onAnswered();
+  });
+
+  // Une fois la série envoyée, la question n'est plus dans la série en cours : retour aux sections, et au thread quand
+  // le panneau le couvre (D9, D10).
+  const send = () =>
+    submitter.sendSeries(threadId, series, () => {
+      closePanelOverThread();
+      onBack();
+    });
+
   // Discuter laisse le panneau ouvert, sur téléphone aussi : la réponse de l'agent arrive dans la discussion.
   return (
     <div className="flex flex-col gap-3 text-sm">
-      <div className="flex justify-between gap-2">
+      <div className="flex items-start justify-between gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           ← Retour aux sections
         </Button>
-        {overThread && (
-          <Button type="button" variant="ghost" size="sm" onClick={closePanelOverThread}>
-            Retour au thread
-          </Button>
-        )}
+        <div className="flex flex-col items-end gap-0.5">
+          <div className="flex flex-wrap justify-end gap-2">
+            {overThread && (
+              <Button type="button" variant="ghost" size="sm" onClick={closePanelOverThread}>
+                Retour au thread
+              </Button>
+            )}
+            <Button type="button" size="sm" disabled={!series.canSend || submitter.sending} onClick={() => void send()}>
+              Envoyer la série ({series.answeredCount}/{series.questions.length})
+            </Button>
+          </div>
+          <SendHint series={series} />
+        </div>
       </div>
+      <SeriesNav series={series} current={question.number} onSelect={open} />
       <QuestionCard question={question} withBody />
+      <AnswerForm question={question} onAnswer={(value) => void saveAnswer(threadId, question, value)} />
       <Discussion question={question} />
       <SuggestedSubQuestions
         question={question}
