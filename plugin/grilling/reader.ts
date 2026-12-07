@@ -28,6 +28,29 @@ export interface Series {
   questions: Question[];
 }
 
+/**
+ * Une entrée de la discussion d'une question, avec son auteur : un message, ou la série de l'agent qui repose la
+ * question discutée, dont elle garde le texte autour des questions, la version qu'elle remplace et la sienne, dont
+ * l'écran montre le diff (#51).
+ */
+export type DiscussionEntry =
+  | (ThreadMessage & { kind: "message" })
+  | {
+      kind: "askingAgain";
+      id: string;
+      author: "agent";
+      /** Le texte de la série avant sa première question. */
+      textBefore: string;
+      /** Le numéro sous lequel la question est reposée. */
+      number: number;
+      /** La version de la question juste avant cette série. */
+      replaced: Omit<Question, "number">;
+      /** La version que cette série pose : la suivante la remplacera, chaque entrée gardant son propre diff. */
+      askedAgain: Omit<Question, "number">;
+      /** Le texte de la série après sa dernière recommandation. */
+      textAfter: string;
+    };
+
 /** Une réponse donnée dans la bannière : « Oui », qui accepte la recommandation, ou une réponse libre. */
 export const answerSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("yes") }).strict(),
@@ -45,9 +68,10 @@ export interface CurrentSeriesQuestion extends Question {
   unsentAnswer: Answer | null;
   /**
    * La discussion de la question, dans l'ordre (D16) : chaque message de discussion, sans son préfixe,
-   * suivi des messages de l'agent qui lui répondent.
+   * suivi des messages de l'agent qui lui répondent, chacun une entrée « message » avec son auteur, et de chaque série
+   * qui repose la question, une entrée « askingAgain » de l'agent.
    */
-  discussion: ThreadMessage[];
+  discussion: DiscussionEntry[];
   /** Vrai quand le dernier message de la discussion vient de l'humain et que l'agent travaille : « L'agent répond… » (D7). */
   agentReplying: boolean;
   /** Les sous-questions suggérées par le fichier d'état, chacune avec son message prêt à envoyer (D17). */
@@ -206,8 +230,9 @@ export function readGrilling({ messages, metadata, stateFileContent, agentWorkin
   let seriesIds: string[] = [];
   // Les questions de la série en cours, au fil de sa lecture : un message de discussion y cherche sa question.
   let questions: QuestionBeingRead[] = [];
-  // La discussion où vont les messages de l'agent : celle du dernier message de discussion, jusqu'à la prochaine série.
-  let openDiscussion: ThreadMessage[] | null = null;
+  // La discussion où vont les messages de l'agent : celle du dernier message de discussion, jusqu'à la prochaine série
+  // qui ne repose pas la question discutée.
+  let openDiscussion: DiscussionEntry[] | null = null;
   for (const message of messages) {
     if (message.author === "human") {
       const lines = answerLines(message.text);
@@ -225,14 +250,16 @@ export function readGrilling({ messages, metadata, stateFileContent, agentWorkin
         continue;
       }
       openDiscussion = questions.find((q) => q.number === number)?.discussion ?? null;
-      openDiscussion?.push({ ...message, text: message.text.replace(DISCUSSION_PREFIX, "") });
+      openDiscussion?.push({ kind: "message", ...message, text: message.text.replace(DISCUSSION_PREFIX, "") });
       continue;
     }
-    const asked = splitSeries(message.text);
-    if (asked === null) {
-      openDiscussion?.push(message);
+    const split = splitSeries(message.text);
+    if (split === null) {
+      openDiscussion?.push({ kind: "message", ...message });
       continue;
     }
+    const { questions: asked, textBefore, textAfter } = split;
+    const discussed = questions.find((q) => q.discussion === openDiscussion);
     // Dans la série en cours, addQuestion remplace ; replaceAskedAgain ne touche qu'aux séries déjà répondues.
     replaceAskedAgain(series.filter((s) => !seriesIds.includes(s.id)), settled, asked);
     const added = { id: message.id, questions: asked };
@@ -247,7 +274,23 @@ export function readGrilling({ messages, metadata, stateFileContent, agentWorkin
         discussion: [],
       });
     }
-    openDiscussion = null;
+    // La question qui remplace la question discutée en garde la discussion (addQuestion) : la série y entre, ouverte.
+    const askedAgain = discussed && questions.find((q) => q.seriesId === added.id && q.discussion === openDiscussion);
+    if (!askedAgain) {
+      openDiscussion = null;
+      continue;
+    }
+    const { title, body, recommendation } = discussed;
+    askedAgain.discussion.push({
+      kind: "askingAgain",
+      id: message.id,
+      author: "agent",
+      textBefore,
+      number: askedAgain.number,
+      replaced: { title, body, recommendation },
+      askedAgain: { title: askedAgain.title, body: askedAgain.body, recommendation: askedAgain.recommendation },
+      textAfter,
+    });
   }
   const current = seriesIds.length === 0 ? null : currentSeries(seriesIds, questions, stateFile, agentWorking);
   return { series, currentSeries: current, tab: tabSections(settled, current, stateFile) };
@@ -395,7 +438,9 @@ function suggestedSubQuestions(question: QuestionBeingRead, stateFile: StateFile
   // Object.hasOwn : une question n'hérite pas des sous-questions d'une clé du prototype.
   const suggested = Object.hasOwn(stateFile.suggestedSubQuestions, key) ? stateFile.suggestedSubQuestions[key]! : [];
   // Comparé au blanc près : le message envoyé n'a plus le préfixe de discussion, mais peut garder des blancs.
-  const sentTexts = new Set(question.discussion.filter((message) => message.author === "human").map((message) => message.text.trim()));
+  const sentTexts = new Set(
+    question.discussion.flatMap((entry) => (entry.kind === "message" && entry.author === "human" ? [entry.text.trim()] : [])),
+  );
   return suggested
     .filter((text) => !sentTexts.has(text.trim()))
     .map((text) => ({ text, message: discussionMessage(question.number, text) }));
@@ -428,8 +473,8 @@ function currentSeries(
 /**
  * Les questions de la série en cours, une fois `added` posée : elle prend la place de la première question d'une série
  * précédente qui porte son numéro ou son titre, et en efface une autre qui porterait l'un ou l'autre ; sinon elle s'ajoute.
- * La question qui en remplace une garde sa discussion, qui l'a souvent fait reposer, et n'emporte sa réponse non
- * envoyée que si elle est la même question ; une réponse stockée sous sa propre série l'emporte.
+ * La question qui en remplace une garde sa discussion, qui l'a souvent fait reposer : le même tableau, où readGrilling
+ * continue d'écrire et par lequel il la reconnaît. Elle n'emporte sa réponse non envoyée que si elle est la même question ; une réponse stockée sous sa propre série l'emporte.
  */
 function addQuestion(questions: QuestionBeingRead[], added: QuestionBeingRead): QuestionBeingRead[] {
   const replaces = (q: QuestionBeingRead) =>
@@ -459,22 +504,28 @@ const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)([^*]*)\*\*\s*((?:\*[^*]+\*|_[^_]+
 const RECOMMENDATION = /^➡️?\s*/;
 const SEPARATOR = /^\s*---\s*$/;
 
-/** Les questions du message s'il se découpe entièrement au format des séries, sinon null (D5, D6). */
-function splitSeries(text: string): Question[] | null {
+/**
+ * Les questions du message s'il se découpe entièrement au format des séries, avec son texte avant la première question
+ * et après la dernière recommandation, sinon null (D5, D6).
+ */
+function splitSeries(text: string): { textBefore: string; questions: Question[]; textAfter: string } | null {
   const lines = text.split("\n");
   const starts = lines.flatMap((line, index) => (QUESTION_START.test(line) ? [index] : []));
   if (starts.length === 0) return null;
   const questions: Question[] = [];
+  let textAfter = "";
   for (const [k, start] of starts.entries()) {
     const isLast = k === starts.length - 1;
-    const question = parseQuestion(lines.slice(start, isLast ? undefined : starts[k + 1]), isLast);
-    if (question === null) return null;
-    questions.push(question);
+    const parsed = parseQuestion(lines.slice(start, isLast ? undefined : starts[k + 1]), isLast);
+    if (parsed === null) return null;
+    questions.push(parsed.question);
+    textAfter = parsed.textAfter;
   }
-  return questions;
+  return { textBefore: lines.slice(0, starts[0]).join("\n").trim(), questions, textAfter };
 }
 
-function parseQuestion(lines: string[], isLast: boolean): Question | null {
+/** La question et, pour la dernière, le texte qui suit sa recommandation, sans le --- qui l'en sépare. */
+function parseQuestion(lines: string[], isLast: boolean): { question: Question; textAfter: string } | null {
   const header = QUESTION_HEADER.exec(lines[0]!);
   const recommendationAt = lines.findIndex((line) => RECOMMENDATION.test(line));
   if (header === null || recommendationAt < 1) return null;
@@ -492,5 +543,10 @@ function parseQuestion(lines: string[], isLast: boolean): Question | null {
   if (title!.trim() === "" || body === "" || recommendation === "") return null;
   const annotation = [boldAnnotation!.trim(), italicAnnotation?.trim() ?? ""].filter((part) => part !== "").join(" ");
   const bodyLead = annotation === "" ? "" : annotation + (bodyStart!.trim() === "" ? "\n\n" : " ");
-  return { number: Number(number), title: title!.trim(), body: bodyLead + body, recommendation };
+  const following = recommendationEnd === -1 ? [] : fromRecommendation.slice(recommendationEnd);
+  const textAt = following.findIndex((line) => line.trim() !== "");
+  return {
+    question: { number: Number(number), title: title!.trim(), body: bodyLead + body, recommendation },
+    textAfter: following.slice(SEPARATOR.test(following[textAt] ?? "") ? textAt + 1 : 0).join("\n").trim(),
+  };
 }

@@ -11,6 +11,11 @@ const ghj2 = fixture("series-thr_ghjixak8c6-2.assistant.txt");
 
 const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
 const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
+/** Une entrée « message » de la discussion d'une question. */
+const said = {
+  human: (id: string, text: string) => ({ kind: "message", ...human(id, text) }),
+  agent: (id: string, text: string) => ({ kind: "message", ...agent(id, text) }),
+};
 
 describe("découpage des séries", () => {
   it("découpe une vraie série, préambule et texte final compris", () => {
@@ -447,7 +452,7 @@ describe("discussion d'une question", () => {
 
   it("relit le message composé comme un message de discussion de sa question, avec le texte du champ", () => {
     expect(discussionOf([series, discussing("817", 18, "pourquoi un seul contexte ?")], 18)).toEqual([
-      human("817", "pourquoi un seul contexte ?"),
+      said.human("817", "pourquoi un seul contexte ?"),
     ]);
   });
 
@@ -505,9 +510,9 @@ describe("discussion d'une question", () => {
     ];
 
     expect(discussionOf(messages, 18)).toEqual([
-      human("817", "pourquoi un seul contexte ?"),
-      agent("818", "Parce que le plugin n'a qu'une frontière."),
-      agent("819", "Et le framework reste à part."),
+      said.human("817", "pourquoi un seul contexte ?"),
+      said.agent("818", "Parce que le plugin n'a qu'une frontière."),
+      said.agent("819", "Et le framework reste à part."),
     ]);
     expect(discussionOf(messages, 17)).toEqual([]);
   });
@@ -524,18 +529,18 @@ describe("discussion d'une question", () => {
     ];
 
     expect(discussionOf(messages, 18)).toEqual([
-      human("817", "pourquoi ?"),
-      agent("818", "Parce que."),
-      human("821", "d'accord, mais encore ?"),
-      agent("822", "Rien de plus."),
+      said.human("817", "pourquoi ?"),
+      said.agent("818", "Parce que."),
+      said.human("821", "d'accord, mais encore ?"),
+      said.agent("822", "Rien de plus."),
     ]);
-    expect(discussionOf(messages, 17)).toEqual([human("819", "et ici ?"), agent("820", "Pareil.")]);
+    expect(discussionOf(messages, 17)).toEqual([said.human("819", "et ici ?"), said.agent("820", "Pareil.")]);
   });
 
   it("n'y rattache pas les messages de l'agent qui précèdent la discussion", () => {
     const messages = [series, agent("817", "Une précision."), discussing("818", 19, "lequel ?"), agent("819", "Celui-ci.")];
 
-    expect(discussionOf(messages, 19)).toEqual([human("818", "lequel ?"), agent("819", "Celui-ci.")]);
+    expect(discussionOf(messages, 19)).toEqual([said.human("818", "lequel ?"), said.agent("819", "Celui-ci.")]);
   });
 
   it("prend fin au premier message de l'humain qui n'est pas un message de discussion", () => {
@@ -556,7 +561,7 @@ describe("discussion d'une question", () => {
     ];
 
     expect(readGrilling({ messages }).currentSeries?.seriesIds).toEqual(["816"]);
-    expect(discussionOf(messages, 18)).toEqual([human("817", "pourquoi ?"), agent("818", "Parce que.")]);
+    expect(discussionOf(messages, 18)).toEqual([said.human("817", "pourquoi ?"), said.agent("818", "Parce que.")]);
   });
 
   it("repart de zéro avec une nouvelle série", () => {
@@ -583,7 +588,16 @@ describe("discussion d'une question", () => {
       [18, "816"],
       [19, "927"],
     ]);
-    expect(discussionOf(messages, 19)).toEqual([human("817", "et Flux ?")]);
+    expect(discussionOf(messages, 19)).toEqual([
+      said.human("817", "et Flux ?"),
+      expect.objectContaining({
+        kind: "askingAgain",
+        id: "927",
+        author: "agent",
+        number: 19,
+        replaced: expect.objectContaining({ title: "Les termes du glossaire de Flux" }),
+      }),
+    ]);
   });
 
   it("cherche la question discutée dans toute la série en cours, séries réunies comprises", () => {
@@ -597,8 +611,8 @@ describe("discussion d'une question", () => {
     ];
 
     expect(readGrilling({ messages }).currentSeries?.seriesIds).toEqual(["71", "72"]);
-    expect(discussionOf(messages, 5)).toEqual([human("73", "pourquoi ?"), agent("74", "Parce que.")]);
-    expect(discussionOf(messages, 1)).toEqual([human("75", "et ici ?")]);
+    expect(discussionOf(messages, 5)).toEqual([said.human("73", "pourquoi ?"), said.agent("74", "Parce que.")]);
+    expect(discussionOf(messages, 1)).toEqual([said.human("75", "et ici ?")]);
   });
 
   it("donne à la question reposée sous un autre numéro, par son titre, la discussion de celle qu'elle remplace", () => {
@@ -613,7 +627,10 @@ describe("discussion d'une question", () => {
     ];
 
     expect(readGrilling({ messages }).currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 5, 4]);
-    expect(discussionOf(messages, 5)).toEqual([human("72", "pourquoi ?")]);
+    expect(discussionOf(messages, 5)).toEqual([
+      said.human("72", "pourquoi ?"),
+      expect.objectContaining({ kind: "askingAgain", id: "73", number: 5, replaced: expect.objectContaining({ title: "Terme : Ticket ou Issue" }) }),
+    ]);
   });
 
   it("ne ferme pas la série sur un « Sur Qn » dont Qn est absente de la série, sans le rattacher à aucune question", () => {
@@ -625,6 +642,110 @@ describe("discussion d'une question", () => {
     expect(view.currentSeries?.seriesIds).toEqual(["816"]);
     expect(view.currentSeries?.questions[0]?.unsentAnswer).toEqual({ kind: "yes" });
     expect(view.currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
+  });
+
+  describe("série qui repose la question discutée", () => {
+    // thr_tnzi8hzx62 : deux discussions de Q1, chacune suivie d'un message qui la repose avec du texte autour, puis d'un résumé.
+    const tnzi = agent("11", fixture("series-thr_tnzi8hzx62.assistant.txt"));
+    const reposed1 = fixture("series-thr_tnzi8hzx62-reposee-1.assistant.txt");
+    const reposed2 = fixture("series-thr_tnzi8hzx62-reposee-2.assistant.txt");
+    const versionOf = (messages: ThreadMessage[], number: number) => {
+      const { title, body, recommendation } = readGrilling({ messages }).currentSeries!.questions.find((q) => q.number === number)!;
+      return { title, body, recommendation };
+    };
+    const textBefore = (text: string) => text.slice(0, text.indexOf("❓")).trim();
+    const tnziThread = [
+      tnzi,
+      discussing("49", 1, "j'ai du mal à me décider sur ce point"),
+      agent("57", "Je garde ma recommandation."),
+      discussing("71", 1, "je me servirais du panel aussi pour la navigation"),
+      agent("79", reposed1),
+      agent("90", "Ta proposition m'a convaincu, et Q1 est reposée dans ce sens."),
+      discussing("95", 1, "titre + recommandation sans le corps, c'est inutile !"),
+      agent("103", reposed2),
+      agent("117", "Tu m'as convaincu : sans le corps, la bannière ne permet pas de répondre."),
+    ];
+
+    it("entre dans la discussion avec son texte autour, la version qu'elle remplace et la sienne, suivie du résumé, chaque fois", () => {
+      expect(discussionOf(tnziThread, 1)).toEqual([
+        said.human("49", "j'ai du mal à me décider sur ce point"),
+        said.agent("57", "Je garde ma recommandation."),
+        said.human("71", "je me servirais du panel aussi pour la navigation"),
+        {
+          kind: "askingAgain",
+          id: "79",
+          author: "agent",
+          textBefore: textBefore(reposed1),
+          number: 1,
+          replaced: versionOf([tnzi], 1),
+          askedAgain: versionOf(tnziThread.slice(0, 5), 1),
+          textAfter: "",
+        },
+        said.agent("90", "Ta proposition m'a convaincu, et Q1 est reposée dans ce sens."),
+        said.human("95", "titre + recommandation sans le corps, c'est inutile !"),
+        {
+          kind: "askingAgain",
+          id: "103",
+          author: "agent",
+          textBefore: textBefore(reposed2),
+          number: 1,
+          replaced: versionOf(tnziThread.slice(0, 5), 1),
+          askedAgain: versionOf(tnziThread, 1),
+          textAfter: "",
+        },
+        said.agent("117", "Tu m'as convaincu : sans le corps, la bannière ne permet pas de répondre."),
+      ]);
+      expect(readGrilling({ messages: tnziThread }).currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it("garde son texte après la dernière recommandation", () => {
+      const messages = [...tnziThread.slice(0, 4), agent("79", `${reposed1}\n\nQ2 à Q5 n'ont pas changé.`)];
+
+      expect(discussionOf(messages, 1)?.at(-1)).toMatchObject({ kind: "askingAgain", textAfter: "Q2 à Q5 n'ont pas changé." });
+    });
+
+    it("ne garde pas dans son texte après la dernière recommandation le --- qui l'en sépare", () => {
+      const messages = [...tnziThread.slice(0, 4), agent("79", `${reposed1}\n\n---\n\nQ2 à Q5 n'ont pas changé.`)];
+
+      expect(discussionOf(messages, 1)?.at(-1)).toMatchObject({ kind: "askingAgain", textAfter: "Q2 à Q5 n'ont pas changé." });
+    });
+
+    it("donne des textes avant et après vides à un message qui ne contient que la question reposée", () => {
+      const messages = [...tnziThread.slice(0, 4), agent("79", reposed1.slice(reposed1.indexOf("❓")))];
+
+      expect(discussionOf(messages, 1)?.at(-1)).toMatchObject({ kind: "askingAgain", textBefore: "", textAfter: "" });
+    });
+
+    it("laisse rejoindre la série en cours, sans discussion, une question nouvelle de la même série", () => {
+      const added = `${reposed1}\n\n---\n\n❓ **Q6** - **Place de l'envoi** : où va « Envoyer la série » ?\n\n➡️ Aux deux endroits.\n\nVoilà.`;
+      const messages = [...tnziThread.slice(0, 4), agent("79", added), agent("80", "Une précision.")];
+      const view = readGrilling({ messages });
+
+      expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(view.currentSeries?.questions.find((q) => q.number === 6)?.discussion).toEqual([]);
+      expect(discussionOf(messages, 1)?.slice(-2)).toEqual([
+        expect.objectContaining({ kind: "askingAgain", id: "79", number: 1, textAfter: "Voilà." }),
+        said.agent("80", "Une précision."),
+      ]);
+    });
+
+    it("clôt la discussion quand la série ne repose pas la question discutée", () => {
+      const other = "❓ **Q6** - **Place de l'envoi** : où va « Envoyer la série » ?\n\n➡️ Aux deux endroits.";
+      const messages = [...tnziThread.slice(0, 4), agent("79", other), agent("80", "Une précision.")];
+
+      expect(discussionOf(messages, 1)).toEqual([
+        said.human("49", "j'ai du mal à me décider sur ce point"),
+        said.agent("57", "Je garde ma recommandation."),
+        said.human("71", "je me servirais du panel aussi pour la navigation"),
+      ]);
+      expect(discussionOf(messages, 6)).toEqual([]);
+    });
+
+    it("fait disparaître « L'agent répond… » dès que la question est reposée", () => {
+      const view = readGrilling({ messages: tnziThread.slice(0, 5), agentWorking: true });
+
+      expect(view.currentSeries?.questions[0]?.agentReplying).toBe(false);
+    });
   });
 
   it("lit comme un message de réponse un message dont le préfixe n'ouvre pas le message", () => {
@@ -1040,8 +1161,8 @@ describe("fichier d'état", () => {
 
     expect(view.currentSeries?.seriesIds).toEqual(["816"]);
     expect(view.currentSeries?.questions[1]!.discussion).toEqual([
-      human("817", "Pourquoi un seul contexte ?"),
-      agent("818", "Parce que…"),
+      said.human("817", "Pourquoi un seul contexte ?"),
+      said.agent("818", "Parce que…"),
     ]);
   });
 
