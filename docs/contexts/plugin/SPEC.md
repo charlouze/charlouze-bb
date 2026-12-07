@@ -64,6 +64,8 @@ L'onglet « Grilling » du panneau du thread apparaît avec la première série.
 
 L'écran d'une question de la série en cours s'ouvre dans l'onglet, depuis la bannière ou depuis la section Série en cours, et ramène aux sections. Il montre son titre, son corps, sa recommandation, sa réponse non envoyée quand elle en a une, et sa discussion.
 
+Quand le panneau couvre le thread, l'écran d'une question a un bouton « Retour au thread », qui ferme le panneau.
+
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
 
 Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision.

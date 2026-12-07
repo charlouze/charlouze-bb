@@ -14,7 +14,13 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
 import { sendText } from "./composer";
-import { grillingTab, useClosePanelOverThread, useOpenQuestion, useQuestionTarget } from "./question-tab";
+import {
+  grillingTab,
+  useClosePanelOverThread,
+  useOpenQuestion,
+  usePanelOverThread,
+  useQuestionTarget,
+} from "./question-tab";
 import { useVisibleMaxHeight } from "./visible-height";
 import type { rpcContract } from "./server";
 import {
@@ -411,12 +417,21 @@ function GrillingTab({ threadId }: { threadId: string }) {
  */
 function QuestionScreen({ question, onBack }: { question: CurrentSeriesQuestion; onBack: () => void }) {
   const submitter = useSubmit();
-  // Le panneau reste ouvert, sur téléphone aussi : la réponse de l'agent arrive dans la discussion (D6, D8).
+  const overThread = usePanelOverThread();
+  const closePanelOverThread = useClosePanelOverThread();
+  // Discuter laisse le panneau ouvert, sur téléphone aussi : la réponse de l'agent arrive dans la discussion.
   return (
     <div className="flex flex-col gap-3 text-sm">
-      <Button type="button" variant="ghost" size="sm" className="self-start" onClick={onBack}>
-        ← Retour aux sections
-      </Button>
+      <div className="flex justify-between gap-2">
+        <Button type="button" variant="ghost" size="sm" onClick={onBack}>
+          ← Retour aux sections
+        </Button>
+        {overThread && (
+          <Button type="button" variant="ghost" size="sm" onClick={closePanelOverThread}>
+            Retour au thread
+          </Button>
+        )}
+      </div>
       <QuestionCard question={question} withBody />
       <Discussion question={question} />
       <SuggestedSubQuestions
