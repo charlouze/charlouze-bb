@@ -387,11 +387,13 @@ function SendSeriesButton({
   sending,
   onSend,
   size,
+  className,
 }: {
   series: CurrentSeries;
   sending: boolean;
   onSend: () => void;
   size?: "sm";
+  className?: string;
 }) {
   const [confirming, setConfirming] = useState(false);
   const unanswered = series.questions.length - series.answeredCount;
@@ -421,6 +423,7 @@ function SendSeriesButton({
     <Button
       type="button"
       size={size}
+      className={className}
       disabled={!series.canSend || sending}
       onClick={() => (unanswered === 0 ? onSend() : setConfirming(true))}
     >
@@ -515,17 +518,24 @@ function QuestionScreen({
   // Discuter laisse le panneau ouvert, sur téléphone aussi : la réponse de l'agent arrive dans la discussion.
   return (
     <div ref={top} className="flex flex-col gap-3 text-sm">
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           ← Retour aux sections
         </Button>
-        <div className="flex flex-wrap justify-end gap-2">
-          {overThread && (
-            <Button type="button" variant="ghost" size="sm" onClick={closePanelOverThread}>
-              Retour au thread
-            </Button>
-          )}
-          <SendSeriesButton series={series} sending={submitter.sending} onSend={() => void send()} size="sm" />
+        {overThread && (
+          <Button type="button" variant="ghost" size="sm" onClick={closePanelOverThread}>
+            Retour au thread
+          </Button>
+        )}
+        {/* Sur téléphone, les deux retours tiennent la première ligne, et l'envoi toute la suivante. */}
+        <div className={cn("flex justify-end", overThread && "basis-full")}>
+          <SendSeriesButton
+            series={series}
+            sending={submitter.sending}
+            onSend={() => void send()}
+            size="sm"
+            className={overThread ? "w-full" : undefined}
+          />
         </div>
       </div>
       <SeriesNav series={series} current={question.number} onSelect={open} />
