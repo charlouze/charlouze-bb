@@ -573,17 +573,20 @@ function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
  */
 function RevisitForm({ number, onSent }: { number: number; onSent: () => void }) {
   const closePanelOverThread = useClosePanelOverThread();
+  // Le retrait aligne le champ sur le texte de la décision, dans la liste de Réglé.
   return (
-    <MessageForm
-      autoFocus
-      label={`Retour sur ${questionKey(number)}`}
-      placeholder="Ta nouvelle réponse…"
-      compose={(text) => revisitMessage(number, text)}
-      onSent={() => {
-        onSent();
-        closePanelOverThread();
-      }}
-    />
+    <div className="px-2 py-1">
+      <MessageForm
+        autoFocus
+        label={`Retour sur ${questionKey(number)}`}
+        placeholder="Ta nouvelle réponse…"
+        compose={(text) => revisitMessage(number, text)}
+        onSent={() => {
+          onSent();
+          closePanelOverThread();
+        }}
+      />
+    </div>
   );
 }
 
@@ -613,7 +616,7 @@ function MessageForm({
   const empty = text.trim() === "";
   return (
     <form
-      className="flex items-center gap-2 px-2 py-1"
+      className="flex items-center gap-2"
       onSubmit={(event) => {
         event.preventDefault();
         if (empty) return;
