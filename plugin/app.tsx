@@ -232,7 +232,12 @@ function SeriesNav({
           aria-label={`${questionKey(q.number)} ${q.title}, ${q.unsentAnswer === null ? "sans réponse" : "répondue"}`}
           className={cn(
             "truncate rounded-full border px-2.5 py-0.5 text-left text-xs md:max-w-56",
-            q.number === current ? "border-primary text-foreground" : "border-border text-muted-foreground",
+            q.number === current ? "border-primary" : "border-border",
+            q.unsentAnswer === null
+              ? q.number === current
+                ? "text-foreground"
+                : "text-muted-foreground"
+              : "bg-primary/10 text-primary",
           )}
         >
           {q.unsentAnswer === null ? "○" : "✓"} {questionKey(q.number)} {q.title}
@@ -250,7 +255,7 @@ function QuestionCard({ question, withBody = false }: { question: CurrentSeriesQ
         {questionKey(question.number)} · {question.title}
       </h3>
       {withBody && <Markdown content={question.body} />}
-      <blockquote className="border-l-2 border-primary pl-3">
+      <blockquote className="rounded-r-md border-l-2 border-primary bg-primary/10 py-1.5 pr-2 pl-3">
         <Markdown content={`➡️ ${question.recommendation}`} />
       </blockquote>
       {question.unsentAnswer === null ? null : (
