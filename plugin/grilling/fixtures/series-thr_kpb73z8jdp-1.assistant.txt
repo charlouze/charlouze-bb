@@ -1,0 +1,29 @@
+❓ **Q1** - **L'agent pilote-t-il seul le débogueur ?**: C'est la question qui décide de presque tout le reste. Trois options :
+
+- (a) **L'agent seul** : il pose les points d'arrêt, avance pas à pas et lit les variables pour diagnostiquer. L'humain voit au mieux ce que l'agent en dit.
+- (b) **L'agent et l'humain**, sur la même session de débogage : l'humain voit l'état dans l'interface de bb (pile, variables, ligne en cours) et peut reprendre la main.
+- (c) **L'humain d'abord**, avec un débogueur visuel dans bb, et l'agent en lecture.
+
+Avec (a), un serveur MCP existant comme mcp-debugger suffit sans doute, et il n'y a aucune interface à écrire. Avec (b) ou (c), il faut un plugin bb avec une interface.
+
+➡️ (a), l'agent seul. Tu parles de « donner accès à l'agent ». Pour l'humain, VS Code et les outils de développement Chrome existent déjà. On passera à (b) si le besoin apparaît.
+
+---
+
+❓ **Q2** - **Ne déboguer que des programmes Node.js, TypeScript compris ?**: Trois options :
+
+- (a) **Node.js** : scripts, tests (vitest, jest), serveurs. Le TypeScript passe par les source maps (tsx, vitest).
+- (b) Node.js **et le navigateur** (le code front dans Chrome).
+- (c) Autre chose, par exemple le code d'un plugin bb lui-même, qui tourne dans le serveur de bb.
+
+➡️ (a), Node.js seul, TypeScript compris par les source maps. Le navigateur passe par un autre protocole et d'autres outils : ce serait un deuxième projet.
+
+---
+
+❓ **Q3** - **L'agent lance-t-il lui-même le programme sous débogueur ?**: Trois options :
+
+- (a) **L'agent lance** le programme sous débogueur (`node --inspect-brk …`, un test précis), et la session de débogage meurt avec le programme.
+- (b) **L'agent rejoint** un processus qui tourne déjà avec `--inspect`, par exemple un serveur de dev dans un terminal bb.
+- (c) Les deux.
+
+➡️ (a), l'agent lance. C'est le cas du diagnostic (« ce test échoue, pourquoi ? ») et il ne demande aucune préparation de l'humain. Rejoindre un processus ne s'ajoute que si un vrai cas le demande.

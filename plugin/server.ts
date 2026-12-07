@@ -1,5 +1,6 @@
 // Le serveur du plugin Grilling : un adaptateur mince entre bb et le lecteur du grilling.
-// Il lit le transcript, le fichier d'état et les réponses non envoyées, les donne au lecteur, et stocke ce que l'app lui confie.
+// Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne au lecteur, et stocke ce que
+// l'app lui confie sous la forme que le lecteur lui rend.
 // Il ne sert que les threads claude-code (D4), où il injecte aussi la consigne du grilling, et ne tient qu'une règle,
 // parce qu'elle lit le timeline de bb : quel message de l'agent est terminé.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
@@ -7,10 +8,12 @@ import { z } from "zod";
 import { VIEW_CHANGED } from "./channel";
 import {
   answerSchema,
+  bannerCollapsedKeys,
   readGrilling,
   seriesFormatText,
   stateFileSchemaText,
   unsentAnswerKeys,
+  withBannerCollapsed,
   withUnsentAnswer,
   type GrillingView,
   type ThreadMessage,
@@ -56,6 +59,8 @@ export const rpcContract = defineRpcContract({
     output: z.null(),
   },
   clearSeries: { input: currentSeriesInput, output: z.null() },
+  // `lastSeriesId: null` rouvre la bannière. Toujours présent, parce que bb refuse `undefined` sur le transport.
+  setBannerCollapsed: { input: threadInput.extend({ lastSeriesId: z.string().min(1).nullable() }).strict(), output: z.null() },
 });
 
 interface ConversationRow {
@@ -138,16 +143,13 @@ const AGENT_WORKING: readonly ThreadStatus[] = ["active", "starting", "stopping"
 async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView> {
   const thread = await bb.sdk.threads.get({ threadId });
   if (thread.providerId !== PROVIDER) return readGrilling({ messages: [] });
-  const [rows, unsentAnswers, stateFileContent] = await Promise.all([
+  const [rows, metadata, stateFileContent] = await Promise.all([
     readTimeline(bb, threadId),
     bb.sdk.threads.getPluginMetadata({ threadId }),
     readStateFileContent(bb, threadId),
   ]);
-  return readGrilling({
-    messages: finishedMessages(rows, AGENT_WORKING.includes(thread.status)),
-    unsentAnswers,
-    stateFileContent,
-  });
+  const agentWorking = AGENT_WORKING.includes(thread.status);
+  return readGrilling({ messages: finishedMessages(rows, agentWorking), metadata, stateFileContent, agentWorking });
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -163,6 +165,12 @@ export default async function plugin(bb: BbPluginApi) {
     },
     async clearSeries({ threadId, seriesIds }) {
       await bb.sdk.threads.updatePluginMetadata({ threadId, remove: unsentAnswerKeys(seriesIds) });
+      signal(threadId);
+      return null;
+    },
+    async setBannerCollapsed({ threadId, lastSeriesId }) {
+      const change = lastSeriesId === null ? { remove: bannerCollapsedKeys } : { set: withBannerCollapsed(lastSeriesId) };
+      await bb.sdk.threads.updatePluginMetadata({ threadId, ...change });
       signal(threadId);
       return null;
     },

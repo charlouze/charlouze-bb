@@ -1,11 +1,12 @@
-// L'app du plugin Grilling : la série en cours, en bannière au-dessus du composer, et l'onglet Grilling du panneau du thread.
+// L'app du plugin Grilling : la série en cours, en bannière compacte au-dessus du composer, et l'onglet Grilling du panneau
+// du thread, où s'ouvre l'écran de la question.
 // Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
   Markdown,
   definePluginApp,
-  experimental_useAppPanel,
+  experimental_Icon as Icon,
   useBbContext,
   useComposer,
   useRealtime,
@@ -13,9 +14,13 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
 import { sendText } from "./composer";
+import { grillingTab, useClosePanelOverThread, useOpenQuestion, useQuestionTarget } from "./question-tab";
+import { useVisibleMaxHeight } from "./visible-height";
 import type { rpcContract } from "./server";
 import {
+  discussionMessage,
   questionKey,
+  revisitMessage,
   type Adr,
   type Answer,
   type CurrentSeries,
@@ -56,25 +61,50 @@ const answerText = (answer: Answer) => (answer.kind === "yes" ? "Oui" : answer.t
 const nextOpen = (series: CurrentSeries, after: number) =>
   series.questions.find((q) => q.number > after && q.unsentAnswer === null)?.number ?? after;
 
+// L'envoi est possible dès qu'une question a une réponse : la bannière et son bandeau tiennent la même règle.
+const canSend = (series: CurrentSeries) => series.answeredCount > 0;
+
+/** Envoie `text` tel quel par le composer, puis `after` une fois le message parti ; `sending` dure jusque-là. */
+function useSubmit() {
+  const composer = useComposer();
+  const [sending, setSending] = useState(false);
+  const submit = async (text: string, after?: () => Promise<unknown>) => {
+    setSending(true);
+    try {
+      await sendText(composer, text);
+      await after?.();
+    } catch (cause) {
+      reportError(cause);
+    } finally {
+      setSending(false);
+    }
+  };
+  return { sending, submit };
+}
+
+/**
+ * La bannière compacte : les puces, le titre et la recommandation de la question choisie, de quoi y répondre et envoyer
+ * la série. Le corps et la discussion sont dans l'écran de la question, que son bouton ouvre dans l'onglet.
+ * Réduite, elle n'est plus qu'un bandeau, qui envoie la série et la rouvre.
+ */
 function SeriesBanner() {
   const { threadId } = useBbContext();
   const { rpc, view, refetch } = useGrillingView(threadId ?? null);
-  const composer = useComposer();
+  const { sending, submit } = useSubmit();
+  const openQuestion = useOpenQuestion();
   const [selected, setSelected] = useState<number | null>(null);
-  const [sending, setSending] = useState(false);
-  // La question dont « Discuter » vient de pré-remplir le composer, jusqu'au prochain envoi.
-  const [discussing, setDiscussing] = useState<number | null>(null);
-  useEffect(() => composer.onSubmitted(() => setDiscussing(null)), [composer]);
 
   const series = view?.currentSeries ?? null;
   const question = series?.questions.find((q) => q.number === selected) ?? series?.questions[0] ?? null;
 
-  // Chaque changement de question, par une réponse ou une puce, ramène la carte en haut : sur mobile, elle restait défilée.
-  const card = useRef<HTMLDivElement>(null);
+  // Chaque changement de question, par une réponse ou une puce, ramène la bannière en haut : sinon, elle garde le
+  // défilement de la question précédente.
+  const [banner, setBanner] = useState<HTMLDivElement | null>(null);
   const shownKey = question && `${question.seriesId}/${question.number}`;
   useEffect(() => {
-    card.current?.scrollTo({ top: 0 });
-  }, [shownKey]);
+    banner?.scrollTo({ top: 0 });
+  }, [banner, shownKey]);
+  const maxHeight = useVisibleMaxHeight(banner);
 
   if (threadId == null || series === null || question === null) return null;
 
@@ -88,45 +118,81 @@ function SeriesBanner() {
     }
   };
 
-  /** Envoie `text` tel quel par le composer, puis `after` une fois le message parti. */
-  const submit = async (text: string, after?: () => Promise<unknown>) => {
-    setSending(true);
-    try {
-      await sendText(composer, text);
-      await after?.();
-    } catch (cause) {
-      reportError(cause);
-    } finally {
-      setSending(false);
-    }
-  };
   const send = () => submit(series.answerMessage, () => rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds }));
 
+  // Réduite jusqu'à la dernière série que l'humain a vue : une série qui rejoint la série en cours la rouvre.
+  const setCollapsed = (lastSeriesId: string | null) =>
+    void rpc.call("setBannerCollapsed", { threadId, lastSeriesId }).then(refetch, reportError);
+
+  if (series.collapsed) {
+    return (
+      <CollapsedBanner
+        series={series}
+        sending={sending}
+        onSend={() => void send()}
+        onReopen={() => setCollapsed(null)}
+      />
+    );
+  }
+
   return (
-    // Toute la carte défile, actions comprises : sur mobile, elle ne dépasse pas l'écran.
-    <div ref={card} className="flex max-h-[min(60dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm">
-      <SeriesNav series={series} current={question.number} onSelect={setSelected} />
+    // Bornée par la hauteur réellement visible, au-dessus du clavier et en paysage, la bannière défile en entier : sur
+    // téléphone, on remonte toujours jusqu'à ses puces.
+    <div
+      ref={setBanner}
+      className="flex flex-col gap-3 overflow-y-auto overscroll-contain p-3 text-sm"
+      style={{ maxHeight }}
+    >
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <SeriesNav series={series} current={question.number} onSelect={setSelected} />
+        </div>
+        {/* Sur téléphone, un chevron seul, pour laisser leur largeur aux puces. */}
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-label="Réduire"
+          className="size-6 shrink-0 px-0 md:h-8 md:w-auto md:px-3"
+          onClick={() => setCollapsed(series.seriesIds.at(-1) ?? null)}
+        >
+          <Icon name="ChevronDown" aria-hidden className="md:hidden" />
+          <span className="hidden md:inline">Réduire</span>
+        </Button>
+      </div>
       <QuestionCard question={question} />
-      {/* Une seule clé pour tout ce qui tient à la question : deux frères de même clé laisseraient l'ancien à l'écran. */}
-      <Fragment key={shownKey}>
-        <Discussion question={question} />
-        <SuggestedSubQuestions
-          question={question}
-          disabled={sending}
-          onChoose={(suggested) => void submit(suggested.message)}
-        />
-        <AnswerForm
-          question={question}
-          onAnswer={(value) => void answer(value)}
-          discussing={discussing === question.number}
-          onDiscuss={() => {
-            composer.replace({ text: question.discussionPrefix, mentions: [] });
-            composer.focus();
-            setDiscussing(question.number);
-          }}
-        />
-      </Fragment>
+      {/* La clé remonte le formulaire à chaque question : son texte libre repart vide. */}
+      <AnswerForm
+        key={shownKey}
+        question={question}
+        onAnswer={(value) => void answer(value)}
+        onOpen={() => openQuestion(question)}
+      />
       <SendBar series={series} sending={sending} onSend={() => void send()} />
+    </div>
+  );
+}
+
+/** Le bandeau de la bannière réduite : l'envoi de la série, qui porte combien de questions ont une réponse, et sa réouverture. */
+function CollapsedBanner({
+  series,
+  sending,
+  onSend,
+  onReopen,
+}: {
+  series: CurrentSeries;
+  sending: boolean;
+  onSend: () => void;
+  onReopen: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
+      <Button type="button" size="sm" disabled={!canSend(series) || sending} onClick={onSend}>
+        Envoyer la série ({series.answeredCount}/{series.questions.length})
+      </Button>
+      <Button type="button" size="sm" variant="ghost" onClick={onReopen}>
+        Rouvrir
+      </Button>
     </div>
   );
 }
@@ -161,13 +227,14 @@ function SeriesNav({
   );
 }
 
-function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
+/** Le titre, la recommandation et la réponse non envoyée de la question ; son corps aussi avec `withBody`. */
+function QuestionCard({ question, withBody = false }: { question: CurrentSeriesQuestion; withBody?: boolean }) {
   return (
     <section aria-label={questionKey(question.number)} className="flex flex-col gap-2">
       <h3 className="font-semibold">
         {questionKey(question.number)} · {question.title}
       </h3>
-      <Markdown content={question.body} />
+      {withBody && <Markdown content={question.body} />}
       <blockquote className="border-l-2 border-primary pl-3">
         <Markdown content={`➡️ ${question.recommendation}`} />
       </blockquote>
@@ -181,8 +248,8 @@ function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
 }
 
 /**
- * La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent.
- * Sans défilement propre : elle reste dans le contenu de la carte, qui défile en entier, boutons compris.
+ * La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent, puis
+ * « L'agent répond… » tant que l'agent n'a pas répondu au dernier (D7).
  */
 function Discussion({ question }: { question: CurrentSeriesQuestion }) {
   const [open, setOpen] = useState(true);
@@ -208,6 +275,11 @@ function Discussion({ question }: { question: CurrentSeriesQuestion }) {
             <Markdown content={message.text} />
           </div>
         ))}
+      {question.agentReplying && (
+        <p role="status" className="animate-pulse text-xs text-muted-foreground">
+          L'agent répond…
+        </p>
+      )}
     </section>
   );
 }
@@ -243,20 +315,15 @@ function SuggestedSubQuestions({
   );
 }
 
-/**
- * « Oui » ou une réponse libre, puis « Discuter » ; le texte libre repart vide à chaque question (la clé du parent
- * le remonte).
- */
+/** « Oui » ou une réponse libre, et le bouton qui ouvre l'écran de la question dans l'onglet. */
 function AnswerForm({
   question,
   onAnswer,
-  discussing,
-  onDiscuss,
+  onOpen,
 }: {
   question: CurrentSeriesQuestion;
   onAnswer: (answer: Answer) => void;
-  discussing: boolean;
-  onDiscuss: () => void;
+  onOpen: () => void;
 }) {
   const [freeText, setFreeText] = useState("");
   return (
@@ -281,16 +348,9 @@ function AnswerForm({
         className="min-w-0 flex-1"
         aria-label={`Réponse libre à ${questionKey(question.number)}`}
       />
-      {/* Sur mobile, le composer peut ne pas prendre le focus : le bouton dit où écrire. */}
-      <Button type="button" variant="ghost" className="max-md:basis-full" onClick={onDiscuss}>
-        {discussing ? (
-          <>
-            <span className="md:hidden">↓ Écris ta question dans le composer</span>
-            <span className="max-md:hidden">Discuter</span>
-          </>
-        ) : (
-          "Discuter"
-        )}
+      {/* Sur téléphone, sur sa propre ligne : à côté, il écraserait le champ de réponse libre. */}
+      <Button type="button" variant="ghost" className="max-md:basis-full" onClick={onOpen}>
+        Voir la question
       </Button>
     </form>
   );
@@ -300,7 +360,7 @@ function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: 
   const total = series.questions.length;
   return (
     <div className="flex flex-col gap-0.5 md:flex-row md:items-center md:gap-3">
-      <Button type="button" disabled={series.answeredCount === 0 || sending} onClick={onSend}>
+      <Button type="button" disabled={!canSend(series) || sending} onClick={onSend}>
         Envoyer la série ({series.answeredCount}/{total})
       </Button>
       <span className="text-[11px] leading-tight text-muted-foreground md:text-xs md:leading-normal">
@@ -310,9 +370,21 @@ function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: 
   );
 }
 
-/** L'onglet Grilling : une section par entrée de `view.tab`, dans son ordre ; le lecteur a déjà retiré les vides. */
+/**
+ * L'onglet Grilling : l'écran de la question qu'il cible, tant qu'elle est dans la série en cours ; sinon une section par
+ * entrée de `view.tab`, dans son ordre, le lecteur ayant déjà retiré les vides.
+ */
 function GrillingTab({ threadId }: { threadId: string }) {
   const { view } = useGrillingView(threadId);
+  const targeted = useQuestionTarget();
+  const question = targeted
+    ? view?.currentSeries?.questions.find(
+        (q) => q.seriesId === targeted.target.seriesId && q.number === targeted.target.number,
+      )
+    : undefined;
+  if (targeted && question) {
+    return <QuestionScreen key={`${question.seriesId}/${question.number}`} question={question} onBack={targeted.clear} />;
+  }
   return (
     <div className="flex flex-col gap-4 text-sm">
       {view?.tab.map((section) => {
@@ -334,46 +406,154 @@ function GrillingTab({ threadId }: { threadId: string }) {
 }
 
 /**
- * Réglé : choisir une décision pré-remplit le composer du texte que donne la vue, sans l'envoyer (D19), et, sur mobile,
- * ferme le panneau pour le montrer.
+ * L'écran de la question, dans l'onglet : tout ce qu'elle porte et sa discussion. On n'y répond pas : on répond depuis
+ * la bannière seulement.
  */
+function QuestionScreen({ question, onBack }: { question: CurrentSeriesQuestion; onBack: () => void }) {
+  const submitter = useSubmit();
+  // Le panneau reste ouvert, sur téléphone aussi : la réponse de l'agent arrive dans la discussion (D6, D8).
+  return (
+    <div className="flex flex-col gap-3 text-sm">
+      <Button type="button" variant="ghost" size="sm" className="self-start" onClick={onBack}>
+        ← Retour aux sections
+      </Button>
+      <QuestionCard question={question} withBody />
+      <Discussion question={question} />
+      <SuggestedSubQuestions
+        question={question}
+        disabled={submitter.sending}
+        onChoose={(suggested) => void submitter.submit(suggested.message)}
+      />
+      <MessageForm
+        submitter={submitter}
+        label={`Discuter de ${questionKey(question.number)}`}
+        placeholder="Discuter de la question…"
+        compose={(text) => discussionMessage(question.number, text)}
+      />
+    </div>
+  );
+}
+
+/** Réglé : choisir une décision ouvre sous elle le champ d'un retour sur cette décision (D10). */
 function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
-  const composer = useComposer();
-  const panel = experimental_useAppPanel();
+  const [openKey, setOpenKey] = useState<string | null>(null);
   return (
     <TabSectionList title="Réglé">
-      {decisions.map((decision) => (
-        <li key={`${decision.seriesId}/${decision.number}`}>
-          <button
-            type="button"
-            onClick={() => {
-              composer.replace({ text: decision.revisitPrefix, mentions: [] });
-              // Sur mobile, le panneau couvre le thread : le fermer met le composer sous les yeux (même seuil que max-md).
-              if (window.matchMedia("(width < 48rem)").matches) panel.close();
-              composer.focus();
-            }}
-            title={`Revenir sur ${questionKey(decision.number)}`}
-            className="w-full rounded-md px-2 py-1 text-left hover:bg-muted"
-          >
-            <TabEntry number={decision.number} title={decision.title} answer={decision.answer} />
-          </button>
-        </li>
-      ))}
+      {decisions.map((decision) => {
+        const key = `${decision.seriesId}/${decision.number}`;
+        return (
+          <li key={key}>
+            <button
+              type="button"
+              onClick={() => setOpenKey(openKey === key ? null : key)}
+              aria-expanded={openKey === key}
+              title={`Revenir sur ${questionKey(decision.number)}`}
+              className="w-full rounded-md px-2 py-1 text-left hover:bg-muted"
+            >
+              <TabEntry number={decision.number} title={decision.title} answer={decision.answer} />
+            </button>
+            {openKey === key && <RevisitForm number={decision.number} onSent={() => setOpenKey(null)} />}
+          </li>
+        );
+      })}
     </TabSectionList>
   );
 }
 
-/** Série en cours : les questions qui ont une réponse pas encore envoyée, avec cette réponse (D20). */
+/**
+ * Le champ d'un retour sur la décision `number` : une fois le message parti, quand le panneau couvre le thread, il le
+ * ferme pour lire la réponse dans le chat (D10).
+ */
+function RevisitForm({ number, onSent }: { number: number; onSent: () => void }) {
+  const closePanelOverThread = useClosePanelOverThread();
+  return (
+    <MessageForm
+      autoFocus
+      label={`Retour sur ${questionKey(number)}`}
+      placeholder="Ta nouvelle réponse…"
+      compose={(text) => revisitMessage(number, text)}
+      onSent={() => {
+        onSent();
+        closePanelOverThread();
+      }}
+    />
+  );
+}
+
+/**
+ * Un champ dont l'envoi part comme un message ordinaire du thread, composé par la vue : il passe par le composer, qui
+ * garde le brouillon de l'humain, puis se vide.
+ */
+function MessageForm({
+  label,
+  placeholder,
+  compose,
+  onSent,
+  autoFocus = false,
+  submitter,
+}: {
+  label: string;
+  placeholder: string;
+  compose: (text: string) => string;
+  onSent?: () => void;
+  autoFocus?: boolean;
+  /** L'envoi partagé avec les autres envois de l'écran : deux envois à la fois se rendraient l'un l'autre comme brouillon. */
+  submitter?: ReturnType<typeof useSubmit>;
+}) {
+  const own = useSubmit();
+  const { sending, submit } = submitter ?? own;
+  const [text, setText] = useState("");
+  const empty = text.trim() === "";
+  return (
+    <form
+      className="flex items-center gap-2 px-2 py-1"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (empty) return;
+        void submit(compose(text), async () => {
+          setText("");
+          onSent?.();
+        });
+      }}
+    >
+      <Input
+        autoFocus={autoFocus}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        placeholder={placeholder}
+        className="min-w-0 flex-1"
+        aria-label={label}
+      />
+      <Button type="submit" size="sm" disabled={sending || empty}>
+        Envoyer
+      </Button>
+    </form>
+  );
+}
+
+/** Série en cours : chaque question, avec sa réponse non envoyée quand elle en a une ; la choisir ouvre son écran (D11). */
 function CurrentSeriesSection({ questions }: { questions: CurrentSeriesQuestion[] }) {
+  const openQuestion = useOpenQuestion();
   return (
     <TabSectionList title="Série en cours">
       {questions.map((question) => (
-        <li key={question.number} className="px-2 py-1">
-          <TabEntry
-            number={question.number}
-            title={question.title}
-            answer={question.unsentAnswer === null ? "" : answerText(question.unsentAnswer)}
-          />
+        <li key={question.number}>
+          <button
+            type="button"
+            onClick={() => openQuestion(question)}
+            className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-muted"
+          >
+            <span className="min-w-0 flex-1">
+              <TabEntry
+                number={question.number}
+                title={question.title}
+                answer={question.unsentAnswer === null ? "sans réponse" : answerText(question.unsentAnswer)}
+              />
+            </span>
+            <span aria-hidden="true" className="text-muted-foreground">
+              ›
+            </span>
+          </button>
         </li>
       ))}
     </TabSectionList>
@@ -453,9 +633,7 @@ export default definePluginApp((app) => {
     banners: [{ id: "current-series", chrome: "card", component: SeriesBanner }],
   });
   app.slots.experimental_tab({
-    context: { kind: "thread" },
-    availability: "fixed",
-    id: "grilling",
+    ...grillingTab,
     title: "Grilling",
     icon: "ListTodo",
     component: GrillingTab,

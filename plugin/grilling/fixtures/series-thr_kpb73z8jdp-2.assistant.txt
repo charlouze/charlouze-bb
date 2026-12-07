@@ -1,0 +1,28 @@
+C'est noté. Q1 est réglée en (a), l'agent seul. Q2 est réglée en (a), Node.js seul, TypeScript compris.
+
+Je repose Q3 plus simplement. Q4 se pose maintenant que Q1 est réglée.
+
+---
+
+❓ **Q3** - **L'agent lance-t-il lui-même le programme sous débogueur ?**: Pour poser un point d'arrêt, le débogueur doit être branché sur le programme pendant qu'il tourne. Il y a deux façons d'y arriver.
+
+- (a) **L'agent démarre le programme lui-même, débogueur branché.** Par exemple : « ce test vitest échoue ». L'agent relance ce test sous débogueur, s'arrête à la ligne suspecte, lit les variables, puis le test se termine. Tu n'as rien à faire.
+- (b) **Le programme tourne déjà, et l'agent s'y branche.** Par exemple : ton serveur de dev tourne dans un terminal et un bug n'apparaît que sur une certaine requête. L'agent se branche sur ce serveur sans l'arrêter. Pour que ce soit possible, tu dois avoir démarré le serveur avec l'option `--inspect`, qui ouvre la porte au débogueur.
+- (c) Les deux.
+
+mcp-debugger sait faire les deux. La question est donc surtout de savoir quels cas l'agent doit savoir traiter, ce qui guidera les consignes qu'on lui donne et les essais.
+
+➡️ (a). C'est le cas courant du diagnostic, et il ne te demande rien. Le (b) viendra avec le premier bug qui ne se reproduit que sur un serveur en marche.
+
+---
+
+❓ **Q4** - **Réutiliser mcp-debugger plutôt que construire un débogueur ?**: Avec Q1 et Q2 réglées en (a), il y a deux voies.
+
+- (a) **Brancher [mcp-debugger](https://github.com/debugmcp/mcp-debugger) tel quel.** C'est un serveur MCP qui s'appuie sur vscode-js-debug. Il gère Node, les source maps TypeScript, vitest et jest, et Windows. Il s'ajoute en une ligne (`claude mcp add …`). Il n'y a rien à écrire : ni code, ni change spec, ni nouveau contexte dans ce dépôt. Le risque : il est en 0.x, avec un seul mainteneur apparent, et personne ne l'a encore essayé chez toi.
+- (b) **Construire un plugin bb débogueur**, avec des outils déclarés par `bb.agents.registerTool` et une entrée hôte qui lance `node --inspect`. Tu maîtrises tout, mais cela veut dire écrire et maintenir un client du protocole d'inspection de Node, pour refaire ce qui existe déjà.
+
+➡️ (a), le réutiliser, avec d'abord un essai réel sur un bug de ce dépôt (un test vitest du plugin) sous Windows. On ne construirait que si l'essai échoue ou si le besoin d'une interface dans bb revient.
+
+---
+
+Après tes réponses : où brancher mcp-debugger (pour tous tes projets ou par dépôt), et si ce projet a encore sa place dans ce dépôt.

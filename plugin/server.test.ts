@@ -1,5 +1,6 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
+import { withBannerCollapsed } from "./grilling/reader";
 import plugin, { finishedMessages } from "./server";
 
 // Des lignes du timeline de bb réduites à ce que le serveur en lit ; `sourceSeqStart` dit quand chacune commence.
@@ -47,7 +48,7 @@ describe("message terminé", () => {
   });
 });
 
-describe("réponses non envoyées", () => {
+describe("réponses non envoyées et bannière réduite", () => {
   /** Un plugin chargé sur un hôte factice, dont les métadonnées du thread vivent en mémoire comme chez bb (`set` fusionne, `remove` efface). */
   async function loaded(metadata: Record<string, unknown>) {
     const { bb, harness } = createFakePluginHost({
@@ -75,5 +76,33 @@ describe("réponses non envoyées", () => {
     await harness.callRpc("clearSeries", { threadId: "t", seriesIds: ["816", "817"] });
 
     expect(metadata).toEqual({ "333": { Q1: { kind: "yes" } } });
+  });
+
+  it("écrit l'état réduit de la bannière avec la dernière série, puis l'efface à la réouverture, sans toucher aux réponses", async () => {
+    const metadata: Record<string, unknown> = { "816": { Q17: { kind: "yes" } } };
+    const harness = await loaded(metadata);
+
+    await harness.callRpc("setBannerCollapsed", { threadId: "t", lastSeriesId: "816" });
+    expect(metadata).toEqual({ "816": { Q17: { kind: "yes" } }, ...withBannerCollapsed("816") });
+
+    await harness.callRpc("setBannerCollapsed", { threadId: "t", lastSeriesId: null });
+    expect(metadata).toEqual({ "816": { Q17: { kind: "yes" } } });
+  });
+
+  it("refuse une réouverture sans lastSeriesId : bb ne transporte pas `undefined`, l'app envoie null", async () => {
+    const harness = await loaded({});
+
+    // L'hôte factice efface la clé à `undefined` au lieu de la refuser comme bb : c'est le schéma qui la refuse ici.
+    await expect(harness.callRpc("setBannerCollapsed", { threadId: "t", lastSeriesId: undefined })).rejects.toThrow("rpc input validation failed");
+  });
+
+  it("laisse à l'envoi l'état réduit de la bannière", async () => {
+    const metadata: Record<string, unknown> = { "816": { Q17: { kind: "yes" } } };
+    const harness = await loaded(metadata);
+    await harness.callRpc("setBannerCollapsed", { threadId: "t", lastSeriesId: "816" });
+
+    await harness.callRpc("clearSeries", { threadId: "t", seriesIds: ["816"] });
+
+    expect(metadata).toEqual(withBannerCollapsed("816"));
   });
 });
