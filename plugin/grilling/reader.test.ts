@@ -357,6 +357,41 @@ describe("réponses non envoyées et message de la série", () => {
   });
 });
 
+describe("navigation et envoi depuis l'écran d'une question", () => {
+  const thread = [agent("816", fixture("series-3.assistant.txt"))];
+  const openedByAnswer = (answers: Record<string, unknown>) =>
+    readGrilling({ messages: thread, metadata: { "816": answers } }).currentSeries!.questions.map((q) => [
+      q.number,
+      q.openedByAnswer,
+    ]);
+
+  it("ouvre après une réponse la première question sans réponse qui la suit", () => {
+    expect(openedByAnswer({ Q18: { kind: "yes" } })).toEqual([
+      [17, 19],
+      [18, 19],
+      [19, 19],
+    ]);
+  });
+
+  it("reste sur la question répondue quand aucune question sans réponse ne la suit, même si une la précède", () => {
+    expect(openedByAnswer({ Q19: { kind: "yes" } })).toEqual([
+      [17, 18],
+      [18, 18],
+      [19, 19],
+    ]);
+  });
+
+  it("ne permet pas d'envoyer une série sans réponse", () => {
+    expect(readGrilling({ messages: thread }).currentSeries?.canSend).toBe(false);
+  });
+
+  it("permet d'envoyer dès qu'une question a une réponse", () => {
+    expect(readGrilling({ messages: thread, metadata: { "816": { Q18: { kind: "yes" } } } }).currentSeries?.canSend).toBe(
+      true,
+    );
+  });
+});
+
 describe("enregistrer une réponse non envoyée", () => {
   it("ajoute la réponse à celles de la série, sans toucher aux autres séries", () => {
     const stored = { "816": { Q17: { kind: "yes" } }, "333": { Q1: { kind: "yes" } } };

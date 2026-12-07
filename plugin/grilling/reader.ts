@@ -52,16 +52,20 @@ export interface CurrentSeriesQuestion extends Question {
   agentReplying: boolean;
   /** Les sous-questions suggérées par le fichier d'état, chacune avec son message prêt à envoyer (D17). */
   suggestedSubQuestions: SuggestedSubQuestion[];
+  /** Le numéro de la question qu'ouvre une réponse à celle-ci : la première sans réponse qui la suit, sinon elle-même. */
+  openedByAnswer: number;
 }
 
 /** Une question de la série en cours en cours de lecture : ce qui suit attend sa discussion entière. */
-type QuestionBeingRead = Omit<CurrentSeriesQuestion, "suggestedSubQuestions" | "agentReplying">;
+type QuestionBeingRead = Omit<CurrentSeriesQuestion, "suggestedSubQuestions" | "agentReplying" | "openedByAnswer">;
 
 export interface CurrentSeries {
   /** Les séries réunies dans la série en cours, dans leur ordre. */
   seriesIds: string[];
   questions: CurrentSeriesQuestion[];
   answeredCount: number;
+  /** La série peut être envoyée : dès qu'une de ses questions a une réponse. */
+  canSend: boolean;
   /** Le message de réponse que « Envoyer la série » envoie (D12). */
   answerMessage: string;
   /** La bannière est réduite en bandeau : l'humain l'a réduite depuis que sa dernière série a rejoint la série en cours. */
@@ -417,15 +421,18 @@ function currentSeries(
   agentWorking: boolean,
   metadata: unknown,
 ): CurrentSeries {
-  const questions = read.map((question) => ({
+  const questions = read.map((question, position) => ({
     ...question,
     suggestedSubQuestions: suggestedSubQuestions(question, stateFile),
     agentReplying: agentWorking && question.discussion.at(-1)?.author === "human",
+    openedByAnswer: read.find((q, index) => index > position && q.unsentAnswer === null)?.number ?? question.number,
   }));
+  const answeredCount = questions.filter((q) => q.unsentAnswer !== null).length;
   return {
     seriesIds,
     questions,
-    answeredCount: questions.filter((q) => q.unsentAnswer !== null).length,
+    answeredCount,
+    canSend: answeredCount > 0,
     answerMessage: questions.map((q) => `${questionKey(q.number)} : ${composeAnswer(q.unsentAnswer)}`).join("\n"),
     collapsed: isRecord(metadata) && metadata[BANNER_COLLAPSED] === seriesIds.at(-1),
   };

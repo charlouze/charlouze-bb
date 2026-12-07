@@ -63,13 +63,6 @@ function useGrillingView(threadId: string | null) {
 
 const answerText = (answer: Answer) => (answer.kind === "yes" ? "Oui" : answer.text);
 
-/** La prochaine question sans réponse après `after`, ou `after` elle-même quand il n'y en a plus. */
-const nextOpen = (series: CurrentSeries, after: number) =>
-  series.questions.find((q) => q.number > after && q.unsentAnswer === null)?.number ?? after;
-
-// L'envoi est possible dès qu'une question a une réponse : la bannière et son bandeau tiennent la même règle.
-const canSend = (series: CurrentSeries) => series.answeredCount > 0;
-
 /** Envoie `text` tel quel par le composer, puis `after` une fois le message parti ; `sending` dure jusque-là. */
 function useSubmit() {
   const composer = useComposer();
@@ -117,7 +110,7 @@ function SeriesBanner() {
   const answer = async (value: Answer) => {
     try {
       await rpc.call("saveAnswer", { threadId, seriesId: question.seriesId, number: question.number, answer: value });
-      setSelected(nextOpen(series, question.number));
+      setSelected(question.openedByAnswer);
       refetch();
     } catch (cause) {
       reportError(cause);
@@ -193,7 +186,7 @@ function CollapsedBanner({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
-      <Button type="button" size="sm" disabled={!canSend(series) || sending} onClick={onSend}>
+      <Button type="button" size="sm" disabled={!series.canSend || sending} onClick={onSend}>
         Envoyer la série ({series.answeredCount}/{series.questions.length})
       </Button>
       <Button type="button" size="sm" variant="ghost" onClick={onReopen}>
@@ -366,7 +359,7 @@ function SendBar({ series, sending, onSend }: { series: CurrentSeries; sending: 
   const total = series.questions.length;
   return (
     <div className="flex flex-col gap-0.5 md:flex-row md:items-center md:gap-3">
-      <Button type="button" disabled={!canSend(series) || sending} onClick={onSend}>
+      <Button type="button" disabled={!series.canSend || sending} onClick={onSend}>
         Envoyer la série ({series.answeredCount}/{total})
       </Button>
       <span className="text-[11px] leading-tight text-muted-foreground md:text-xs md:leading-normal">
