@@ -1,0 +1,7 @@
+Tu m'as convaincu, et ça règle aussi le problème de place. Aujourd'hui, sur téléphone, les puces s'empilent une par ligne (`flex-col` sous `md`, `app.tsx:210`) : avec cinq questions, elles prennent cinq lignes avant même la carte. Des flèches « précédente » et « suivante », avec un repère « Q2/5 », tiennent sur une seule ligne. La vue d'ensemble des questions répondues reste dans le compteur du bouton d'envoi, et sur l'écran, qui garde les puces.
+
+La bannière devient alors ce que je défendais, mais en plus net : uniquement ce qui est court. Je repose Q1 dans ce sens.
+
+❓ **Q1** - **Ce que garde la bannière** : la bannière garde la carte de la question montrée (titre et recommandation), « Oui » et la réponse libre, « Voir la question » et « Envoyer la série ». Elle remplace ses puces par « ← précédente » et « suivante → » autour d'un repère « Q2/5 ». Les puces restent sur l'écran de la question, qui reste seul à montrer le corps et la discussion. Les flèches parcourent toutes les questions dans l'ordre, répondues ou non, sans boucler : « précédente » est inactive sur la première question, et « suivante » sur la dernière.
+
+➡️ Oui : la bannière garde ce qui permet de répondre vite, et le panneau porte la vue d'ensemble et le contexte. Des flèches sans boucle, parce qu'une boucle ferait perdre le repère « Q2/5 ».

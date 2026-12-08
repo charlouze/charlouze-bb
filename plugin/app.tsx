@@ -1,11 +1,14 @@
 // L'app du plugin Grilling : la série en cours, en bannière d'une ligne au-dessus du composer, et l'onglet Grilling du panneau
 // du thread, où s'ouvre l'écran de la question.
-// Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
-import { useCallback, useEffect, useRef, useState } from "react";
+// Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer. Elle ne fait
+// que les mettre en forme, jusqu'au diff des deux versions d'une question reposée.
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { createTwoFilesPatch } from "diff";
 import {
   Markdown,
   definePluginApp,
+  experimental_Diff as Diff,
   useBbContext,
   useComposer,
   useRealtime,
@@ -23,12 +26,14 @@ import {
 import type { rpcContract } from "./server";
 import {
   discussionMessage,
+  questionFor,
   questionKey,
   revisitMessage,
   type Adr,
   type Answer,
   type CurrentSeries,
   type CurrentSeriesQuestion,
+  type DiscussionEntry,
   type GrillingView,
   type PendingQuestion,
   type SettledDecision,
@@ -170,6 +175,36 @@ function SeriesNav({
   );
 }
 
+/** L'encadré d'une recommandation, ou de son diff dans une question reposée. */
+function RecommendationBox({ children }: { children: ReactNode }) {
+  return (
+    <blockquote className="rounded-r-md border-l-2 border-primary bg-primary/10 py-1.5 pr-2 pl-3">{children}</blockquote>
+  );
+}
+
+/**
+ * Un champ d'une question reposée : tel quel s'il n'a pas changé, sinon son diff avec la version remplacée, entier, rendu
+ * par le visualiseur de diff de bb, qui surligne les mots changés dans les lignes.
+ */
+function FieldDiff({
+  name,
+  before,
+  after,
+  render,
+}: {
+  name: string;
+  before: string;
+  after: string;
+  render: (text: string) => ReactNode;
+}) {
+  if (before === after) return render(after);
+  // Le chemin ne désigne aucun fichier : il nomme le champ et donne au visualiseur sa langue, le Markdown.
+  const path = `${name}.md`;
+  // Le saut de ligne final évite « \ No newline at end of file » ; un contexte infini garde le champ entier.
+  const patch = createTwoFilesPatch(path, path, `${before}\n`, `${after}\n`, "", "", { context: Infinity });
+  return <Diff patch={patch} path={path} overflow="wrap" showLineNumbers={false} />;
+}
+
 /** Le titre, le corps, la recommandation et la réponse non envoyée de la question. */
 function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
   return (
@@ -178,9 +213,9 @@ function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
         {questionKey(question.number)} · {question.title}
       </h3>
       <Markdown content={question.body} />
-      <blockquote className="rounded-r-md border-l-2 border-primary bg-primary/10 py-1.5 pr-2 pl-3">
+      <RecommendationBox>
         <Markdown content={`➡️ ${question.recommendation}`} />
-      </blockquote>
+      </RecommendationBox>
       {question.unsentAnswer === null ? null : (
         <p className="text-muted-foreground">
           Ta réponse : <span className="text-foreground">{answerText(question.unsentAnswer)}</span>
@@ -190,9 +225,39 @@ function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
   );
 }
 
+/** Une série qui repose la question discutée : son texte autour, et le diff de chaque champ changé. */
+function AskingAgainEntry({ entry }: { entry: Extract<DiscussionEntry, { kind: "askingAgain" }> }) {
+  const { replaced, askedAgain } = entry;
+  return (
+    <>
+      {entry.textBefore !== "" && <Markdown content={entry.textBefore} />}
+      <div className="my-2 flex flex-col gap-2 rounded-md border border-border p-2">
+        <span className="text-xs font-medium text-muted-foreground">{questionKey(entry.number)} reposée</span>
+        <FieldDiff
+          name="titre"
+          before={replaced.title}
+          after={askedAgain.title}
+          render={(title) => <h4 className="font-semibold">{title}</h4>}
+        />
+        <FieldDiff name="corps" before={replaced.body} after={askedAgain.body} render={(body) => <Markdown content={body} />} />
+        <RecommendationBox>
+          <FieldDiff
+            name="recommandation"
+            before={replaced.recommendation}
+            after={askedAgain.recommendation}
+            render={(recommendation) => <Markdown content={`➡️ ${recommendation}`} />}
+          />
+        </RecommendationBox>
+      </div>
+      {entry.textAfter !== "" && <Markdown content={entry.textAfter} />}
+    </>
+  );
+}
+
 /**
  * La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent, puis
- * « L'agent répond… » tant que l'agent n'a pas répondu au dernier (D7).
+ * « L'agent répond… » tant que l'agent n'a pas répondu au dernier (D7). Chaque entrée porte son auteur : un message, ou
+ * une série de l'agent qui repose la question, montrée avec son texte autour et le diff de chaque champ changé.
  */
 function Discussion({ question }: { question: CurrentSeriesQuestion }) {
   const [open, setOpen] = useState(true);
@@ -212,10 +277,10 @@ function Discussion({ question }: { question: CurrentSeriesQuestion }) {
         <span className="h-px flex-1 bg-border" />
       </div>
       {open &&
-        question.discussion.map((message) => (
-          <div key={message.id} className={message.author === "human" ? "text-muted-foreground" : undefined}>
-            <span className="text-xs font-medium">{message.author === "human" ? "Toi" : "Agent"}</span>
-            <Markdown content={message.text} />
+        question.discussion.map((entry) => (
+          <div key={entry.id} className={entry.author === "human" ? "text-muted-foreground" : undefined}>
+            <span className="text-xs font-medium">{entry.author === "human" ? "Toi" : "Agent"}</span>
+            {entry.kind === "message" ? <Markdown content={entry.text} /> : <AskingAgainEntry entry={entry} />}
           </div>
         ))}
       {question.agentReplying && (
@@ -342,16 +407,15 @@ function SendSeriesButton({
 }
 
 /**
- * L'onglet Grilling : l'écran de la question qu'il cible, tant qu'elle est dans la série en cours ; sinon une section par
- * entrée de `view.tab`, dans son ordre, le lecteur ayant déjà retiré les vides.
+ * L'onglet Grilling : l'écran de la question qu'il cible, ou de celle qui la remplace, tant qu'elle est dans la série en
+ * cours ; sinon une section par entrée de `view.tab`, dans son ordre, le lecteur ayant déjà retiré les vides.
  */
 function GrillingTab({ threadId }: { threadId: string }) {
   const { view, refetch } = useGrillingView(threadId);
   const targeted = useQuestionTarget();
   const series = view?.currentSeries;
-  const question = targeted
-    ? series?.questions.find((q) => q.seriesId === targeted.target.seriesId && q.number === targeted.target.number)
-    : undefined;
+  // Une question reposée remplace celle que l'écran montrait : l'écran la suit.
+  const question = targeted && series ? questionFor(series, targeted.target) : undefined;
   if (targeted && series && question) {
     // La clé remonte l'écran à chaque question : sa réponse libre et ses champs repartent vides.
     return (

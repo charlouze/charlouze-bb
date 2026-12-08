@@ -1,0 +1,35 @@
+J'ai lu #49, #42, la spec et le glossaire du contexte Plugin, puis le code de la bannière et de l'écran (`plugin/app.tsx`). Trois faits utiles pour cette série :
+
+- La bannière garde la question montrée dans un état local (`selected`, `app.tsx:95`) ; l'écran, lui, suit la cible de l'onglet. Rien ne les relie aujourd'hui.
+- Le SDK permet de savoir quels onglets du panneau sont ouverts (`usePanelTabs`), de fermer le panneau (`close()`) et de donner le focus au composer.
+- Après une réponse, la bannière passe déjà à la question suivante sans réponse (`nextOpen`).
+
+❓ **Q1** - **Ce que garde la bannière** : la bannière garde-t-elle ses contrôles de réponse (puces, carte de la question, « Oui » et réponse libre, « Voir la question », envoi), l'écran devenant une deuxième façon de répondre ? Ou la ramène-t-on à un statut (« 3/5 répondues », bouton vers le panneau, envoi) ?
+
+Si elle garde ses contrôles, on répond vite aux questions simples sans ouvrir le panneau. Avec le seul statut, la bannière prend moins de place sur téléphone, mais il faut ouvrir le panneau pour chaque réponse. Le bandeau réduit sert déjà de statut à qui veut de la place.
+
+➡️ Oui : la bannière garde ses contrôles et l'écran en devient l'équivalent complet. Le bandeau réduit tient déjà le rôle de statut : ne gardons pas deux formes de « bannière minimale ».
+
+---
+
+❓ **Q2** - **Question montrée** : à mon sens, le glossaire gagne un terme, **Question montrée** : « la question de la série en cours que montrent à la fois la bannière et l'écran de question ». À éviter : « question sélectionnée », « question courante ». Les puces de l'une ou l'autre surface la changent, tout comme une réponse qui fait passer à la suivante ou l'ouverture d'une question depuis Série en cours. L'écran de question, quand il est ouvert, montre toujours la question montrée. Accepte-t-on ce terme et cette règle ?
+
+➡️ Oui : un seul terme, une seule question montrée par thread, que les deux surfaces partagent. Par défaut, c'est la première question sans réponse.
+
+---
+
+❓ **Q3** - **Après une réponse dans l'écran** : comme dans la bannière, une réponse donnée dans l'écran fait-elle passer à la question suivante sans réponse, l'écran restant ouvert ? Quand toutes les questions ont une réponse, il reste sur celle qu'on vient de répondre.
+
+➡️ Oui : même règle sur les deux surfaces. Elles partagent la question montrée, donc deux règles différentes se contrediraient.
+
+---
+
+❓ **Q4** - **« Retour au thread » sur ordinateur** : sur téléphone, le panneau couvre le thread, et « Retour au thread » le ferme. Sur ordinateur, le thread est déjà visible à côté. Je propose de n'afficher le bouton que lorsque le panneau couvre le thread, plutôt que de lui faire fermer le panneau ou donner le focus au composer. Est-ce d'accord ?
+
+➡️ Oui : le bouton n'existe que sur téléphone. Sur ordinateur, fermer le panneau ferait perdre l'écran où l'on répond, et un bouton qui ne fait que donner le focus n'apporte presque rien.
+
+---
+
+❓ **Q5** - **Définition de décision réglée (#42)** : la change spec réécrit *Réponses*. Aligne-t-on sa phrase « Une question est une décision réglée quand… » sur le glossaire, en ajoutant « tant qu'aucune question reposée ne la remplace (voir *Séries*) » ?
+
+➡️ Oui : on aligne. Le coût est d'une demi-ligne dans un paragraphe qu'on réécrit de toute façon. Lue seule, cette phrase est la définition, et elle ne doit pas en dire moins que le glossaire.

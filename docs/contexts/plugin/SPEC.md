@@ -48,7 +48,11 @@ Le composer reste disponible pendant toute la série en cours.
 
 L'écran d'une question a un champ de discussion. Son envoi part comme un message ordinaire du thread, « Sur Qn, pas encore une réponse : » suivi du texte, sans toucher au brouillon du composer, et ce message est un message de discussion.
 
-Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain ou à la prochaine série, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
+Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain ou à la prochaine série qui ne repose pas la question discutée, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
+
+Une série repose la question discutée quand l'une de ses questions la remplace dans la série en cours. Elle appartient alors à la discussion de cette seule question ; ses autres questions rejoignent la série en cours sans entrer dans aucune discussion.
+
+Dans la discussion, une série qui repose la question discutée montre son texte avant la première question et après la dernière recommandation, et, à la place de ses questions, « Qn reposée » suivi du titre, du corps et de la recommandation de la version qu'elle pose : chacun tel quel s'il n'a pas changé, sinon en entier, en diff avec la version qu'elle remplace, les mots changés surlignés à l'intérieur des lignes. Chaque série qui repose la question garde son propre diff, avec la version qu'elle remplace.
 
 Tant que le dernier message d'une discussion est un message de discussion et que l'agent travaille, la discussion se termine par « L'agent répond… ».
 

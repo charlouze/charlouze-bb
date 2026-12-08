@@ -1,0 +1,10 @@
+Là, tu me fais changer d'avis. Toute ma défense de la bannière reposait sur le chemin rapide, répondre au vu de la recommandation. Si ce chemin ne te sert pas, la bannière n'a plus de raison de porter des contrôles de réponse. Il ne reste que deux options :
+
+- **y mettre le corps** : c'est refaire l'écran au-dessus du composer, et sur téléphone on retombe sur le manque de place que #49 dénonce ;
+- **la réduire à un statut**, et faire de l'écran le seul endroit où l'on répond. C'est la plus cohérente.
+
+Cette option a une conséquence : la bannière pleine disparaît, donc le bandeau réduit n'a plus rien à réduire. La règle « L'humain peut réduire la bannière en un bandeau… » de *Réponses* tombe, et le statut devient la bannière elle-même. Je repose Q1 en ce sens.
+
+❓ **Q1** - **Ce que garde la bannière** : la bannière devient un statut d'une ligne au-dessus du composer : « Questions (3/5) », qui ouvre l'écran de la question montrée dans l'onglet Grilling, et « Envoyer la série (3/5) ». On n'y répond plus, il n'y a plus de carte, de puces ni de flèches, et elle ne se réduit plus : la règle du bandeau réduit sort de la spec. Lire, discuter, répondre et passer d'une question à l'autre se font sur l'écran de la question.
+
+➡️ Oui : le corps est indispensable pour répondre, donc on répond là où il est, et la bannière ne fait qu'ouvrir l'écran et envoyer. Un statut d'une ligne règle aussi la place sur téléphone, sans avoir besoin de le réduire.

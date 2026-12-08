@@ -230,6 +230,60 @@ describe("écran d'une question de la série en cours", () => {
   });
 });
 
+describe("discussion d'une question reposée", () => {
+  it("montre tel quel un champ inchangé, et en diff, par bb, chaque champ changé", async () => {
+    const reposed = readGrilling({
+      messages: [
+        { id: "816", author: "agent", text: series },
+        { id: "817", author: "human", text: "Sur Q1, pas encore une réponse : pourquoi ?" },
+        { id: "818", author: "agent", text: "Je la repose.\n\n❓ **Q1** - **Ordre** : Le corps changé.\n➡️ Oui." },
+      ],
+    });
+    const slot = await renderGrillingTab(reposed, { seriesId: "818", number: 1 });
+
+    const diff = await slot.findByTestId("bb-diff");
+    expect(diff.getAttribute("data-path")).toBe("corps.md");
+    expect(diff.textContent).toContain("-Le corps.\n+Le corps changé.");
+    expect(slot.getByRole("heading", { level: 4, name: "Ordre" })).toBeTruthy();
+    expect(slot.getAllByTestId("bb-diff")).toHaveLength(1);
+  });
+
+  it("montre en diff chacun des trois champs quand tous changent", async () => {
+    const reposed = readGrilling({
+      messages: [
+        { id: "816", author: "agent", text: series },
+        { id: "817", author: "human", text: "Sur Q1, pas encore une réponse : pourquoi ?" },
+        { id: "818", author: "agent", text: "❓ **Q1** - **Ordre fixe** : Le corps changé.\n➡️ Non." },
+      ],
+    });
+    const slot = await renderGrillingTab(reposed, { seriesId: "818", number: 1 });
+
+    await slot.findAllByTestId("bb-diff");
+    expect(slot.getAllByTestId("bb-diff").map((diff) => diff.getAttribute("data-path"))).toEqual([
+      "titre.md",
+      "corps.md",
+      "recommandation.md",
+    ]);
+  });
+
+  it.each([
+    ["sous le même numéro", "❓ **Q1** - **Ordre** : Le corps changé.\n➡️ Oui.", "Q1"],
+    ["sous un autre numéro, avec le même titre", "❓ **Q3** - **Ordre** : Le corps changé.\n➡️ Oui.", "Q3"],
+  ])("garde ouvert l'écran de la question remplacée, sur celle qui la repose %s", async (_, again, key) => {
+    const reposed = readGrilling({
+      messages: [
+        { id: "816", author: "agent", text: series },
+        { id: "817", author: "human", text: "Sur Q1, pas encore une réponse : pourquoi ?" },
+        { id: "818", author: "agent", text: again },
+      ],
+    });
+    const slot = await renderGrillingTab(reposed, { seriesId: "816", number: 1 });
+
+    expect(await slot.findByText(`${key} reposée`)).toBeTruthy();
+    expect(slot.getByRole("heading", { level: 3, name: `${key} · Ordre` })).toBeTruthy();
+  });
+});
+
 describe("bannière", () => {
   const renderBanner = (server: ReturnType<typeof fakeServer>) =>
     renderSlot(banner as never, {}, {
