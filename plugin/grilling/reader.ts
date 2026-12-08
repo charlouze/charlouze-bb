@@ -72,12 +72,23 @@ export interface CurrentSeriesQuestion extends Question {
    * qui repose la question, une entrée « askingAgain » de l'agent.
    */
   discussion: DiscussionEntry[];
+  /** Les questions qu'elle remplace, de près ou de loin : questionFor la trouve par l'une d'elles. */
+  replaced: QuestionRef[];
   /** Vrai quand le dernier message de la discussion vient de l'humain et que l'agent travaille : « L'agent répond… » (D7). */
   agentReplying: boolean;
   /** Les sous-questions suggérées par le fichier d'état, chacune avec son message prêt à envoyer (D17). */
   suggestedSubQuestions: SuggestedSubQuestion[];
   /** Le numéro de la question qu'ouvre une réponse à celle-ci : la première sans réponse qui la suit, sinon elle-même. */
   openedByAnswer: number;
+}
+
+/** Une question de la série en cours, par sa série et son numéro. */
+type QuestionRef = { seriesId: string; number: number };
+
+/** La question de la série en cours que vise `ref` : elle-même, ou celle qui la remplace, de près ou de loin. */
+export function questionFor(series: CurrentSeries, ref: QuestionRef): CurrentSeriesQuestion | undefined {
+  const isRef = (q: QuestionRef) => q.seriesId === ref.seriesId && q.number === ref.number;
+  return series.questions.find((q) => isRef(q) || q.replaced.some(isRef));
 }
 
 /** Une question de la série en cours en cours de lecture : ce qui suit attend sa discussion entière. */
@@ -272,6 +283,7 @@ export function readGrilling({ messages, metadata, stateFileContent, agentWorkin
         seriesId: added.id,
         unsentAnswer: stored[questionKey(question.number)] ?? null,
         discussion: [],
+        replaced: [],
       });
     }
     // La question qui remplace la question discutée en garde la discussion (addQuestion) : la série y entre, ouverte.
@@ -474,7 +486,8 @@ function currentSeries(
  * Les questions de la série en cours, une fois `added` posée : elle prend la place de la première question d'une série
  * précédente qui porte son numéro ou son titre, et en efface une autre qui porterait l'un ou l'autre ; sinon elle s'ajoute.
  * La question qui en remplace une garde sa discussion, qui l'a souvent fait reposer : le même tableau, où readGrilling
- * continue d'écrire et par lequel il la reconnaît. Elle n'emporte sa réponse non envoyée que si elle est la même question ; une réponse stockée sous sa propre série l'emporte.
+ * continue d'écrire et par lequel il la reconnaît ; elle garde aussi la trace des questions qu'elle remplace. Elle
+ * n'emporte sa réponse non envoyée que si elle est la même question ; une réponse stockée sous sa propre série l'emporte.
  */
 function addQuestion(questions: QuestionBeingRead[], added: QuestionBeingRead): QuestionBeingRead[] {
   const replaces = (q: QuestionBeingRead) =>
@@ -483,7 +496,8 @@ function addQuestion(questions: QuestionBeingRead[], added: QuestionBeingRead): 
   if (at === -1) return [...questions, added];
   const former = questions[at]!;
   const unsentAnswer = added.unsentAnswer ?? (sameQuestion(former, added) ? former.unsentAnswer : null);
-  const replacing = { ...added, unsentAnswer, discussion: former.discussion };
+  const replaced = questions.filter(replaces).flatMap((q) => [...q.replaced, { seriesId: q.seriesId, number: q.number }]);
+  const replacing = { ...added, unsentAnswer, discussion: former.discussion, replaced };
   return questions.map((q, index) => (index === at ? replacing : q)).filter((q) => !replaces(q));
 }
 

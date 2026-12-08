@@ -265,6 +265,23 @@ describe("discussion d'une question reposée", () => {
       "recommandation.md",
     ]);
   });
+
+  it.each([
+    ["sous le même numéro", "❓ **Q1** - **Ordre** : Le corps changé.\n➡️ Oui.", "Q1"],
+    ["sous un autre numéro, avec le même titre", "❓ **Q3** - **Ordre** : Le corps changé.\n➡️ Oui.", "Q3"],
+  ])("garde ouvert l'écran de la question remplacée, sur celle qui la repose %s", async (_, again, key) => {
+    const reposed = readGrilling({
+      messages: [
+        { id: "816", author: "agent", text: series },
+        { id: "817", author: "human", text: "Sur Q1, pas encore une réponse : pourquoi ?" },
+        { id: "818", author: "agent", text: again },
+      ],
+    });
+    const slot = await renderGrillingTab(reposed, { seriesId: "816", number: 1 });
+
+    expect(await slot.findByText(`${key} reposée`)).toBeTruthy();
+    expect(slot.getByRole("heading", { level: 3, name: `${key} · Ordre` })).toBeTruthy();
+  });
 });
 
 describe("bannière", () => {

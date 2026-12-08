@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { discussionMessage, readGrilling, revisitMessage, stateFileSchemaText, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
+import { discussionMessage, questionFor, readGrilling, revisitMessage, stateFileSchemaText, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -696,6 +696,15 @@ describe("discussion d'une question", () => {
         said.agent("117", "Tu m'as convaincu : sans le corps, la bannière ne permet pas de répondre."),
       ]);
       expect(readGrilling({ messages: tnziThread }).currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3, 4, 5]);
+    });
+
+    it("trouve, par chaque version qu'elle remplace, la question qui la repose en dernier", () => {
+      const current = readGrilling({ messages: tnziThread }).currentSeries!;
+      for (const seriesId of ["11", "79", "103"]) {
+        expect(questionFor(current, { seriesId, number: 1 })).toBe(current.questions[0]);
+      }
+      expect(current.questions[0]?.seriesId).toBe("103");
+      expect(questionFor(current, { seriesId: "11", number: 9 })).toBeUndefined();
     });
 
     it("garde son texte après la dernière recommandation", () => {

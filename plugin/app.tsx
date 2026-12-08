@@ -26,6 +26,7 @@ import {
 import type { rpcContract } from "./server";
 import {
   discussionMessage,
+  questionFor,
   questionKey,
   revisitMessage,
   type Adr,
@@ -406,16 +407,15 @@ function SendSeriesButton({
 }
 
 /**
- * L'onglet Grilling : l'écran de la question qu'il cible, tant qu'elle est dans la série en cours ; sinon une section par
- * entrée de `view.tab`, dans son ordre, le lecteur ayant déjà retiré les vides.
+ * L'onglet Grilling : l'écran de la question qu'il cible, ou de celle qui la remplace, tant qu'elle est dans la série en
+ * cours ; sinon une section par entrée de `view.tab`, dans son ordre, le lecteur ayant déjà retiré les vides.
  */
 function GrillingTab({ threadId }: { threadId: string }) {
   const { view, refetch } = useGrillingView(threadId);
   const targeted = useQuestionTarget();
   const series = view?.currentSeries;
-  const question = targeted
-    ? series?.questions.find((q) => q.seriesId === targeted.target.seriesId && q.number === targeted.target.number)
-    : undefined;
+  // Une question reposée remplace celle que l'écran montrait : l'écran la suit.
+  const question = targeted && series ? questionFor(series, targeted.target) : undefined;
   if (targeted && series && question) {
     // La clé remonte l'écran à chaque question : sa réponse libre et ses champs repartent vides.
     return (
