@@ -2,7 +2,7 @@
 // Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne au lecteur, et stocke ce que
 // l'app lui confie sous la forme que le lecteur lui rend.
 // Il ne sert que les threads claude-code (D4), où il injecte aussi la consigne du grilling, et ne tient qu'une règle,
-// parce qu'elle lit le timeline de bb : quel message de l'agent est terminé.
+// parce qu'elle lit le timeline et les événements de bb : quel message de l'agent est terminé.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { VIEW_CHANGED } from "./channel";
@@ -91,12 +91,13 @@ const startOf = (row: ConversationRow): number => row.sourceSeqStart ?? -Infinit
 /**
  * Les messages terminés du thread : tous, sauf celui que l'agent écrit encore.
  * Un message est terminé dès qu'un élément de premier niveau le suit dans le thread : message, appel d'outil, délégation.
- * Les lignes filles d'une délégation ne comptent pas : un sous-agent en arrière-plan ne termine pas le message en cours.
- * Tant que l'agent travaille, seul le dernier élément commencé du thread, s'il est un message de l'agent, est en cours d'écriture.
+ * Les lignes filles d'une délégation ne sont pas des éléments du thread.
+ * Le dernier élément commencé du thread, s'il est un message de l'agent, est en cours d'écriture tant que l'agent l'écrit ;
+ * il est terminé dès que l'agent a fini de l'écrire et s'est arrêté, même si un sous-agent en arrière-plan travaille encore.
  */
-export function finishedMessages(rows: ConversationRow[], agentWorking: boolean): ThreadMessage[] {
+export function finishedMessages(rows: ConversationRow[], agentWriting: boolean): ThreadMessage[] {
   // À égalité, la dernière ligne l'emporte : sans début connu, c'est la dernière du timeline.
-  const latest = agentWorking
+  const latest = agentWriting
     ? rows.reduce<ConversationRow | undefined>((a, b) => (a === undefined || startOf(b) >= startOf(a) ? b : a), undefined)
     : undefined;
   const writing = latest?.kind === "conversation" && latest.role === "assistant" ? latest : undefined;
@@ -132,20 +133,50 @@ async function readStateFileContent(bb: BbPluginApi, threadId: string): Promise<
 }
 
 type ThreadStatus = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>["status"];
-// Les statuts où l'agent peut encore écrire son dernier message ; thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
+// Les statuts où l'agent travaille, sous-agents en arrière-plan compris : la vue le dit, pour « L'agent répond… » et le signe de
+// « Retour au thread ». thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
 const AGENT_WORKING: readonly ThreadStatus[] = ["active", "starting", "stopping"];
+
+// Les événements de tour qui disent si l'agent principal écrit ; `turn/mainRun/updated` n'est documenté que par son schéma.
+const TURN_EVENTS = ["turn/started", "turn/input/accepted", "turn/mainRun/updated"] as const;
+type TurnEvent = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["events"]["list"]>>[number];
+
+/**
+ * L'agent écrit tant que le thread travaille et que son dernier événement de tour n'est pas l'arrêt de l'agent principal
+ * (`turn/mainRun/updated` à `idle`), qu'un sous-agent en arrière-plan peut suivre sans que le thread cesse de travailler.
+ * Sans dernier événement, l'agent écrit : le message en cours n'est lu qu'à la fin du travail du thread.
+ */
+function agentWriting(status: ThreadStatus, lastTurnEvent: TurnEvent | null): boolean {
+  if (!AGENT_WORKING.includes(status)) return false;
+  return !(lastTurnEvent?.type === "turn/mainRun/updated" && lastTurnEvent.data.state === "idle");
+}
+
+/**
+ * Le dernier événement de tour du thread, ou `null` quand il n'y en a pas ou que le journal ne se lit pas :
+ * l'agent compte alors comme écrivant, et le message en cours n'est lu qu'à la fin du travail du thread.
+ */
+async function readLastTurnEvent(bb: BbPluginApi, threadId: string): Promise<TurnEvent | null> {
+  try {
+    const [last] = await bb.sdk.threads.events.list({ threadId, types: TURN_EVENTS, order: "desc", limit: "1" });
+    return last ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** La vue du grilling du thread ; celle d'un thread sans message hors des threads claude-code, que le plugin ne sert pas (D4). */
 async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView> {
   const thread = await bb.sdk.threads.get({ threadId });
   if (thread.providerId !== PROVIDER) return readGrilling({ messages: [] });
-  const [rows, metadata, stateFileContent] = await Promise.all([
+  const agentWorking = AGENT_WORKING.includes(thread.status);
+  const [rows, metadata, stateFileContent, lastTurnEvent] = await Promise.all([
     readTimeline(bb, threadId),
     bb.sdk.threads.getPluginMetadata({ threadId }),
     readStateFileContent(bb, threadId),
+    agentWorking ? readLastTurnEvent(bb, threadId) : null,
   ]);
-  const agentWorking = AGENT_WORKING.includes(thread.status);
-  return readGrilling({ messages: finishedMessages(rows, agentWorking), metadata, stateFileContent, agentWorking });
+  const messages = finishedMessages(rows, agentWriting(thread.status, lastTurnEvent));
+  return readGrilling({ messages, metadata, stateFileContent, agentWorking });
 }
 
 export default async function plugin(bb: BbPluginApi) {

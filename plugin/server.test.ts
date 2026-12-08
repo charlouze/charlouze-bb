@@ -1,5 +1,6 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
+import type { GrillingView } from "./grilling/reader";
 import plugin, { finishedMessages } from "./server";
 
 // Des lignes du timeline de bb réduites à ce que le serveur en lit ; `sourceSeqStart` dit quand chacune commence.
@@ -75,5 +76,97 @@ describe("réponses non envoyées", () => {
     await harness.callRpc("clearSeries", { threadId: "t", seriesIds: ["816", "817"] });
 
     expect(metadata).toEqual({ "333": { Q1: { kind: "yes" } } });
+  });
+});
+
+describe("la vue dit si l'agent travaille", () => {
+  /** Un plugin chargé sur un hôte factice, dont le thread claude-code a ce statut et ces lignes du timeline. */
+  async function viewOf(status: string) {
+    const { bb, harness } = createFakePluginHost({
+      sdk: {
+        threads: {
+          get: async () => ({ providerId: "claude-code", status }),
+          timeline: async () => ({ rows: [agent(1, "Bonjour.")], timelinePage: { olderCursor: null } }),
+          getPluginMetadata: async () => null,
+        },
+      },
+    });
+    await plugin(bb);
+    return (await harness.callRpc("getView", { threadId: "t" })) as { agentWorking: boolean };
+  }
+
+  // Un sous-agent en arrière-plan tient le thread dans un statut de travail : le statut seul en décide.
+  it("selon le statut du thread, sous-agents en arrière-plan compris", async () => {
+    for (const status of ["active", "starting", "stopping"]) expect((await viewOf(status)).agentWorking).toBe(true);
+    for (const status of ["idle", "failed"]) expect((await viewOf(status)).agentWorking).toBe(false);
+  });
+});
+
+describe("série en cours pendant le travail d'un sous-agent", () => {
+  const series = "❓ **Q1** - **Ordre** : on grille avant #12 ?\n➡️ Oui.";
+  const discussion = "Sur Q1, pas encore une réponse : pourquoi avant ?";
+  type TurnEvent = { type: string; data?: { state: string } };
+
+  /** La vue d'un thread claude-code au statut `status`, dont le timeline est `rows` et le dernier événement de tour `lastTurnEvent`. */
+  async function viewOf(status: string, rows: unknown[], lastTurnEvent: TurnEvent | null | "échec") {
+    const { bb, harness } = createFakePluginHost({
+      sdk: {
+        threads: {
+          get: async () => ({ providerId: "claude-code", status }),
+          timeline: async () => ({ rows, timelinePage: { olderCursor: null } }),
+          getPluginMetadata: async () => ({}),
+          storageLocation: async () => {
+            throw new Error("sans fichier d'état");
+          },
+          events: {
+            list: async () => {
+              if (lastTurnEvent === "échec") throw new Error("journal illisible");
+              return lastTurnEvent === null ? [] : [lastTurnEvent];
+            },
+          },
+        },
+      },
+    });
+    await plugin(bb);
+    return (await harness.callRpc("getView", { threadId: "t" })) as GrillingView;
+  }
+  const seriesShown = async (status: string, lastTurnEvent: TurnEvent | null | "échec") =>
+    (await viewOf(status, [human(1, "/grill-with-docs"), delegation(5, [tool(8)]), agent(10, series)], lastTurnEvent)).currentSeries?.seriesIds;
+  const mainRun = (state: string) => ({ type: "turn/mainRun/updated", data: { state } });
+
+  it("montre la série, dernier élément du thread, dès que l'agent s'arrête pendant qu'un sous-agent travaille", async () => {
+    expect(await seriesShown("active", mainRun("idle"))).toEqual(["10"]);
+  });
+
+  it("dit encore que l'agent travaille une fois qu'il s'est arrêté, tant qu'un sous-agent travaille", async () => {
+    expect((await viewOf("active", [agent(10, series)], mainRun("idle"))).agentWorking).toBe(true);
+  });
+
+  it.each([
+    ["au début du tour", { type: "turn/started" }],
+    ["après un message de l'humain", { type: "turn/input/accepted" }],
+    ["après le réveil par la fin d'un sous-agent", mainRun("running")],
+  ])("ne la montre pas tant que l'agent l'écrit, %s", async (_, event) => {
+    expect(await seriesShown("active", event)).toBeUndefined();
+  });
+
+  it.each([
+    ["ne rend rien", null],
+    ["échoue", "échec" as const],
+  ])("ne la montre pas pendant que le thread travaille quand la lecture des événements %s", async (_, event) => {
+    expect(await seriesShown("active", event)).toBeUndefined();
+  });
+
+  it("la montre une fois que le thread ne travaille plus", async () => {
+    expect(await seriesShown("idle", { type: "turn/started" })).toEqual(["10"]);
+  });
+
+  it("entre dans la discussion la réponse de l'agent qui s'est arrêté pendant qu'un sous-agent travaille", async () => {
+    const rows = [agent(10, series), human(20, discussion), delegation(25, [tool(28)]), agent(30, "Parce que #12 en dépend.")];
+
+    const question = (await viewOf("active", rows, mainRun("idle"))).currentSeries?.questions[0];
+
+    expect(question?.discussion.at(-1)).toMatchObject({ id: "30", text: "Parce que #12 en dépend." });
+    expect(question?.agentReplying).toBe(false);
   });
 });

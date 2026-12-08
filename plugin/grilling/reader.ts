@@ -221,6 +221,8 @@ export interface GrillingView {
   series: Series[];
   currentSeries: CurrentSeries | null;
   tab: TabSection[];
+  /** Vrai tant que l'agent ou l'un de ses sous-agents travaille, comme `GrillingInput.agentWorking` le dit. */
+  agentWorking: boolean;
 }
 
 /**
@@ -305,7 +307,7 @@ export function readGrilling({ messages, metadata, stateFileContent, agentWorkin
     });
   }
   const current = seriesIds.length === 0 ? null : currentSeries(seriesIds, questions, stateFile, agentWorking);
-  return { series, currentSeries: current, tab: tabSections(settled, current, stateFile) };
+  return { series, currentSeries: current, tab: tabSections(settled, current, stateFile), agentWorking };
 }
 
 /** Les sections de l'onglet, dans son ordre ; chacune n'y entre que si elle a du contenu (D18, D21). */
