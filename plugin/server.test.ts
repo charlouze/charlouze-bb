@@ -77,3 +77,26 @@ describe("réponses non envoyées", () => {
     expect(metadata).toEqual({ "333": { Q1: { kind: "yes" } } });
   });
 });
+
+describe("la vue dit si l'agent travaille", () => {
+  /** Un plugin chargé sur un hôte factice, dont le thread claude-code a ce statut et ces lignes du timeline. */
+  async function viewOf(status: string) {
+    const { bb, harness } = createFakePluginHost({
+      sdk: {
+        threads: {
+          get: async () => ({ providerId: "claude-code", status }),
+          timeline: async () => ({ rows: [agent(1, "Bonjour.")], timelinePage: { olderCursor: null } }),
+          getPluginMetadata: async () => null,
+        },
+      },
+    });
+    await plugin(bb);
+    return (await harness.callRpc("getView", { threadId: "t" })) as { agentWorking: boolean };
+  }
+
+  // Un sous-agent en arrière-plan tient le thread dans un statut de travail : le statut seul en décide.
+  it("selon le statut du thread, sous-agents en arrière-plan compris", async () => {
+    for (const status of ["active", "starting", "stopping"]) expect((await viewOf(status)).agentWorking).toBe(true);
+    for (const status of ["idle", "failed"]) expect((await viewOf(status)).agentWorking).toBe(false);
+  });
+});

@@ -45,11 +45,12 @@ async function renderGrillingTab(tabView: GrillingView, target?: QuestionTarget)
   });
 }
 
+// Avec ou sans le signe de travail.
 const backToThread = (slot: Awaited<ReturnType<typeof renderGrillingTab>>) =>
-  slot.queryByRole("button", { name: "Retour au thread" });
+  slot.queryByRole("button", { name: /^Retour au thread/ });
 
-async function renderQuestionScreen() {
-  const slot = await renderGrillingTab(view, { seriesId: "816", number: 1 });
+async function renderQuestionScreen(tabView = view) {
+  const slot = await renderGrillingTab(tabView, { seriesId: "816", number: 1 });
   await slot.findByText("Le corps.");
   return slot;
 }
@@ -83,6 +84,29 @@ describe("écran d'une question, « Retour au thread »", () => {
     setWidth("phone");
     expect(backToThread(slot)).not.toBeNull();
     setWidth("desktop");
+    expect(backToThread(slot)).toBeNull();
+  });
+
+  it("signale que l'agent travaille tant que la vue le dit, et ferme toujours le panneau", async () => {
+    setWidth("phone");
+    const slot = await renderQuestionScreen({ ...view, agentWorking: true });
+
+    fireEvent.click(slot.getByRole("button", { name: "Retour au thread · l'agent travaille" }));
+
+    expect(slot.experimental_panelCalls).toEqual([{ method: "close" }]);
+  });
+
+  it("se lit « Retour au thread » quand l'agent ne travaille pas", async () => {
+    setWidth("phone");
+    const slot = await renderQuestionScreen();
+
+    expect(backToThread(slot)).toHaveProperty("textContent", "Retour au thread");
+  });
+
+  it("n'apparaît pas quand le thread reste visible, même si l'agent travaille", async () => {
+    setWidth("desktop");
+    const slot = await renderQuestionScreen({ ...view, agentWorking: true });
+
     expect(backToThread(slot)).toBeNull();
   });
 });

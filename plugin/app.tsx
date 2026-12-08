@@ -424,6 +424,7 @@ function GrillingTab({ threadId }: { threadId: string }) {
         threadId={threadId}
         series={series}
         question={question}
+        agentWorking={view.agentWorking}
         onAnswered={refetch}
         onBack={targeted.clear}
       />
@@ -457,12 +458,14 @@ function QuestionScreen({
   threadId,
   series,
   question,
+  agentWorking,
   onAnswered,
   onBack,
 }: {
   threadId: string;
   series: CurrentSeries;
   question: CurrentSeriesQuestion;
+  agentWorking: boolean;
   onAnswered: () => void;
   onBack: () => void;
 }) {
@@ -495,11 +498,29 @@ function QuestionScreen({
         <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           ← Retour aux sections
         </Button>
-        {overThread && (
-          <Button type="button" variant="ghost" size="sm" onClick={closePanelOverThread}>
-            Retour au thread
-          </Button>
-        )}
+        {/* Le panneau couvre le statut du thread : le bouton le signale, tant que l'agent ou un sous-agent travaille (D2 de #60).
+            Sur deux lignes, pour que les deux retours tiennent sur une seule ; l'aria-label garde le nom de la spec. */}
+        {overThread &&
+          (agentWorking ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={closePanelOverThread}
+              className="h-auto flex-col gap-0 py-1 leading-tight"
+              aria-label="Retour au thread · l'agent travaille"
+            >
+              <span>Retour au thread</span>
+              <span className="flex items-center gap-1 text-[0.625rem] font-normal text-muted-foreground">
+                <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-current" />
+                l'agent travaille
+              </span>
+            </Button>
+          ) : (
+            <Button type="button" variant="ghost" size="sm" onClick={closePanelOverThread}>
+              Retour au thread
+            </Button>
+          ))}
         {/* Sur téléphone, les deux retours tiennent la première ligne, et l'envoi toute la suivante. */}
         <div className={cn("flex justify-end", overThread && "basis-full")}>
           <SendSeriesButton

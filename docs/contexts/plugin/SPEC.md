@@ -72,6 +72,8 @@ Une réponse donnée sur l'écran d'une question ouvre l'écran de la première 
 
 Quand le panneau couvre le thread, l'écran d'une question a un bouton « Retour au thread », qui ferme le panneau.
 
+Tant que l'agent ou l'un de ses sous-agents travaille, ce bouton le signale : il se lit « Retour au thread · l'agent travaille ».
+
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
 
 Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision, ou le message de réponse envoyé depuis l'écran d'une question.
