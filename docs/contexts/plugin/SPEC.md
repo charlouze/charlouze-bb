@@ -16,7 +16,7 @@ Un message de l'agent est une série quand il se découpe entièrement au format
 
 Une question commence à une ligne `❓ **Qn`. Ce qui suit le numéro jusqu'à la fin de son gras, ou en italique juste après, est une annotation, montrée en tête du corps : `❓ **Qn (à préciser)**`, `❓ **Qn** *(sans réponse)*`. Le titre est le segment en gras qui suit le tiret ; les deux-points après lui sont facultatifs. Le corps va jusqu'à la recommandation. Un texte entre `---` et la question suivante est ignoré. Chaque question garde un titre, un corps et une recommandation non vides, et deux questions restent séparées par `---`.
 
-Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'un élément le suit dans le thread : un autre message, un appel d'outil, une délégation à un sous-agent. Ce que fait un sous-agent sous sa délégation n'est pas un élément du thread : un sous-agent en arrière-plan ne termine pas le message que l'agent écrit. Seul le message en cours d'écriture, le dernier élément du thread, n'ouvre pas de série tant que l'agent travaille.
+Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'un élément le suit dans le thread : un autre message, un appel d'outil, une délégation à un sous-agent. Ce que fait un sous-agent sous sa délégation n'est pas un élément du thread. Le dernier élément du thread, quand il est un message de l'agent, est terminé dès que l'agent a fini de l'écrire et s'est arrêté, même si un sous-agent en arrière-plan travaille encore ; tant que l'agent l'écrit, il n'ouvre pas de série.
 
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
 
