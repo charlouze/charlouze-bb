@@ -14,6 +14,7 @@ The first push of a layer freezes its history: from then on, it is under review.
 - **A correction** of what a commit of the stack already does becomes a `fixup! <subject of that commit>`, or an `amend! <subject of that commit>` that also corrects its message. **A new change** becomes an ordinary commit. In your answer, to the review comment or to the human, say which of the two you chose.
 - **A `fixup!` or `amend!` targets a commit of its own layer only**: the finalization folds the corrections layer by layer.
 - **Propagate a correction up the stack** by a **propagation merge**, `git merge <parent branch>` and an ordinary push, but only in a layer that pushes anyway, because it has corrections of its own. An approved layer with nothing to change is only checked locally, by merging its parent without pushing: since the repository dismisses stale approvals, pushing the merge would cost the layer its approval.
+- **A stack review's corrections are the exception**: they propagate into every layer above, and each of these layers is pushed, even one with no correction of its own. The human has not reviewed yet, so there is in principle no approval to lose; a layer approved before then loses its own.
 - **Merge `main` into the stack only on a conflict**, by a merge into the bottom layer, reviewed like any other commit. Otherwise the finalization's rebase absorbs whatever `main` gained.
 - **A misplaced fix moves during the review**, through visible commits (revert it in one layer, redo it in the right one), never during the finalization.
 

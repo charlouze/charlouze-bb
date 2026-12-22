@@ -16,7 +16,7 @@ If any of these files don't exist, **proceed silently**. Don't flag their absenc
 
 The repo is laid out for several contexts from its first one. `GLOSSARY-MAP.md` at the repo root lists the contexts, and appears with the first. Each context keeps its functional spec and its glossary in `docs/contexts/<context>/`, whatever the shape of the code. Every ADR, system-wide or context-specific, lives in the single `docs/adr/` at the repo root.
 
-```
+```text
 /
 ├── GLOSSARY-MAP.md
 ├── docs/
