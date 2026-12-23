@@ -1,0 +1,8 @@
+[mcp_servers.figcraft]
+command = "figcraft-cli"
+args = [
+  "mcp", "--headless",
+  "--automation-read-root", "design",
+  "--automation-write-root", "design",
+  "--automation-allow-server", "wss://bb-desktop.charlouze.com:8443/ws/",
+]
