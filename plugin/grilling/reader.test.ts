@@ -118,7 +118,7 @@ describe("découpage des séries", () => {
   it("ne lit pas de série dans un message sans question", () => {
     const view = readGrilling({ messages: [agent("966", fixture("final-no-series.assistant.txt"))] });
 
-    expect(view).toEqual({ series: [], currentSeries: null, tab: [], agentWorking: false });
+    expect(view).toEqual({ series: [], currentSeries: null, tab: [], agentWorking: false, answerMessageQueued: false });
   });
 
   it.each([
@@ -138,7 +138,7 @@ describe("découpage des séries", () => {
 
     const view = readGrilling({ messages: [agent("333", text)] });
 
-    expect(view).toEqual({ series: [], currentSeries: null, tab: [], agentWorking: false });
+    expect(view).toEqual({ series: [], currentSeries: null, tab: [], agentWorking: false, answerMessageQueued: false });
   });
 });
 

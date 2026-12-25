@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
 import { reportError } from "./grilling-view";
 import { questionKey, type Answer, type AnswerState, type CurrentSeries, type CurrentSeriesQuestion } from "./grilling/reader";
+import { useSeriesSending, whileSavingAnswer } from "./series-sending";
 import type { rpcContract } from "./server";
 import { Button } from "@/components/ui/button";
 import { COARSE_POINTER_TEXT_BASE_CLASS } from "@/components/ui/coarse-pointer-sizing";
@@ -67,31 +68,29 @@ type QuestionListProps = {
   threadId: string;
   series: CurrentSeries;
   refetch: () => Promise<void>;
-  onSavingChange: (saving: boolean) => void;
 };
 
 /**
- * Les questions de la série en cours, une seule ouverte à la fois.
- * `refetch` relit la vue une fois une réponse enregistrée ; `onSavingChange` dit si une réponse s'enregistre encore, tant que
- * la vue ne la contient pas : la série partirait sans elle.
+ * Les questions de la série en cours, une seule ouverte à la fois, aucune pendant l'envoi.
+ * `refetch` relit la vue une fois une réponse enregistrée.
  */
 export function QuestionList(props: QuestionListProps) {
   // La clé remonte la liste à chaque thread et à chaque série : une réponse ne part jamais sous une autre série.
   return <SeriesQuestions key={`${props.threadId}/${props.series.seriesId}`} {...props} />;
 }
 
-function SeriesQuestions({ threadId, series, refetch, onSavingChange }: QuestionListProps) {
+function SeriesQuestions({ threadId, series, refetch }: QuestionListProps) {
   const { saveText, saveAnswer } = useSaves(threadId, series.seriesId);
   const [requested, setRequested] = useState(series.firstUnanswered);
   // Ce que l'humain tape, tant que sa question n'a pas reçu de réponse : la vue relue peut être en retard sur sa frappe.
   const [typedTexts, setTypedTexts] = useState<Record<number, string | undefined>>({});
   const list = useRef<HTMLUListElement>(null);
   const justAnswered = useRef<number | null>(null);
-  const savesInProgress = useRef(0);
 
+  const frozen = useSeriesSending(threadId, series.seriesId) === "inProgress";
   // Une question répondue entre-temps depuis le composer ne s'ouvre plus.
   const requestedIsSent = series.questions.some((q) => q.number === requested && q.answerState.kind === "sent");
-  const opened = requestedIsSent ? series.firstUnanswered : requested;
+  const opened = frozen ? null : requestedIsSent ? series.firstUnanswered : requested;
   const openedNow = useRef(opened);
   openedNow.current = opened;
 
@@ -107,11 +106,11 @@ function SeriesQuestions({ threadId, series, refetch, onSavingChange }: Question
   }, [opened]);
 
   const answer = async ({ number, openedByAnswer }: CurrentSeriesQuestion, given: Answer) => {
-    savesInProgress.current++;
-    onSavingChange(true);
     try {
-      await saveAnswer(number, given);
-      await refetch();
+      await whileSavingAnswer(threadId, series.seriesId, async () => {
+        await saveAnswer(number, given);
+        await refetch();
+      });
       setTypedTexts((texts) => ({ ...texts, [number]: undefined }));
       // L'humain a pu ouvrir une autre question entre-temps : il y reste.
       if (openedNow.current !== number) return;
@@ -119,13 +118,11 @@ function SeriesQuestions({ threadId, series, refetch, onSavingChange }: Question
       setRequested(openedByAnswer);
     } catch (cause) {
       reportError(cause);
-    } finally {
-      if (--savesInProgress.current === 0) onSavingChange(false);
     }
   };
 
   return (
-    <ul ref={list} aria-label="Questions de la série" className="flex flex-col gap-1.5">
+    <ul ref={list} aria-label="Questions de la série" className={cn("flex flex-col gap-1.5", frozen && "opacity-50")}>
       {series.questions.map((question, index) => {
         const { number } = question;
         return (
@@ -145,7 +142,7 @@ function SeriesQuestions({ threadId, series, refetch, onSavingChange }: Question
             ) : (
               <FoldedQuestion
                 question={question}
-                onOpen={question.answerState.kind === "sent" ? undefined : () => setRequested(number)}
+                onOpen={frozen || question.answerState.kind === "sent" ? undefined : () => setRequested(number)}
               />
             )}
           </li>

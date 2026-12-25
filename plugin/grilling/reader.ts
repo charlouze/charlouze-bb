@@ -90,6 +90,8 @@ export interface GrillingInput {
   stateFileContent?: string | null;
   /** Vrai tant que l'agent travaille : son tour n'est pas fini. */
   agentWorking?: boolean;
+  /** Le texte de chaque message qui attend dans la file de bb. */
+  queuedMessages?: string[];
 }
 
 /**
@@ -186,6 +188,8 @@ export interface GrillingView {
   tab: TabSection[];
   /** Vrai tant que l'agent ou l'un de ses sous-agents travaille, comme `GrillingInput.agentWorking` le dit. */
   agentWorking: boolean;
+  /** Vrai quand un message qui répond à une question de la série en cours attend dans la file de bb. */
+  answerMessageQueued: boolean;
 }
 
 /**
@@ -214,18 +218,28 @@ function readSeries(messages: ThreadMessage[]) {
 }
 
 /** Lit les messages du thread, dans leur ordre, et rend la vue du grilling. */
-export function readGrilling({ messages, metadata, stateFileContent, agentWorking = false }: GrillingInput): GrillingView {
+export function readGrilling({
+  messages,
+  metadata,
+  stateFileContent,
+  agentWorking = false,
+  queuedMessages = [],
+}: GrillingInput): GrillingView {
   const stateFile = parseStateFile(stateFileContent);
   const { series, sentAnswers } = readSeries(messages);
   const last = series.at(-1);
   const current = last?.questions.some((q) => !sentAnswers.has(q)) ? currentSeries(last, sentAnswers, metadata) : null;
+  const answerMessageQueued = queuedMessages.some((text) => {
+    const answers = answersByNumber(text);
+    return current?.questions.some((q) => q.answerState.kind !== "sent" && answers.has(q.number)) ?? false;
+  });
   const settled = (current === null ? series : series.slice(0, -1)).flatMap(({ id, questions }) =>
     questions.flatMap((question) => {
       const answer = sentAnswers.get(question);
       return answer === undefined ? [] : [{ seriesId: id, number: question.number, title: question.title, answer }];
     }),
   );
-  return { series, currentSeries: current, tab: tabSections(settled, current, stateFile), agentWorking };
+  return { series, currentSeries: current, tab: tabSections(settled, current, stateFile), agentWorking, answerMessageQueued };
 }
 
 /** Les sections de l'onglet, dans son ordre ; chacune n'y entre que si elle a du contenu (D18, D21). */

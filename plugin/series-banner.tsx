@@ -23,7 +23,6 @@ function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; 
   const overThread = usePanelOverThread();
   const openGrillingTab = useOpenGrillingTab();
   const [unfolded, setUnfolded] = useState(false);
-  const [saving, setSaving] = useState(false);
   const expanded = unfolded && !overThread;
   const banner = useAvailableHeight(expanded);
   const { answeredCount, questions } = series;
@@ -49,9 +48,9 @@ function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; 
       {expanded && (
         <>
           <div className="min-h-0 overflow-y-auto">
-            <QuestionList threadId={threadId} series={series} refetch={refetch} onSavingChange={setSaving} />
+            <QuestionList threadId={threadId} series={series} refetch={refetch} />
           </div>
-          <SeriesSubmit series={series} saving={saving} />
+          <SeriesSubmit threadId={threadId} series={series} />
         </>
       )}
     </div>

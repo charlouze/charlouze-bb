@@ -161,19 +161,26 @@ async function readLastTurnEvent(bb: BbPluginApi, threadId: string): Promise<Tur
   }
 }
 
+/** Le texte des messages qui attendent dans la file de bb. */
+async function readQueuedMessages(bb: BbPluginApi, threadId: string): Promise<string[]> {
+  const queued = await bb.sdk.threads.queuedMessages.list({ threadId });
+  return queued.map(({ content }) => content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"));
+}
+
 /** La vue du grilling du thread ; celle d'un thread sans message hors des threads claude-code, que le plugin ne sert pas (D4). */
 async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView> {
   const thread = await bb.sdk.threads.get({ threadId });
   if (thread.providerId !== PROVIDER) return readGrilling({ messages: [] });
   const agentWorking = AGENT_WORKING.includes(thread.status);
-  const [rows, metadata, stateFileContent, lastTurnEvent] = await Promise.all([
+  const [rows, metadata, stateFileContent, lastTurnEvent, queuedMessages] = await Promise.all([
     readTimeline(bb, threadId),
     bb.sdk.threads.getPluginMetadata({ threadId }),
     readStateFileContent(bb, threadId),
     agentWorking ? readLastTurnEvent(bb, threadId) : null,
+    thread.queuedMessageCount > 0 ? readQueuedMessages(bb, threadId) : [],
   ]);
   const messages = finishedMessages(rows, agentWriting(thread.status, lastTurnEvent));
-  return readGrilling({ messages, metadata, stateFileContent, agentWorking });
+  return readGrilling({ messages, metadata, stateFileContent, agentWorking, queuedMessages });
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -205,4 +212,6 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.idle", onThreadChange);
   bb.events.on("thread.failed", onThreadChange);
   bb.events.on("experimental_thread.events", onThreadChange);
+  // Le retrait d'un message en file n'écrit rien dans le thread : sans ce signal, un envoi retiré agent arrêté resterait en cours.
+  bb.events.on("message.cancelled", ({ entry }) => signal(entry.threadId));
 }
