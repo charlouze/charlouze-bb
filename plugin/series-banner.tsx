@@ -25,22 +25,19 @@ function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; 
   const [unfolded, setUnfolded] = useState(false);
   const expanded = unfolded && !overThread;
   const banner = useAvailableHeight(expanded);
-  const { answeredCount, questions } = series;
   return (
     <div
       ref={banner}
       className={cn("flex flex-col gap-3 text-sm", expanded ? "max-h-[calc(100dvh-16rem)] p-[13px]" : "py-[9px] pr-[9px] pl-[13px]")}
     >
       <div className="flex shrink-0 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate leading-(--text-sm--line-height)">
-          Série en cours · {answeredCount} réponse{answeredCount > 1 ? "s" : ""} sur {questions.length}
-        </span>
+        <CurrentSeriesStatus series={series} />
         <Button
           type="button"
           size="sm"
           variant={expanded ? "ghost" : "default"}
           aria-expanded={overThread ? undefined : expanded}
-          onClick={() => (overThread ? openGrillingTab() : setUnfolded(!unfolded))}
+          onClick={() => (overThread ? openGrillingTab("questions") : setUnfolded(!unfolded))}
         >
           {expanded ? "Réduire" : "Répondre"}
         </Button>
@@ -54,6 +51,15 @@ function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; 
         </>
       )}
     </div>
+  );
+}
+
+/** Où en est la série en cours, en une ligne : combien de ses questions ont une réponse. */
+export function CurrentSeriesStatus({ series: { answeredCount, questions } }: { series: CurrentSeries }) {
+  return (
+    <span className="min-w-0 flex-1 truncate leading-(--text-sm--line-height)">
+      {`Série en cours · ${answeredCount} réponse${answeredCount > 1 ? "s" : ""} sur ${questions.length}`}
+    </span>
   );
 }
 

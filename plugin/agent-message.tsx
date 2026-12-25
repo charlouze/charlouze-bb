@@ -13,7 +13,10 @@ export function AgentMessage({ label, text }: { label: string; text: string }) {
     const element = content.current;
     // Déplié, le texte n'est pas coupé : rien à mesurer, il reste repliable.
     if (element === null || unfolded) return;
-    const observer = new ResizeObserver(() => setFoldable(element.scrollHeight > element.clientHeight));
+    const observer = new ResizeObserver(() => {
+      // Caché avec sa vue, il ne mesure rien : il garde son bouton, et ce qui le suit ne bougera pas à son retour.
+      if (element.clientHeight > 0) setFoldable(element.scrollHeight > element.clientHeight);
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, [text, unfolded]);
