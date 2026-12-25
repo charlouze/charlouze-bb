@@ -16,6 +16,10 @@ Un message de l'agent est une série quand il se découpe entièrement au format
 
 Une question commence à une ligne `❓ **Qn`. Ce qui suit le numéro jusqu'à la fin de son gras, ou en italique juste après, est une annotation, montrée en tête du corps : `❓ **Qn (à préciser)**`, `❓ **Qn** *(sans réponse)*`. Le titre est le segment en gras qui suit le tiret ; les deux-points après lui sont facultatifs. Le corps va jusqu'à la recommandation. Un texte entre `---` et la question suivante est ignoré. Chaque question garde un titre, un corps et une recommandation non vides, et deux questions restent séparées par `---`.
 
+Les choix d'une question sont la liste qui clôt son corps, juste avant la recommandation : au moins deux éléments, étiquetés dans l'ordre à partir de `A` ou de `1`, chaque étiquette suivie d'un point ou d'une parenthèse, en gras ou non. Une liste qui ne se lit pas ainsi reste du texte du corps, et la question est sans choix.
+
+Le choix recommandé est celui dont l'étiquette ouvre la recommandation ; le reste de la recommandation en est la raison. Quand la recommandation ne s'ouvre sur l'étiquette d'aucun choix, aucun choix n'est recommandé.
+
 Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'un élément le suit dans le thread : un autre message, un appel d'outil, une délégation à un sous-agent. Ce que fait un sous-agent sous sa délégation n'est pas un élément du thread. Le dernier élément du thread, quand il est un message de l'agent, est terminé dès que l'agent a fini de l'écrire et s'est arrêté, même si un sous-agent en arrière-plan travaille encore ; tant que l'agent l'écrit, il n'ouvre pas de série.
 
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
@@ -36,7 +40,7 @@ Les séries de l'agent qui se suivent sans message de réponse entre elles forme
 
 La série en cours se montre dans une bannière d'une ligne au-dessus du composer, qui montre combien de ses questions ont une réponse et permet d'envoyer la série. La bannière ouvre dans l'onglet Grilling l'écran de la première question sans réponse de la série en cours, ou de sa première question quand toutes en ont une.
 
-L'humain répond à une question de la série en cours depuis son écran, par « Oui », qui accepte sa recommandation, ou par une réponse libre, et peut changer cette réponse jusqu'à l'envoi.
+L'humain répond à une question par l'un de ses choix, par « Oui », qui accepte la recommandation d'une question sans choix, ou par une réponse libre. Une question n'a qu'une réponse non envoyée : la dernière donnée remplace la précédente, jusqu'à l'envoi.
 
 « Envoyer la série » envoie un seul message ordinaire, une ligne par question de la série dans son ordre, au format `Qn : <réponse>`, « Oui » s'écrivant `oui`. Une question sans réponse y part « en suspens ». L'envoi est possible dès qu'une question a une réponse, et le bouton indique combien en ont une.
 

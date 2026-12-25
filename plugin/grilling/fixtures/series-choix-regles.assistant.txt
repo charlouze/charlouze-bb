@@ -1,0 +1,66 @@
+J'ai pris le ticket « Les règles d'une question figée » (assigné à toi). Je tiens pour acquis ce que dit la carte : une réponse règle toujours sa question, il n'y a pas de champ de discussion, et les skills restent intactes.
+
+[La consigne des tours](https://github.com/charlouze/charlouze-skills/pull/201) est encore ouverte, donc absente de ce dépôt. J'applique déjà ses règles ici : je ne reformulerai ni ne reposerai aucune de ces questions.
+
+❓ **Q1** - **L'écriture des choix**: Aujourd'hui, les choix d'une question sont du texte libre dans le corps, et le plugin ne peut pas en faire des cards. Il faut une forme fixe, lisible aussi dans le fil, où le message de l'agent reste affiché.
+
+- **A.** Une liste à lettres qui clôt le corps, une ligne par choix : `- **A.** Libellé : explication`.
+- **B.** Les choix dans le fichier d'état, et le corps en texte libre. Le transcript ne fait alors plus foi seul.
+
+Dans les deux cas, une question peut n'avoir aucun choix : elle se répond par « Oui » ou librement.
+
+➡️ A. Tout reste dans le transcript, et une liste mal écrite reste simplement du corps, sans casser la série.
+
+---
+
+❓ **Q2** - **La recommandation face aux choix**: Quand une question a des choix, « Oui » et la card recommandée voudraient dire la même chose.
+
+- **A.** La recommandation commence par la lettre d'un choix (`➡️ A. Parce que…`). Sa card est marquée « recommandé », et il n'y a pas de bouton « Oui » en plus. Sans choix, « Oui » reste.
+- **B.** « Oui » reste toujours affiché, à côté des cards.
+
+➡️ A : un seul geste par réponse possible. Si la recommandation ne commence par aucune lettre (une combinaison de choix, par exemple), « Oui » s'affiche en plus des cards.
+
+---
+
+❓ **Q3** - **Une précision sur un choix**: Peux-tu choisir une card et y ajouter un texte, par exemple « B, mais seulement sur mobile » ?
+
+➡️ Oui. La précision est facultative, sur une card comme sur « Oui », et part sur la même ligne : `Q3 : B, mais seulement sur mobile`. Sans elle, il faudrait passer par la réponse libre et y recopier le choix.
+
+---
+
+❓ **Q4** - **L'envoi de la série**: Aujourd'hui, l'envoi est possible dès la première réponse, et le reste part « en suspens ». Or la consigne des tours n'ouvre le tour suivant qu'une fois toutes les questions répondues : un envoi partiel n'obtient que « En attente : Q3, Q4 ».
+
+➡️ Le plugin n'envoie que la série complète. Avant, le bouton reste inactif et dit combien de réponses manquent.
+
+---
+
+❓ **Q5** - **La réponse partielle tapée dans le composer**: Le composer reste libre : tu peux y taper `Q1 : oui` alors que la série compte quatre questions. Aujourd'hui, ce message ferme toute la série.
+
+➡️ Il règle les seules questions qu'il cite, et la série reste en cours avec les autres. Elle se ferme quand sa dernière question a une réponse, en un ou plusieurs messages. Si une question a déjà une réponse envoyée, la première compte.
+
+---
+
+❓ **Q6** - **La réponse avant l'envoi**: Jusqu'où une réponse se modifie-t-elle tant que la série n'est pas partie ?
+
+➡️ Entièrement, et sans rien retaper : changer de choix, passer d'un choix à une réponse libre, ou rouvrir son texte tel quel pour le corriger. Le texte est gardé pendant la frappe, même sans validation. Après l'envoi, plus rien ne se modifie.
+
+---
+
+❓ **Q7** - **La demande d'éclaircissement**: Sans champ de discussion, que fais-tu quand tu ne comprends pas une question et ne peux pas encore y répondre ? L'écrire comme réponse la réglerait.
+
+➡️ Tu écris un message ordinaire dans le composer, sans commencer de ligne par `Qn`. L'agent répond en texte, la question ne bouge pas et la série reste en cours. Le plugin n'offre aucun geste pour ça et ne rattache pas l'échange à la question.
+
+---
+
+❓ **Q8** - **Le nouvel avis**: Tu changes d'avis sur une décision réglée. Aujourd'hui, Réglé ouvre un champ qui envoie « Je reviens sur Qn », et ta nouvelle réponse remplace l'ancienne.
+
+- **A.** Un message ordinaire, sans geste dédié. L'agent pose une nouvelle question, et l'ancienne garde sa réponse dans Réglé.
+- **B.** Un geste sur la décision réglée, qui envoie un message la citant. La suite est la même.
+
+➡️ A. Le geste n'économise que quelques mots et laisse croire que l'ancienne réponse se modifie. Le prix à payer : Réglé peut montrer deux décisions qui se contredisent, et la plus récente l'emporte.
+
+---
+
+❓ **Q9** - **La question devenue inutile**: « Retirer une question de la série en cours » (#66) demandait une marque de retrait. Son cas réel venait d'une discussion où l'agent retirait Q6, ce qu'une question figée interdit désormais.
+
+➡️ Le ticket n'a plus d'objet : je le ferme en `wontfix`, avec un lien vers cette décision. Une question devenue inutile attend sa réponse comme les autres, « sans objet » par exemple, et l'agent en tient compte au tour suivant.

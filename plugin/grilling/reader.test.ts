@@ -129,6 +129,161 @@ describe("découpage des séries", () => {
   });
 });
 
+describe("choix d'une question", () => {
+  const questionsOf = (text: string) => readGrilling({ messages: [agent("1", text)] }).currentSeries!.questions;
+  /** La seule question d'une série dont voici le corps et la recommandation. */
+  const question = (body: string, recommendation = "Aucun.") => questionsOf(`❓ **Q1** - **Titre** : ${body}\n\n➡️ ${recommendation}`)[0]!;
+  const labels = (body: string) => question(body).choices.map((choice) => choice.label);
+
+  it("lit les choix d'une vraie série, `- A. …`, et leur recommandation", () => {
+    const [desktop, mobile, tracking] = questionsOf(fixture("series-choix-73.assistant.txt"));
+
+    expect(desktop).toMatchObject({
+      bodyBeforeChoices: "où répond-on à une série ?",
+      choices: [
+        { label: "A", text: "Dans la bannière dépliée" },
+        { label: "B", text: "Dans l'onglet du panneau" },
+        { label: "C", text: "Dans une fenêtre par-dessus" },
+      ],
+      recommendedChoiceLabel: "A",
+      recommendationReason: "Le panneau reste libre pour le suivi, un diff ou une maquette pendant qu'on répond.",
+    });
+    expect(mobile!.recommendedChoiceLabel).toBe("B");
+    expect(tracking).toMatchObject({
+      choices: [],
+      recommendedChoiceLabel: null,
+      recommendationReason: expect.stringMatching(/^On les consulte sans y répondre/),
+    });
+    expect(tracking!.bodyBeforeChoices).toBe(tracking!.body);
+  });
+
+  it("lit les choix d'une vraie série aux étiquettes en gras, séparés par des lignes vides ou non", () => {
+    const questions = questionsOf(fixture("series-choix-84.assistant.txt"));
+
+    expect(questions.map((q) => [q.choices.map((choice) => choice.label), q.recommendedChoiceLabel])).toEqual([
+      [["A", "B"], "B"],
+      [["A", "B"], "A"],
+      [["A", "B"], "A"],
+    ]);
+    expect(questions[1]!.choices[1]!.text).toBe("Toi : l'agent propose la décision, et tu la confirmes avant qu'elle soit « réglée ».");
+    expect(questions[0]!.recommendationReason).toMatch(/^Avec A, la vue Décisions répéterait/);
+  });
+
+  it("laisse dans le corps d'une vraie série une liste que suit un autre texte, avec toute la recommandation", () => {
+    const [first, second] = questionsOf(fixture("series-choix-regles.assistant.txt"));
+
+    expect(first).toMatchObject({ choices: [], recommendedChoiceLabel: null });
+    expect(first!.bodyBeforeChoices).toMatch(/- \*\*A\.\*\* Une liste à lettres[^]*Dans les deux cas/);
+    expect(first!.recommendationReason).toMatch(/^A\. Tout reste dans le transcript/);
+    expect(second!.choices).toHaveLength(2);
+  });
+
+  it("garde le gras d'un libellé qui s'ouvre avant l'étiquette", () => {
+    const [contract] = questionsOf(fixture("series-thr_gye3guj85e.assistant.txt"));
+
+    expect(contract!.choices.map((choice) => choice.text.slice(0, 27))).toEqual([
+      "**Des outils du plugin** (`",
+      "**Des blocs de code** (````",
+      "**Observation passive** : l",
+    ]);
+  });
+
+  it.each([
+    ["A. un\nB. deux", ["A", "B"]],
+    ["A) un\nB) deux", ["A", "B"]],
+    ["1. un\n2. deux\n3. trois", ["1", "2", "3"]],
+    ["1) un\n\n2) deux", ["1", "2"]],
+    ["**A.** un\n**B.** deux", ["A", "B"]],
+    ["- **A**) un\n- **B**) deux", ["A", "B"]],
+    ["  * A. un\n  * B. deux", ["A", "B"]],
+    ["- un fait\n- un autre\n\nA. un\nB. deux", ["A", "B"]],
+    ["1. un fait\n2. un autre\n\nLequel ?\n\nA. un\nB. deux", ["A", "B"]],
+  ])("accepte la forme %j", (list, expected) => {
+    expect(labels(`Lequel ?\n\n${list}`)).toEqual(expected);
+  });
+
+  it("lit les choix d'un corps qui n'est fait que d'eux, en retrait ou non", () => {
+    expect(question("\n  - A. un\n  - B. deux")).toMatchObject({ bodyBeforeChoices: "", choices: [{ label: "A" }, { label: "B" }] });
+  });
+
+  it("garde dans son choix la suite en retrait, sous-liste comprise", () => {
+    expect(question("Lequel ?\n- A. un\n  1. détail\n  suite\n- B. deux").choices).toEqual([
+      { label: "A", text: "un\n  1. détail\n  suite" },
+      { label: "B", text: "deux" },
+    ]);
+  });
+
+  it.each([
+    ["d'un seul élément", "A. un"],
+    ["qui ne commence pas à A", "B. un\nC. deux"],
+    ["qui ne commence pas à 1", "2. un\n3. deux"],
+    ["dans le désordre", "B. un\nA. deux\nB. trois"],
+    ["qui saute une étiquette", "A. un\nC. deux"],
+    ["qui répète ses étiquettes", "A. un\nB. deux\nA. trois\nB. quatre"],
+    ["qui mêle lettres et chiffres", "A. un\n2. deux"],
+    ["dont un élément n'a pas d'étiquette", "- A. un\n- autre\n- B. deux"],
+    ["qui s'ouvre sur un élément sans étiquette", "- autre\n- A. un\n- B. deux"],
+    ["d'un seul élément, sous-liste étiquetée comprise", "A. un\n   1. détail\n   2. détail"],
+    ["mal formée, sous-liste étiquetée comprise", "A. un\nC. trois\n   1. détail\n   2. détail"],
+    ["étiquetée sous un élément qui ne l'est pas", "- autre\n  suite\n  1. détail\n  2. détail"],
+    ["qui s'ouvre sur un élément sans étiquette, de plusieurs lignes", "- autre\n  suite\n- A. un\n- B. deux"],
+    ["qui s'ouvre sur une autre étiquette, de plusieurs lignes", "B. zéro\n   suite\nA. un\nB. deux"],
+    ["aux étiquettes en minuscules", "a. un\nb. deux"],
+    ["aux étiquettes sans point ni parenthèse", "A un\nB deux"],
+  ])("laisse dans le corps, sans rien perdre, une liste %s", (_, list) => {
+    expect(question(`Lequel ?\n${list}`)).toMatchObject({ bodyBeforeChoices: `Lequel ?\n${list}`, choices: [] });
+  });
+
+  it.each([
+    ["A. Parce que.", "A", "Parce que."],
+    ["**B** : parce que.", "B", "Parce que."],
+    ["**A. Un**, parce que.", "A", "**Un**, parce que."],
+    ["A, puis on verra.", "A", "Puis on verra."],
+    ["B", "B", ""],
+    ["C. Parce que.", null, "C. Parce que."],
+    ["A priori, aucun.", null, "A priori, aucun."],
+    ["A et B, ensemble.", null, "A et B, ensemble."],
+    ["Oui, les deux.", null, "Oui, les deux."],
+  ])("lit la recommandation %j face aux choix A et B", (recommendation, recommendedChoiceLabel, recommendationReason) => {
+    expect(question("Lequel ?\nA. un\nB. deux", recommendation)).toMatchObject({ recommendedChoiceLabel, recommendationReason });
+  });
+
+  it.each([
+    ["Oui : un fichier par surface.", "Un fichier par surface."],
+    ["Oui.", ""],
+    ["Oui pour **Flux**.", "Oui pour **Flux**."],
+    ["On la reprend.", "On la reprend."],
+  ])("ne répète pas « Oui » dans la raison de %j, sans choix", (recommendation, reason) => {
+    expect(question("On y va ?", recommendation).recommendationReason).toBe(reason);
+  });
+
+  describe("comme réponse", () => {
+    const series = agent("816", fixture("series-choix-73.assistant.txt"));
+    const currentOf = (answers: Record<string, unknown>) =>
+      readGrilling({ messages: [series], metadata: { "816": answers } }).currentSeries!;
+
+    it("part par son étiquette, et le message envoyé est relu comme les mêmes réponses", () => {
+      const { answerMessage } = currentOf({
+        Q1: { kind: "choice", label: "B" },
+        Q2: { kind: "free", text: "A, mais\nsans clavier" },
+        Q3: { kind: "yes" },
+      });
+
+      expect(answerMessage).toBe("Q1 : B\nQ2 : A, mais sans clavier\nQ3 : oui");
+      const tab = readGrilling({ messages: [series, human("817", answerMessage)] }).tab;
+      expect(tab).toMatchObject([
+        { kind: "settled", decisions: [{ number: 1, answer: "B" }, { number: 2, answer: "A, mais sans clavier" }, { number: 3, answer: "oui" }] },
+      ]);
+    });
+
+    it("n'est pas lu quand la question n'a pas ce choix, ni « Oui » quand elle a des choix", () => {
+      const { questions } = currentOf({ Q1: { kind: "choice", label: "D" }, Q2: { kind: "yes" }, Q3: { kind: "choice", label: "A" } });
+
+      expect(questions.map((q) => q.unsentAnswer)).toEqual([null, null, null]);
+    });
+  });
+});
+
 describe("série en cours", () => {
   it("prend fin au premier message de l'humain qui suit la série", () => {
     const view = readGrilling({

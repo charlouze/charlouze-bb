@@ -143,9 +143,9 @@ describe("retour sur une décision", () => {
 const messages = [{ id: "816", author: "agent" as const, text: readFileSync(`${import.meta.dirname}/grilling/fixtures/series-3.assistant.txt`, "utf8") }];
 
 /** Un serveur en mémoire : les réponses non envoyées dans les métadonnées du thread, la vue relue à chaque appel. */
-function fakeServer(metadata: unknown = null) {
+function fakeServer(metadata: unknown = null, thread = messages) {
   return {
-    getView: () => readGrilling({ messages, metadata }),
+    getView: () => readGrilling({ messages: thread, metadata }),
     saveAnswer: ({ seriesId, number, answer }: { seriesId: string; number: number; answer: never }) => {
       metadata = withUnsentAnswer(metadata, seriesId, number, answer);
       return null;
@@ -161,9 +161,9 @@ beforeEach(() => {
   setWidth("desktop");
 });
 
-const renderScreen = (number: number, metadata?: unknown) =>
+const renderScreen = (number: number, metadata?: unknown, thread?: typeof messages) =>
   renderSlot(tab, { threadId: "thr_1", environment: null }, {
-    rpc: fakeServer(metadata) as never,
+    rpc: fakeServer(metadata, thread) as never,
     context: { threadId: "thr_1" },
     experimental_panel: { openTab: () => true, close: () => true },
     experimental_fixedTabTarget: { tabId: "grilling", target: { seriesId: "816", number } },
@@ -199,7 +199,7 @@ describe("écran d'une question de la série en cours", () => {
   it("enregistre « Oui » et ouvre la question que donne la vue", async () => {
     const slot = renderScreen(17, { "816": { Q18: { kind: "yes" } } });
 
-    fireEvent.click(await slot.findByRole("button", { name: "Oui" }));
+    fireEvent.click(await slot.findByRole("radio", { name: /Oui/ }));
 
     await slot.findByRole("heading", { name: /Q19/ });
     expect(slot.inspection.rpcCalls).toContainEqual({
@@ -251,6 +251,88 @@ describe("écran d'une question de la série en cours", () => {
     expect(slot.inspection.composer.submits).toHaveLength(1);
     expect(slot.inspection.rpcCalls).toContainEqual({ method: "clearSeries", input: { threadId: "thr_1", seriesIds: ["816"] } });
     expect(slot.inspection.experimental_panelCalls.filter((call) => call.method === "close")).toEqual(closes);
+  });
+});
+
+describe("répondre par un choix", () => {
+  // Q1 et Q2 ont des choix, A et B recommandés ; Q3 n'en a pas. Q4 a des choix dont aucun n'est recommandé.
+  const text = `${readFileSync(`${import.meta.dirname}/grilling/fixtures/series-choix-73.assistant.txt`, "utf8").split("\n---\n\nTu peux")[0]}
+---
+
+❓ **Q4** - **La couleur** : laquelle ?
+A. Bleu
+B. Vert
+
+➡️ Aucune des deux ne se lit bien.`;
+  const withChoices = [{ id: "816", author: "agent" as const, text }];
+  const renderChoices = (number: number, answers: Record<string, unknown> = {}) => renderScreen(number, { "816": answers }, withChoices);
+  /** Les cards de la question, chacune avec son état, dans leur groupe. */
+  const cards = async (slot: ReturnType<typeof renderScreen>, key: string) =>
+    within(await slot.findByRole("radiogroup", { name: `Réponses proposées à ${key}` }))
+      .getAllByRole("radio")
+      .map((card) => card.getAttribute("aria-checked"));
+
+  it("montre chaque choix en card, le recommandé avec sa raison, sans « Oui » ni liste dans le corps", async () => {
+    const slot = renderChoices(1);
+
+    expect(await cards(slot, "Q1")).toEqual(["false", "false", "false"]);
+    expect(slot.getByRole("radio", { name: /^A Recommandé Dans la bannière dépliée Le panneau reste libre/ })).toBeTruthy();
+    expect(slot.getByRole("radio", { name: "B Dans l'onglet du panneau" })).toBeTruthy();
+    expect(slot.queryByRole("radio", { name: /Oui/ })).toBeNull();
+    expect(slot.getByText("où répond-on à une série ?")).toBeTruthy();
+    expect(slot.getAllByText("Recommandé")).toHaveLength(1);
+  });
+
+  it("enregistre le choix de la card touchée et ouvre la question suivante", async () => {
+    const slot = renderChoices(1);
+
+    fireEvent.click(await slot.findByRole("radio", { name: /^B / }));
+
+    await slot.findByRole("heading", { name: /Q2/ });
+    expect(slot.inspection.rpcCalls).toContainEqual({
+      method: "saveAnswer",
+      input: { threadId: "thr_1", seriesId: "816", number: 1, answer: { kind: "choice", label: "B" } },
+    });
+  });
+
+  it("remplace un choix par un autre, puis par une réponse libre, et la réponse libre par un choix", async () => {
+    // Q4 est la dernière question : l'écran y reste après chaque réponse.
+    const slot = renderChoices(4, { Q4: { kind: "choice", label: "A" } });
+    expect(await cards(slot, "Q4")).toEqual(["true", "false"]);
+
+    fireEvent.click(slot.getByRole("radio", { name: "B Vert" }));
+    await waitFor(async () => expect(await cards(slot, "Q4")).toEqual(["false", "true"]));
+
+    fireEvent.change(slot.getByRole("textbox", { name: "Réponse libre à Q4" }), { target: { value: "Rouge" } });
+    fireEvent.submit(slot.getByRole("textbox", { name: "Réponse libre à Q4" }));
+    await slot.findByText("Rouge");
+    expect(await cards(slot, "Q4")).toEqual(["false", "false"]);
+
+    fireEvent.click(slot.getByRole("radio", { name: "A Bleu" }));
+    await waitFor(async () => expect(await cards(slot, "Q4")).toEqual(["true", "false"]));
+    expect(slot.queryByText("Rouge")).toBeNull();
+  });
+
+  it("montre en texte une recommandation qui ne désigne aucun choix", async () => {
+    const slot = renderChoices(4);
+
+    await slot.findByText("➡️ Aucune des deux ne se lit bien.");
+    expect(slot.queryByText("Recommandé")).toBeNull();
+  });
+
+  it("n'a qu'une card « Oui », recommandée, pour une question sans choix", async () => {
+    const slot = renderChoices(3, { Q3: { kind: "yes" } });
+
+    expect(await cards(slot, "Q3")).toEqual(["true"]);
+    expect(slot.getByRole("radio", { name: /^Recommandé Oui On les consulte sans y répondre/ })).toBeTruthy();
+  });
+
+  it("montre le choix donné, étiquette et texte, dans Série en cours", async () => {
+    const slot = await renderGrillingTab(
+      readGrilling({ messages: withChoices, metadata: { "816": { Q1: { kind: "choice", label: "B" } } } }),
+    );
+
+    expect(await slot.findByText("B · Dans l'onglet du panneau")).toBeTruthy();
   });
 });
 

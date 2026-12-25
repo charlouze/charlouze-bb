@@ -1,0 +1,28 @@
+Ticket réclamé : [Les décisions d'un grilling et leur statut](https://github.com/charlouze/charlouze-bb/issues/84). C'est le seul que l'on puisse prendre, les deux autres attendent sa réponse.
+
+Le nouvel avis (Q3) commande le lien « Remplace Q4 », et le statut (Q2) commande la fin du grilling : ces deux sujets viendront au tour suivant.
+
+❓ **Q1** - **Naissance d'une décision** : quand l'agent note-t-il une décision dans `grilling.json` ?
+
+- **A.** Dès qu'il pose une question : chaque question ouvre une décision « en discussion », vide jusqu'à la réponse.
+- **B.** Seulement à partir d'une réponse. Une réponse peut alors donner une décision, plusieurs, ou aucune, par exemple « je ne comprends pas » ou « plus tard ». Une question à venir n'est liée à une décision que si celle-ci existe déjà et qu'elle doit la compléter.
+
+➡️ B. Avec A, la vue Décisions répéterait la vue Questions, alors qu'on vient de séparer les deux notions. Avec B, tout ce qu'on y lit a été dit par toi. Une question passée sans décision montre simplement sa réponse, sans lien.
+
+---
+
+❓ **Q2** - **Passage à « réglée »** : qu'est-ce qui règle une décision, et qui en juge ?
+
+- **A.** L'agent : la décision est « en discussion » tant qu'il lui reste une question à poser ou à faire répondre à son sujet, et « réglée » sinon. Le plugin affiche le statut écrit, sans le recalculer.
+- **B.** Toi : l'agent propose la décision, et tu la confirmes avant qu'elle soit « réglée ».
+
+➡️ A. Ta réponse est déjà ton accord : confirmer ensuite ajouterait un tour pour rien, et le suivi est en lecture seule. Exemple : Q3 retient « un accordéon », mais sa hauteur reste à trancher en Q7. La décision est « en discussion » jusqu'à ta réponse à Q7, puis « réglée ». Si l'agent t'a mal compris, tu le vois dans Décisions et tu le dis dans le composer.
+
+---
+
+❓ **Q3** - **Nouvel avis sur une décision réglée** : que devient la décision ?
+
+- **A.** Elle reste la même : elle repasse « en discussion » quand l'agent pose la nouvelle question, garde son texte jusqu'à ta réponse, puis ce texte est réécrit et elle redevient « réglée ». La nouvelle question s'ajoute à ses questions.
+- **B.** Elle est remplacée : une nouvelle décision naît, l'ancienne sort de la liste et reste accessible par un lien.
+
+➡️ A. La liste ne contient que ce qui vaut maintenant, et une décision ouverte montre déjà ses questions et leurs réponses dans l'ordre : on y lit d'où l'on vient. B demanderait un état « remplacée » et un lien de plus pour la même information.

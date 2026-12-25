@@ -1,0 +1,43 @@
+Le prototype de [Où vit le grilling dans bb](https://github.com/charlouze/charlouze-bb/issues/73) est prêt dans l'onglet FigCraft, page **« Prototype · Où vit le grilling »**. Il te reste à choisir l'emplacement, donc le ticket reste ouvert.
+
+Les trois emplacements montrent la même question, pour ne comparer que le lieu. Le détail des cards et des boutons relève de « Répondre à une série ».
+
+| | Desktop | Mobile, clavier ouvert |
+|---|---|---|
+| **A · Sur place** : la bannière se déplie au-dessus du composer | La question est sous le fil et le panneau reste libre | La bannière occupe tout l'écran : le titre et la question défilent hors de vue |
+| **B · Dans l'onglet** du panneau | Le thread perd la moitié de sa largeur et l'onglet prend la place des autres | Question, choix, champ et envoi tiennent ensemble |
+| **C · Par-dessus** : fenêtre ou feuille | Le fil est voilé pendant qu'on répond | Tout tient aussi, mais bb ne gère ni le focus ni la position |
+
+Dans les trois cas, une ligne au-dessus du composer sert de passage : « Répondre » mène au grilling. Une fois la série partie, on revient au thread et la ligne propose « Voir le suivi ».
+
+J'ai écarté le formulaire à la place du composer : il le masque, alors qu'on doit pouvoir y répondre par `Qn`.
+
+---
+
+❓ **Q1** - **Répondre sur desktop** : où répond-on à une série ?
+- A. Dans la bannière dépliée
+- B. Dans l'onglet du panneau
+- C. Dans une fenêtre par-dessus
+
+➡️ A : le panneau reste libre pour le suivi, un diff ou une maquette pendant qu'on répond.
+
+---
+
+❓ **Q2** - **Répondre sur mobile** : où répond-on à une série ?
+- A. Dans la bannière dépliée
+- B. Dans l'onglet, en plein écran
+- C. Dans une feuille par-dessus
+
+➡️ B : c'est là que la question reste lisible pendant qu'on tape. Le contenu est le même que sur desktop, seul le contenant change.
+
+---
+
+❓ **Q3** - **Le suivi** : les décisions réglées, les questions en attente, les termes et les ADR restent-ils dans l'onglet Grilling, sur les deux formats ?
+
+➡️ Oui : on les consulte sans y répondre, et l'onglet leur donne la place. Leur contenu se décidera dans « Suivre le grilling ».
+
+---
+
+Tu peux aussi modifier ou commenter directement dans la maquette.
+
+**Non vérifié** : rien n'a été essayé dans bb. Les 336 px du clavier sont mon estimation, et le comportement d'une bannière haute reste à tester. La maquette est poussée sur la branche `prototype/ou-vit-le-grilling`, sans pull request tant que tu n'as pas choisi. Rien à éteindre ; je garde la branche locale pour la suite.
