@@ -11,9 +11,10 @@ import {
   readGrilling,
   seriesFormatText,
   stateFileSchemaText,
-  unsentAnswersKey,
-  withUnsentAnswer,
+  unsentAnswerPatch,
+  unvalidatedTextPatch,
   type GrillingView,
+  type MetadataPatch,
   type ThreadMessage,
 } from "./grilling/reader";
 
@@ -44,18 +45,15 @@ ${stateFileSchemaText}
 \`\`\``;
 
 const threadInput = z.object({ threadId: z.string().min(1) }).strict();
-const seriesInput = threadInput.extend({ seriesId: z.string().min(1) }).strict();
+const questionInput = threadInput.extend({ seriesId: z.string().min(1), number: z.number().int().positive() }).strict();
 
 // La vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
 const viewOutput = z.custom<GrillingView>(() => true);
 
 export const rpcContract = defineRpcContract({
   getView: { input: threadInput, output: viewOutput },
-  saveAnswer: {
-    input: seriesInput.extend({ number: z.number().int().positive(), answer: answerSchema }).strict(),
-    output: z.null(),
-  },
-  clearSeries: { input: seriesInput, output: z.null() },
+  saveAnswer: { input: questionInput.extend({ answer: answerSchema }).strict(), output: z.null() },
+  saveUnvalidatedText: { input: questionInput.extend({ text: z.string() }).strict(), output: z.null() },
 });
 
 interface ConversationRow {
@@ -132,7 +130,7 @@ async function readStateFileContent(bb: BbPluginApi, threadId: string): Promise<
 }
 
 type ThreadStatus = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>["status"];
-// Les statuts où l'agent travaille, sous-agents en arrière-plan compris : la vue le dit, pour le signe de « Retour au thread ».
+// Les statuts où l'agent travaille, sous-agents en arrière-plan compris : la vue le dit.
 // thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
 const AGENT_WORKING: readonly ThreadStatus[] = ["active", "starting", "stopping"];
 
@@ -181,19 +179,17 @@ async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView
 export default async function plugin(bb: BbPluginApi) {
   const signal = (threadId: string) => bb.realtime.publish(VIEW_CHANGED, { threadId });
 
+  /** Écrit sans rien relire : bb fusionne le changement avec ce qui est stocké. */
+  const patchMetadata = async (threadId: string, patch: MetadataPatch) => {
+    await bb.sdk.threads.updatePluginMetadata({ threadId, ...patch });
+    signal(threadId);
+    return null;
+  };
+
   bb.rpc.register(rpcContract, {
     getView: ({ threadId }) => readView(bb, threadId),
-    async saveAnswer({ threadId, seriesId, number, answer }) {
-      const stored = await bb.sdk.threads.getPluginMetadata({ threadId });
-      await bb.sdk.threads.updatePluginMetadata({ threadId, set: withUnsentAnswer(stored, seriesId, number, answer) });
-      signal(threadId);
-      return null;
-    },
-    async clearSeries({ threadId, seriesId }) {
-      await bb.sdk.threads.updatePluginMetadata({ threadId, remove: [unsentAnswersKey(seriesId)] });
-      signal(threadId);
-      return null;
-    },
+    saveAnswer: ({ threadId, seriesId, number, answer }) => patchMetadata(threadId, unsentAnswerPatch(seriesId, number, answer)),
+    saveUnvalidatedText: ({ threadId, seriesId, number, text }) => patchMetadata(threadId, unvalidatedTextPatch(seriesId, number, text)),
   });
 
   bb.agents.configure(({ provider }) => ({

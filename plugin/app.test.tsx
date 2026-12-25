@@ -6,16 +6,13 @@ import type { ComponentType } from "react";
 import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VIEW_CHANGED } from "./channel";
-import { readGrilling, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./grilling/reader";
-import { OVER_THREAD_QUERY, type QuestionTarget } from "./question-tab";
+import { readGrilling, unsentAnswerPatch, unvalidatedTextPatch, type Answer, type MetadataPatch, type ThreadMessage } from "./grilling/reader";
+import { OVER_THREAD_QUERY } from "./panel";
 
 const app = await loadPluginApp(() => import("./app"));
 // Les onglets enregistrés forment une union qu'une garde ne resserre pas : celui-ci est l'onglet fixe du thread.
 const tab = app.tabs[0] as unknown as { component: ComponentType<ExperimentalThreadTabProps> };
 const banner = app.composerCustomizations[0]!.banners![0]!;
-
-const series = "❓ **Q1** - **Ordre** : Le corps.\n➡️ Oui.\n\n---\n\n❓ **Q2** - **Nom** : Un autre corps.\n➡️ Non.";
-const view = readGrilling({ messages: [{ id: "816", author: "agent", text: series }] });
 
 // La largeur de la fenêtre, que lit `matchMedia` : jsdom n'en a pas, on la simule. Seule la requête du seuil répond : de part et d'autre, un téléphone, où le panneau couvre le thread, et un ordinateur.
 let mediaListeners: (() => void)[] = [];
@@ -29,213 +26,262 @@ function setWidth(device: "phone" | "desktop") {
   act(() => mediaListeners.forEach((listener) => listener()));
 }
 
-async function renderGrillingTab(tabView: GrillingView, target?: QuestionTarget) {
-  return renderSlot(tab, { threadId: "thr_1", environment: null }, {
-    context: { threadId: "thr_1" },
-    rpc: { getView: () => tabView },
-    experimental_panel: { close: () => true },
-    experimental_fixedTabTarget: target && { tabId: "grilling", target },
-  });
-}
-
-// Avec ou sans le signe de travail.
-const backToThread = (slot: Awaited<ReturnType<typeof renderGrillingTab>>) =>
-  slot.queryByRole("button", { name: /^Retour au thread/ });
-
-async function renderQuestionScreen(tabView = view) {
-  const slot = await renderGrillingTab(tabView, { seriesId: "816", number: 1 });
-  await slot.findByText("Le corps.");
-  return slot;
-}
+beforeEach(() => {
+  // jsdom ne met rien en page.
+  Element.prototype.scrollIntoView = () => {};
+  setWidth("desktop");
+});
 
 afterEach(() => {
   cleanup();
   mediaListeners = [];
 });
 
-describe("écran d'une question, « Retour au thread »", () => {
-  it("apparaît quand le panneau couvre le thread, et ferme le panneau", async () => {
-    setWidth("phone");
-    const slot = await renderQuestionScreen();
+// Le câblage de la liste, de la bannière et de l'onglet sur la vue du lecteur ; les règles elles-mêmes sont couvertes par ses tests.
+const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
+const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
+const fixture = (name: string) => readFileSync(`${import.meta.dirname}/grilling/fixtures/${name}`, "utf8");
+// La série Q17 à Q19, sans choix, posée dans le message 816.
+const thread = [agent("816", fixture("series-3.assistant.txt"))];
+const yes: Answer = { kind: "yes" };
 
-    fireEvent.click(backToThread(slot)!);
-
-    expect(slot.experimental_panelCalls).toEqual([{ method: "close" }]);
-  });
-
-  it("n'apparaît pas quand le thread reste visible", async () => {
-    setWidth("desktop");
-    const slot = await renderQuestionScreen();
-
-    expect(backToThread(slot)).toBeNull();
-  });
-
-  it("apparaît ou disparaît quand la largeur franchit le seuil", async () => {
-    setWidth("desktop");
-    const slot = await renderQuestionScreen();
-
-    setWidth("phone");
-    expect(backToThread(slot)).not.toBeNull();
-    setWidth("desktop");
-    expect(backToThread(slot)).toBeNull();
-  });
-
-  it("signale que l'agent travaille tant que la vue le dit, et ferme toujours le panneau", async () => {
-    setWidth("phone");
-    const slot = await renderQuestionScreen({ ...view, agentWorking: true });
-
-    fireEvent.click(slot.getByRole("button", { name: "Retour au thread · l'agent travaille" }));
-
-    expect(slot.experimental_panelCalls).toEqual([{ method: "close" }]);
-  });
-
-  it("se lit « Retour au thread » quand l'agent ne travaille pas", async () => {
-    setWidth("phone");
-    const slot = await renderQuestionScreen();
-
-    expect(backToThread(slot)).toHaveProperty("textContent", "Retour au thread");
-  });
-
-  it("n'apparaît pas quand le thread reste visible, même si l'agent travaille", async () => {
-    setWidth("desktop");
-    const slot = await renderQuestionScreen({ ...view, agentWorking: true });
-
-    expect(backToThread(slot)).toBeNull();
-  });
-});
-
-// Le câblage de l'écran et de la bannière sur la vue du lecteur ; les règles elles-mêmes sont couvertes par ses tests.
-// La série Q17–Q19, posée dans le message 816.
-const messages: ThreadMessage[] = [{ id: "816", author: "agent", text: readFileSync(`${import.meta.dirname}/grilling/fixtures/series-3.assistant.txt`, "utf8") }];
-
-/** Un serveur en mémoire : les réponses non envoyées dans les métadonnées du thread, la vue relue à chaque appel. */
-function fakeServer(metadata: unknown = null, thread = messages) {
+/** Un serveur en mémoire : les métadonnées du thread, où `set` fusionne et `remove` efface, et la vue relue à chaque appel. */
+function fakeServer({ messages = thread, patches = [] as MetadataPatch[] } = {}) {
+  const metadata: Record<string, unknown> = {};
+  const patch = ({ set = {}, remove = [] }: MetadataPatch) => {
+    Object.assign(metadata, set);
+    for (const key of remove) delete metadata[key];
+    return null;
+  };
+  patches.forEach(patch);
+  type Target = { seriesId: string; number: number };
   return {
-    getView: () => readGrilling({ messages: thread, metadata }),
-    saveAnswer: ({ seriesId, number, answer }: { seriesId: string; number: number; answer: never }) => {
-      metadata = withUnsentAnswer(metadata, seriesId, number, answer);
-      return null;
-    },
-    clearSeries: () => {
-      metadata = null;
-      return null;
-    },
+    getView: () => readGrilling({ messages, metadata }),
+    saveAnswer: ({ seriesId, number, answer }: Target & { answer: Answer }) => patch(unsentAnswerPatch(seriesId, number, answer)),
+    saveUnvalidatedText: ({ seriesId, number, text }: Target & { text: string }) => patch(unvalidatedTextPatch(seriesId, number, text)),
   };
 }
+type Server = ReturnType<typeof fakeServer>;
 
-const yes = { kind: "yes" } as const;
-/** Une réponse non envoyée à chaque question de la série. */
-const complete = { Q17: yes, Q18: yes, Q19: yes };
+/** Un serveur dont les questions ont déjà ces réponses non envoyées. */
+const answered = (answers: Record<number, Answer>, messages = thread) =>
+  fakeServer({ messages, patches: Object.entries(answers).map(([number, answer]) => unsentAnswerPatch("816", Number(number), answer)) });
+const complete = () => answered({ 17: yes, 18: yes, 19: yes });
 
-beforeEach(() => {
-  setWidth("desktop");
-});
+const renderBanner = (server: Server) =>
+  renderSlot(banner as never, {}, {
+    rpc: server as never,
+    context: { threadId: "thr_1" },
+    experimental_panel: { openTab: () => true },
+  });
 
-const renderScreen = (number: number, metadata?: unknown, thread?: ThreadMessage[]) =>
+const renderTab = (server: Server) =>
   renderSlot(tab, { threadId: "thr_1", environment: null }, {
-    rpc: fakeServer(metadata, thread) as never,
+    rpc: server as never,
     context: { threadId: "thr_1" },
     experimental_panel: { openTab: () => true, close: () => true },
-    experimental_fixedTabTarget: { tabId: "grilling", target: { seriesId: "816", number } },
   });
 
-const chips = (slot: ReturnType<typeof renderScreen>) =>
-  within(slot.getByRole("navigation", { name: "Questions de la série" })).getAllByRole("button");
+type Slot = ReturnType<typeof renderBanner>;
 
-describe("écran d'une question de la série en cours", () => {
-  it("montre une puce par question, qui dit si elle a une réponse, et distingue celle de l'écran", async () => {
-    const slot = renderScreen(18, { "816": { Q17: { kind: "yes" } } });
+/** La bannière dépliée sur la liste des questions. */
+async function renderList(server: Server): Promise<Slot> {
+  const slot = renderBanner(server);
+  fireEvent.click(await slot.findByRole("button", { name: "Répondre" }));
+  return slot;
+}
 
-    await waitFor(() => expect(chips(slot)).toHaveLength(3));
-    expect(chips(slot).map((chip) => [chip.getAttribute("aria-label"), chip.getAttribute("aria-current")])).toEqual([
-      ["Q17 Le nom du contexte, répondue", null],
-      ["Q18 Discuter une question dans le thread, pas dans un side agent, sans réponse", "true"],
-      ["Q19 Les termes du glossaire de Flux, sans réponse", null],
-    ]);
-  });
-
-  it("ouvre l'écran de la question d'une puce choisie", async () => {
-    const slot = renderScreen(17);
-
-    fireEvent.click(await slot.findByRole("button", { name: /^Q19 / }));
-
-    await slot.findByRole("heading", { name: /Q19/ });
-    expect(slot.inspection.experimental_panelCalls.at(-1)).toMatchObject({
-      method: "openTab",
-      options: { target: { seriesId: "816", number: 19 } },
+/** Chaque question de la liste, dans l'ordre : « ouverte », « repliée » ou, quand aucun bouton ne l'ouvre, « lue seule ». */
+const states = (slot: Slot) =>
+  within(slot.getByRole("list", { name: "Questions de la série" }))
+    .getAllByRole("listitem")
+    .map((item) => {
+      const toggle = item.querySelector("[aria-expanded]");
+      return toggle === null ? "lue seule" : toggle.getAttribute("aria-expanded") === "true" ? "ouverte" : "repliée";
     });
+const toggle = (slot: Slot, key: string) => slot.getByRole("button", { name: new RegExp(`^${key} · `) });
+const field = (slot: Slot, key: string) => slot.getByRole("textbox", { name: `Réponse libre à ${key}` }) as HTMLTextAreaElement;
+const type = (slot: Slot, key: string, value: string) => fireEvent.change(field(slot, key), { target: { value } });
+const validate = (slot: Slot) => fireEvent.click(slot.getByRole("button", { name: "Valider" }));
+const sendButton = (slot: Slot) => slot.getByRole("button", { name: "Envoyer la série" }) as HTMLButtonElement;
+
+describe("liste des questions", () => {
+  it("n'ouvre que la première question sans réponse, et dit de chaque autre si elle est répondue", async () => {
+    const slot = await renderList(answered({ 17: yes }));
+
+    expect(states(slot)).toEqual(["repliée", "ouverte", "repliée"]);
+    expect(slot.getByRole("button", { name: /^Q17 · Le nom du contexte répondue : Oui$/ })).toBeTruthy();
+    expect(slot.getByRole("button", { name: /^Q19 · .* sans réponse$/ })).toBeTruthy();
   });
 
-  it("enregistre « Oui » et ouvre la question que donne la vue", async () => {
-    const slot = renderScreen(17, { "816": { Q18: { kind: "yes" } } });
+  it("replie la question ouverte quand on en ouvre une autre, ou quand on la referme", async () => {
+    const slot = await renderList(fakeServer());
 
-    fireEvent.click(await slot.findByRole("radio", { name: /Oui/ }));
+    fireEvent.click(toggle(slot, "Q19"));
+    expect(states(slot)).toEqual(["repliée", "repliée", "ouverte"]);
 
-    await slot.findByRole("heading", { name: /Q19/ });
+    fireEvent.click(toggle(slot, "Q19"));
+    expect(states(slot)).toEqual(["repliée", "repliée", "repliée"]);
+  });
+
+  it("ouvre après une réponse la question sans réponse qui suit, puis la première laissée sans réponse, puis aucune", async () => {
+    const slot = await renderList(fakeServer());
+    fireEvent.click(toggle(slot, "Q18"));
+
+    fireEvent.click(slot.getByRole("radio", { name: /Oui/ }));
+    await waitFor(() => expect(states(slot)).toEqual(["repliée", "repliée", "ouverte"]));
+    expect(document.activeElement).toBe(toggle(slot, "Q19"));
+
+    fireEvent.click(slot.getByRole("radio", { name: /Oui/ }));
+    await waitFor(() => expect(states(slot)).toEqual(["ouverte", "repliée", "repliée"]));
+
+    fireEvent.click(slot.getByRole("radio", { name: /Oui/ }));
+    await waitFor(() => expect(states(slot)).toEqual(["repliée", "repliée", "repliée"]));
+    expect(document.activeElement).toBe(toggle(slot, "Q17"));
+  });
+
+  it("montre une question répondue depuis le composer comme répondue, sans pouvoir l'ouvrir", async () => {
+    const slot = await renderList(fakeServer({ messages: [...thread, human("817", "Q17 : non, deux contextes")] }));
+
+    expect(states(slot)).toEqual(["lue seule", "ouverte", "repliée"]);
+    expect(slot.getByText("non, deux contextes")).toBeTruthy();
+  });
+
+  it("passe à une autre question quand la question ouverte reçoit sa réponse depuis le composer", async () => {
+    const messages = [...thread];
+    const slot = await renderList(fakeServer({ messages }));
+
+    messages.push(human("817", "Q17 : non"));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
+
+    await waitFor(() => expect(states(slot)).toEqual(["lue seule", "ouverte", "repliée"]));
+  });
+
+  it("laisse la question ouverte quand sa réponse ne s'enregistre pas", async () => {
+    const saveAnswer = () => {
+      throw new Error("hors ligne");
+    };
+    const slot = await renderList({ ...fakeServer(), saveAnswer });
+
+    type(slot, "Q17", "Flux");
+    validate(slot);
+    await waitFor(() => expect(slot.inspection.rpcCalls.map((call) => call.method)).toContain("saveAnswer"));
+
+    expect(states(slot)).toEqual(["ouverte", "repliée", "repliée"]);
+    expect(field(slot, "Q17").value).toBe("Flux");
+  });
+});
+
+describe("réponse encore en train de s'enregistrer", () => {
+  /** Un serveur dont l'enregistrement d'une réponse n'aboutit qu'à l'appel de `finish`. */
+  function slowServer(server: Server) {
+    let finish = () => {};
+    const saveAnswer = async (input: Parameters<Server["saveAnswer"]>[0]) => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      return server.saveAnswer(input);
+    };
+    return { server: { ...server, saveAnswer: saveAnswer as never }, finish: () => act(async () => finish()) };
+  }
+  const saving = (slot: Slot) =>
+    waitFor(() => expect(slot.inspection.rpcCalls.map((call) => call.method)).toContain("saveAnswer"));
+
+  it("empêche l'envoi, qui partirait avec la réponse qu'elle remplace", async () => {
+    const { server, finish } = slowServer(complete());
+    const slot = await renderList(server);
+    fireEvent.click(toggle(slot, "Q18"));
+    type(slot, "Q18", "non");
+    validate(slot);
+    await saving(slot);
+    expect(sendButton(slot).disabled).toBe(true);
+
+    await finish();
+    await waitFor(() => expect(sendButton(slot).disabled).toBe(false));
+  });
+
+  it("laisse l'humain sur la question qu'il a ouverte entre-temps", async () => {
+    const { server, finish } = slowServer(fakeServer());
+    const slot = await renderList(server);
+    fireEvent.click(slot.getByRole("radio", { name: /Oui/ }));
+    await saving(slot);
+    fireEvent.click(toggle(slot, "Q19"));
+
+    await finish();
+    await slot.findByRole("button", { name: /^Q17 · .* répondue : Oui$/ });
+    expect(states(slot)).toEqual(["repliée", "repliée", "ouverte"]);
+  });
+});
+
+describe("réponse libre", () => {
+  it("se valide par son bouton, garde ses lignes, et se rouvre avec son texte", async () => {
+    const slot = await renderList(fakeServer());
+
+    type(slot, "Q17", "Flux\nseul");
+    fireEvent.keyDown(field(slot, "Q17"), { key: "Enter" });
+    expect(states(slot)).toEqual(["ouverte", "repliée", "repliée"]);
+
+    validate(slot);
+    await waitFor(() => expect(states(slot)).toEqual(["repliée", "ouverte", "repliée"]));
     expect(slot.inspection.rpcCalls).toContainEqual({
       method: "saveAnswer",
-      input: { threadId: "thr_1", seriesId: "816", number: 17, answer: { kind: "yes" } },
+      input: { threadId: "thr_1", seriesId: "816", number: 17, answer: { kind: "free", text: "Flux\nseul" } },
     });
+
+    fireEvent.click(toggle(slot, "Q17"));
+    expect(field(slot, "Q17").value).toBe("Flux\nseul");
   });
 
-  it("enregistre une réponse libre et reste sur la question quand aucune question sans réponse ne la suit", async () => {
-    const slot = renderScreen(19);
+  it("ne se valide pas sans texte", async () => {
+    const slot = await renderList(fakeServer());
+    type(slot, "Q17", " \n");
 
-    fireEvent.change(await slot.findByRole("textbox", { name: "Réponse libre à Q19" }), { target: { value: "Flux seul" } });
-    fireEvent.submit(slot.getByRole("textbox", { name: "Réponse libre à Q19" }));
-
-    await slot.findByText("Flux seul");
-    expect(slot.getByRole("heading", { name: /Q19/ })).toBeTruthy();
-    expect(slot.inspection.experimental_panelCalls.at(-1)).toMatchObject({
-      options: { target: { seriesId: "816", number: 19 } },
-    });
+    expect(slot.getByRole("button", { name: "Valider" })).toHaveProperty("disabled", true);
   });
 
-  it("change la réponse non envoyée jusqu'à l'envoi", async () => {
-    const slot = renderScreen(19, { "816": { Q19: { kind: "yes" } } });
+  it("garde le texte pas encore validé quand on ouvre une autre question, et quand la liste disparaît", async () => {
+    const server = fakeServer();
+    const slot = await renderList(server);
 
-    fireEvent.change(await slot.findByRole("textbox", { name: "Réponse libre à Q19" }), { target: { value: "Flux seul" } });
-    fireEvent.submit(slot.getByRole("textbox", { name: "Réponse libre à Q19" }));
+    type(slot, "Q17", "Fl");
+    fireEvent.click(toggle(slot, "Q18"));
+    type(slot, "Q18", "un side agent");
+    fireEvent.click(toggle(slot, "Q17"));
+    expect(field(slot, "Q17").value).toBe("Fl");
+    slot.unmount();
 
-    await slot.findByText("Flux seul");
-    expect(slot.queryByText("Ta réponse :", { exact: false })?.textContent).toBe("Ta réponse : Flux seul");
+    const again = await renderList(server);
+    // Le serveur signale l'écriture que la liste a faite en disparaissant.
+    await again.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
+    await waitFor(() => expect(field(again, "Q17").value).toBe("Fl"));
+    fireEvent.click(toggle(again, "Q18"));
+    expect(field(again, "Q18").value).toBe("un side agent");
   });
 
-  it("montre une réponse envoyée sans permettre de la changer", async () => {
-    const answered: ThreadMessage[] = [...messages, { id: "817", author: "human", text: "Q18 : non, deux contextes" }];
-    const slot = renderScreen(18, null, answered);
+  it("enregistre le texte sans attendre que la liste disparaisse", async () => {
+    const slot = await renderList(fakeServer());
+    type(slot, "Q17", "Fl");
 
-    expect((await slot.findByText("Ta réponse :", { exact: false })).textContent).toBe("Ta réponse : non, deux contextes");
-    expect(slot.queryByRole("radio")).toBeNull();
-    expect(slot.queryByRole("textbox")).toBeNull();
-    expect(slot.getByRole("button", { name: /^Q18 .*, répondue$/ })).toBeTruthy();
+    await waitFor(() =>
+      expect(slot.inspection.rpcCalls).toContainEqual({
+        method: "saveUnvalidatedText",
+        input: { threadId: "thr_1", seriesId: "816", number: 17, text: "Fl" },
+      }),
+    );
   });
 
-  it("n'envoie pas une série dont une question n'a pas de réponse", async () => {
-    const slot = renderScreen(17, { "816": { Q17: yes, Q18: yes } });
+  it("perd son texte pas encore validé quand la question reçoit une autre réponse", async () => {
+    const slot = await renderList(fakeServer());
+    type(slot, "Q17", "Fl");
+    fireEvent.click(slot.getByRole("radio", { name: /Oui/ }));
+    await waitFor(() => expect(states(slot)).toEqual(["repliée", "ouverte", "repliée"]));
 
-    expect((await slot.findByRole("button", { name: /^Envoyer la série/ })).hasAttribute("disabled")).toBe(true);
-  });
-
-  it.each([
-    ["ferme le panneau quand il couvre le thread", true, [{ method: "close" }]],
-    ["laisse le panneau ouvert quand il ne couvre pas le thread", false, []],
-  ])("envoie la série, efface ses réponses, %s et revient aux sections", async (_, covers, closes) => {
-    setWidth(covers ? "phone" : "desktop");
-    const slot = renderScreen(17, { "816": complete });
-
-    fireEvent.click(await slot.findByRole("button", { name: "Envoyer la série (3/3)" }));
-
-    await slot.findByRole("heading", { name: "Série en cours" });
-    expect(slot.inspection.composer.submits).toHaveLength(1);
-    expect(slot.inspection.rpcCalls).toContainEqual({ method: "clearSeries", input: { threadId: "thr_1", seriesId: "816" } });
-    expect(slot.inspection.experimental_panelCalls.filter((call) => call.method === "close")).toEqual(closes);
+    fireEvent.click(toggle(slot, "Q17"));
+    expect(field(slot, "Q17").value).toBe("");
   });
 });
 
 describe("répondre par un choix", () => {
   // Q1 et Q2 ont des choix, A et B recommandés ; Q3 n'en a pas. Q4 a des choix dont aucun n'est recommandé.
-  const text = `${readFileSync(`${import.meta.dirname}/grilling/fixtures/series-choix-73.assistant.txt`, "utf8").split("\n---\n\nTu peux")[0]}
+  const text = `${fixture("series-choix-73.assistant.txt").split("\n---\n\nTu peux")[0]}
 ---
 
 ❓ **Q4** - **La couleur** : laquelle ?
@@ -243,18 +289,23 @@ A. Bleu
 B. Vert
 
 ➡️ Aucune des deux ne se lit bien.`;
-  const withChoices = [{ id: "816", author: "agent" as const, text }];
-  const renderChoices = (number: number, answers: Record<string, unknown> = {}) => renderScreen(number, { "816": answers }, withChoices);
+  const withChoices = [agent("816", text)];
+  /** La liste, avec la question `key` ouverte. */
+  async function renderOpen(key: string, answers: Record<number, Answer> = {}) {
+    const slot = await renderList(answered(answers, withChoices));
+    if (toggle(slot, key).getAttribute("aria-expanded") === "false") fireEvent.click(toggle(slot, key));
+    return slot;
+  }
   /** Les cards de la question, chacune avec son état, dans leur groupe. */
-  const cards = async (slot: ReturnType<typeof renderScreen>, key: string) =>
-    within(await slot.findByRole("radiogroup", { name: `Réponses proposées à ${key}` }))
+  const cards = (slot: Slot, key: string) =>
+    within(slot.getByRole("radiogroup", { name: `Réponses proposées à ${key}` }))
       .getAllByRole("radio")
       .map((card) => card.getAttribute("aria-checked"));
 
   it("montre chaque choix en card, le recommandé avec sa raison, sans « Oui » ni liste dans le corps", async () => {
-    const slot = renderChoices(1);
+    const slot = await renderOpen("Q1");
 
-    expect(await cards(slot, "Q1")).toEqual(["false", "false", "false"]);
+    expect(cards(slot, "Q1")).toEqual(["false", "false", "false"]);
     expect(slot.getByRole("radio", { name: /^A Recommandé Dans la bannière dépliée Le panneau reste libre/ })).toBeTruthy();
     expect(slot.getByRole("radio", { name: "B Dans l'onglet du panneau" })).toBeTruthy();
     expect(slot.queryByRole("radio", { name: /Oui/ })).toBeNull();
@@ -262,12 +313,12 @@ B. Vert
     expect(slot.getAllByText("Recommandé")).toHaveLength(1);
   });
 
-  it("enregistre le choix de la card touchée et ouvre la question suivante", async () => {
-    const slot = renderChoices(1);
+  it("enregistre le choix de la card touchée, et montre son étiquette une fois la question repliée", async () => {
+    const slot = await renderOpen("Q1");
 
-    fireEvent.click(await slot.findByRole("radio", { name: /^B / }));
+    fireEvent.click(slot.getByRole("radio", { name: /^B / }));
 
-    await slot.findByRole("heading", { name: /Q2/ });
+    await slot.findByRole("button", { name: /^Q1 · .* répondue : B$/ });
     expect(slot.inspection.rpcCalls).toContainEqual({
       method: "saveAnswer",
       input: { threadId: "thr_1", seriesId: "816", number: 1, answer: { kind: "choice", label: "B" } },
@@ -275,114 +326,181 @@ B. Vert
   });
 
   it("remplace un choix par un autre, puis par une réponse libre, et la réponse libre par un choix", async () => {
-    // Q4 est la dernière question : l'écran y reste après chaque réponse.
-    const slot = renderChoices(4, { Q4: { kind: "choice", label: "A" } });
-    expect(await cards(slot, "Q4")).toEqual(["true", "false"]);
+    const slot = await renderOpen("Q4", { 4: { kind: "choice", label: "A" } });
+    /** Rouvre Q4 une fois qu'elle montre cette réponse. */
+    const reopen = async (answer: string) => {
+      fireEvent.click(await slot.findByRole("button", { name: new RegExp(`^Q4 · .* répondue : ${answer}$`) }));
+    };
+    expect(cards(slot, "Q4")).toEqual(["true", "false"]);
 
     fireEvent.click(slot.getByRole("radio", { name: "B Vert" }));
-    await waitFor(async () => expect(await cards(slot, "Q4")).toEqual(["false", "true"]));
+    await reopen("B");
+    expect(cards(slot, "Q4")).toEqual(["false", "true"]);
 
-    fireEvent.change(slot.getByRole("textbox", { name: "Réponse libre à Q4" }), { target: { value: "Rouge" } });
-    fireEvent.submit(slot.getByRole("textbox", { name: "Réponse libre à Q4" }));
-    await slot.findByText("Rouge");
-    expect(await cards(slot, "Q4")).toEqual(["false", "false"]);
+    type(slot, "Q4", "Rouge");
+    validate(slot);
+    await reopen("Rouge");
+    expect(cards(slot, "Q4")).toEqual(["false", "false"]);
+    expect(field(slot, "Q4").value).toBe("Rouge");
 
     fireEvent.click(slot.getByRole("radio", { name: "A Bleu" }));
-    await waitFor(async () => expect(await cards(slot, "Q4")).toEqual(["true", "false"]));
-    expect(slot.queryByText("Rouge")).toBeNull();
+    await reopen("A");
+    expect(cards(slot, "Q4")).toEqual(["true", "false"]);
+    expect(field(slot, "Q4").value).toBe("");
   });
 
   it("montre en texte une recommandation qui ne désigne aucun choix", async () => {
-    const slot = renderChoices(4);
+    const slot = await renderOpen("Q4");
 
-    await slot.findByText("➡️ Aucune des deux ne se lit bien.");
+    expect(slot.getByText("➡️ Aucune des deux ne se lit bien.")).toBeTruthy();
     expect(slot.queryByText("Recommandé")).toBeNull();
   });
 
-  it("montre ses choix dans le corps, sans card, une fois sa réponse envoyée", async () => {
-    const slot = renderScreen(1, null, [...withChoices, { id: "817", author: "human", text: "Q1 : B" }]);
-
-    await slot.findByText("Ta réponse :", { exact: false });
-    expect(slot.getByText(/Dans l'onglet du panneau/)).toBeTruthy();
-    expect(slot.queryByRole("radio")).toBeNull();
-  });
-
   it("n'a qu'une card « Oui », recommandée, pour une question sans choix", async () => {
-    const slot = renderChoices(3, { Q3: { kind: "yes" } });
+    const slot = await renderOpen("Q3", { 3: yes });
 
-    expect(await cards(slot, "Q3")).toEqual(["true"]);
+    expect(cards(slot, "Q3")).toEqual(["true"]);
     expect(slot.getByRole("radio", { name: /^Recommandé Oui On les consulte sans y répondre/ })).toBeTruthy();
   });
+});
 
-  it("montre le choix donné, étiquette et texte, dans Série en cours", async () => {
-    const slot = await renderGrillingTab(
-      readGrilling({ messages: withChoices, metadata: { "816": { Q1: { kind: "choice", label: "B" } } } }),
-    );
+describe("envoi de la série", () => {
+  it.each([
+    ["Il manque 3 réponses", {}],
+    ["Il manque 1 réponse", { 17: yes, 18: yes }],
+  ])("dit « %s », et ne s'active pas", async (missing, answers) => {
+    const slot = await renderList(answered(answers));
 
-    expect(await slot.findByText("B · Dans l'onglet du panneau")).toBeTruthy();
+    expect(slot.getByText(missing)).toBeTruthy();
+    expect(sendButton(slot).disabled).toBe(true);
+  });
+
+  it("envoie la série complète, sans rien effacer", async () => {
+    const slot = await renderList(complete());
+    expect(slot.getByText("Prête à envoyer")).toBeTruthy();
+
+    fireEvent.click(sendButton(slot));
+
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    expect(slot.inspection.rpcCalls.filter((call) => call.method !== "getView")).toEqual([]);
+  });
+
+  it("compte les réponses données depuis le composer", async () => {
+    const slot = await renderList(answered({ 17: yes, 19: yes }, [...thread, human("817", "Q18 : non")]));
+
+    expect(sendButton(slot).disabled).toBe(false);
   });
 });
 
 describe("bannière", () => {
-  const renderBanner = (server: ReturnType<typeof fakeServer>) =>
-    renderSlot(banner as never, {}, {
-      rpc: server as never,
-      context: { threadId: "thr_1" },
-      experimental_panel: { openTab: () => true },
-    });
+  it("n'est d'abord qu'une ligne, qui dit combien de questions ont une réponse", async () => {
+    const slot = renderBanner(answered({ 17: yes }));
 
-  it("montre combien de questions ont une réponse, sans question, formulaire, puces ni « Réduire »", async () => {
-    const slot = renderBanner(fakeServer({ "816": { Q17: { kind: "yes" } } }));
-
-    await slot.findByRole("button", { name: "Voir les questions" });
-    expect(slot.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual([
-      "Voir les questions",
-      "Envoyer la série (1/3)",
-    ]);
+    await slot.findByText("Série en cours · 1 réponse sur 3");
+    expect(slot.getAllByRole("button").map((button) => button.textContent)).toEqual(["Répondre"]);
   });
 
-  it("ouvre l'onglet sur la question que la vue donne à ouvrir", async () => {
-    const slot = renderBanner(fakeServer({ "816": { Q17: { kind: "yes" } } }));
+  it("se déplie sur la liste et son envoi, et se réduit", async () => {
+    const slot = await renderList(fakeServer());
+    expect(states(slot)).toHaveLength(3);
 
-    fireEvent.click(await slot.findByRole("button", { name: "Voir les questions" }));
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
 
-    expect(slot.inspection.experimental_panelCalls).toMatchObject([
-      { method: "openTab", options: { target: { seriesId: "816", number: 18 } } },
-    ]);
+    expect(slot.queryByRole("list")).toBeNull();
+    expect(slot.queryByRole("button", { name: "Envoyer la série" })).toBeNull();
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
   });
 
-  it("remet à jour son compteur quand une réponse est enregistrée ailleurs", async () => {
+  it("ouvre l'onglet Grilling, sans se déplier, quand le panneau couvre le thread", async () => {
+    setWidth("phone");
+    const slot = await renderList(fakeServer());
+
+    expect(slot.inspection.experimental_panelCalls).toMatchObject([{ method: "openTab", options: { tab: { id: "grilling" } } }]);
+    expect(slot.queryByRole("list")).toBeNull();
+  });
+
+  it("remet à jour son compte quand une réponse est enregistrée ailleurs", async () => {
     const server = fakeServer();
     const slot = renderBanner(server);
-    await slot.findByRole("button", { name: "Envoyer la série (0/3)" });
+    await slot.findByText("Série en cours · 0 réponse sur 3");
 
-    server.saveAnswer({ seriesId: "816", number: 18, answer: { kind: "yes" } as never });
+    server.saveAnswer({ seriesId: "816", number: 18, answer: yes });
+    server.saveAnswer({ seriesId: "816", number: 19, answer: yes });
     await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
 
-    await slot.findByRole("button", { name: "Envoyer la série (1/3)" });
+    await slot.findByText("Série en cours · 2 réponses sur 3");
+  });
+});
+
+describe("onglet Grilling", () => {
+  it("ne montre pas la série du thread qu'on vient de quitter, même lue en retard", async () => {
+    const other = fakeServer({ messages: [agent("5", "❓ **Q1** - **Ailleurs** : Le corps.\n➡️ Oui.")] });
+    let finish = () => {};
+    const getView = async ({ threadId }: { threadId: string }) => {
+      if (threadId === "thr_2") return other.getView();
+      await new Promise<void>((resolve) => (finish = resolve));
+      return fakeServer().getView();
+    };
+    const slot = renderTab({ ...fakeServer(), getView: getView as never });
+    await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(1));
+    slot.rerender(<tab.component threadId="thr_2" environment={null} />);
+    await slot.findByText("Q1 · Ailleurs");
+
+    await act(async () => finish());
+
+    expect(slot.getByText("Q1 · Ailleurs")).toBeTruthy();
+    expect(slot.queryByText(/^Q17/)).toBeNull();
   });
 
-  it("compte les réponses envoyées depuis le composer avec les autres", async () => {
-    const answered: ThreadMessage[] = [...messages, { id: "817", author: "human", text: "Q18 : non" }];
-    const slot = renderBanner(fakeServer({ "816": { Q17: yes, Q19: yes } }, answered));
+  it("se lit seulement quand le thread reste visible", async () => {
+    const slot = renderTab(answered({ 17: yes }));
 
-    expect((await slot.findByRole("button", { name: "Envoyer la série (3/3)" })).hasAttribute("disabled")).toBe(false);
+    const section = await slot.findByRole("region", { name: "Série en cours" });
+    expect(within(section).getAllByRole("listitem")).toHaveLength(3);
+    expect(slot.queryByRole("button")).toBeNull();
+    expect(slot.queryByRole("textbox")).toBeNull();
   });
 
-  it("n'envoie pas une série incomplète", async () => {
-    const slot = renderBanner(fakeServer({ "816": { Q17: yes } }));
+  it("permet de répondre à la série et de l'envoyer quand le panneau couvre le thread, puis ferme le panneau", async () => {
+    setWidth("phone");
+    const slot = renderTab(answered({ 17: yes, 18: yes }));
+    await slot.findByRole("list", { name: "Questions de la série" });
+    expect(states(slot)).toEqual(["repliée", "repliée", "ouverte"]);
 
-    expect((await slot.findByRole("button", { name: "Envoyer la série (1/3)" })).hasAttribute("disabled")).toBe(true);
-  });
+    fireEvent.click(slot.getByRole("radio", { name: /Oui/ }));
+    await waitFor(() => expect(sendButton(slot).disabled).toBe(false));
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
+    fireEvent.click(sendButton(slot));
 
-  it("envoie la série et efface ses réponses non envoyées", async () => {
-    const slot = renderBanner(fakeServer({ "816": complete }));
-
-    fireEvent.click(await slot.findByRole("button", { name: "Envoyer la série (3/3)" }));
-
-    await waitFor(() =>
-      expect(slot.inspection.rpcCalls).toContainEqual({ method: "clearSeries", input: { threadId: "thr_1", seriesId: "816" } }),
-    );
+    await waitFor(() => expect(slot.inspection.experimental_panelCalls).toEqual([{ method: "close" }]));
     expect(slot.inspection.composer.submits).toHaveLength(1);
+  });
+
+  it("repart de la première question d'une nouvelle série, et garde le texte en cours sous l'ancienne", async () => {
+    setWidth("phone");
+    const messages = [...thread];
+    const slot = renderTab(fakeServer({ messages }));
+    await slot.findByRole("list", { name: "Questions de la série" });
+    type(slot, "Q17", "Flux");
+
+    messages.push(agent("900", "❓ **Q20** - **Suite** : Le corps.\n➡️ Oui."));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
+
+    await waitFor(() => expect(field(slot, "Q20").value).toBe(""));
+    expect(slot.inspection.rpcCalls).toContainEqual({
+      method: "saveUnvalidatedText",
+      input: { threadId: "thr_1", seriesId: "816", number: 17, text: "Flux" },
+    });
+  });
+
+  it("passe de la lecture à la réponse quand la largeur franchit le seuil", async () => {
+    const slot = renderTab(fakeServer());
+    await slot.findByRole("region", { name: "Série en cours" });
+
+    setWidth("phone");
+    expect(slot.getAllByRole("region", { name: "Série en cours" })).toHaveLength(1);
+    expect(sendButton(slot)).toBeTruthy();
+    setWidth("desktop");
+    expect(slot.queryByRole("button")).toBeNull();
   });
 });

@@ -36,13 +36,15 @@ Une réponse envoyée règle sa question, quel que soit son texte, et ne change 
 
 La série en cours est la dernière série du thread, tant que l'une de ses questions n'a pas de réponse envoyée. Ses réponses peuvent partir en plusieurs messages de réponse.
 
-La série en cours se montre dans une bannière d'une ligne au-dessus du composer, qui montre combien de ses questions ont une réponse et permet d'envoyer la série. La bannière ouvre dans l'onglet Grilling l'écran de la première question sans réponse de la série en cours, ou de sa première question quand toutes en ont une.
+L'humain répond à la série en cours au-dessus du composer ou, quand le panneau couvre le thread, dans l'onglet Grilling.
 
 L'humain répond à une question par l'un de ses choix, par « Oui », qui accepte la recommandation d'une question sans choix, ou par une réponse libre. Une question n'a qu'une réponse non envoyée : la dernière donnée remplace la précédente, jusqu'à l'envoi.
 
+Dès qu'une question reçoit sa réponse, le plugin présente la question sans réponse qui la suit dans la série. S'il n'y en a plus après elle, il présente la première que l'humain a laissée sans réponse.
+
 La série part en un seul message ordinaire, une ligne par question sans réponse envoyée, dans l'ordre, au format `Qn : <réponse>` : `oui` pour la recommandation d'une question sans choix, l'étiquette pour un choix, le texte ramené sur une ligne pour une réponse libre. Elle ne peut partir qu'une fois que toutes ces questions ont une réponse.
 
-Les réponses non envoyées sont conservées pour le thread, rechargement, changement de thread, message de l'humain qui n'est pas un message de réponse et arrivée d'une série suivante compris, jusqu'à l'envoi de la série. Une question qui en remplace une garde sa réponse non envoyée quand son titre, son corps et sa recommandation sont ceux de la question remplacée ; sinon, cette réponse est perdue.
+Les réponses non envoyées, et le texte d'une réponse libre pas encore validée, sont conservés pour le thread jusqu'à l'envoi de la série, rechargement, changement de thread et autre message de l'humain compris. Une question à laquelle l'humain répond par le composer perd sa réponse non envoyée.
 
 Le composer reste disponible pendant toute la série en cours.
 
@@ -50,23 +52,17 @@ Le composer reste disponible pendant toute la série en cours.
 
 L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
 
-L'écran d'une question de la série en cours s'ouvre dans l'onglet, depuis la bannière, depuis la section Série en cours ou depuis l'écran d'une autre question, et ramène aux sections. Il montre son titre, son corps, sa recommandation, sa réponse non envoyée quand elle en a une, et sa discussion, et permet de lui répondre et d'envoyer la série.
+L'onglet est en lecture seule, sauf pour répondre à la série en cours quand le panneau couvre le thread.
 
 L'écran d'une question montre une puce par question de la série en cours, dans son ordre, qui dit si elle a une réponse non envoyée ; la puce de la question de l'écran se distingue des autres. Choisir une puce ouvre l'écran de sa question.
 
 Une réponse donnée sur l'écran d'une question ouvre l'écran de la première question sans réponse qui la suit dans la série en cours ; quand aucune ne la suit, l'écran reste sur la question répondue.
 
-Quand le panneau couvre le thread, l'écran d'une question a un bouton « Retour au thread », qui ferme le panneau.
-
-Tant que l'agent ou l'un de ses sous-agents travaille, ce bouton le signale : il se lit « Retour au thread · l'agent travaille ».
-
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
 
 Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision, ou le message de réponse envoyé depuis l'écran d'une question.
 
-Une fois la série envoyée depuis l'écran d'une question, l'onglet revient à ses sections.
-
-Série en cours montre chaque question de la série en cours, avec sa réponse non envoyée quand elle en a une. Choisir une question ouvre son écran.
+Quand le panneau couvre le thread, il se ferme une fois la série envoyée depuis l'onglet.
 
 En attente montre chaque question en attente et ce qu'elle attend, Termes chaque terme avec sa définition, réglé ou en discussion, et ADR chaque ADR proposée. Ces trois sections viennent du fichier d'état seul.
 
