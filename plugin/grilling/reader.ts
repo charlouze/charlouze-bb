@@ -34,7 +34,11 @@ export interface Choice {
 
 export interface Series {
   id: string;
+  /** Le texte du message avant sa première question ; vide quand il n'y en a pas. */
+  textBefore: string;
   questions: Question[];
+  /** Le texte du message après sa dernière recommandation ; vide quand il n'y en a pas. */
+  textAfter: string;
 }
 
 /** Une réponse : « Oui », qui accepte la recommandation d'une question sans choix, un choix par son étiquette, ou une réponse libre. */
@@ -65,7 +69,7 @@ export interface CurrentSeriesQuestion extends Question {
   openedByAnswer: number | null;
 }
 
-export interface CurrentSeries {
+export interface CurrentSeries extends Pick<Series, "textBefore" | "textAfter"> {
   seriesId: string;
   questions: CurrentSeriesQuestion[];
   /** Combien de ses questions ont une réponse, envoyée ou non. */
@@ -203,8 +207,8 @@ function readSeries(messages: ThreadMessage[]) {
       }
       continue;
     }
-    const questions = splitSeries(message.text);
-    if (questions !== null) series.push({ id: message.id, questions });
+    const split = splitSeries(message.text);
+    if (split !== null) series.push({ id: message.id, ...split });
   }
   return { series, sentAnswers };
 }
@@ -315,7 +319,9 @@ function currentSeries(series: Series, sentAnswers: Map<Question, string>, metad
   });
   return {
     seriesId: series.id,
+    textBefore: series.textBefore,
     questions,
+    textAfter: series.textAfter,
     answeredCount: questions.length - unanswered.length,
     unansweredCount: unanswered.length,
     answerMessage: unanswered.length === 0 ? composeAnswerMessage(questions) : null,
@@ -354,19 +360,30 @@ const BULLET = /^\s*[-*+]\s/;
 // L'étiquette qui ouvre une recommandation est suivie d'une ponctuation ou de rien : « A priori » n'en est pas une.
 const RECOMMENDATION_LEAD = /^(\*\*)?([A-Z]|\d+|Oui)(\*\*)?\s*(?:[.):,;–—-](\*\*)?(?:\s+|$)|$)/;
 
-/** Les questions du message s'il se découpe entièrement au format des séries, sinon null (D5 et D6 de #13). */
-function splitSeries(text: string): Question[] | null {
+/** Les questions du message et le texte qui les entoure, s'il se découpe entièrement au format des séries, sinon null (D5 et D6 de #13). */
+function splitSeries(text: string): Omit<Series, "id"> | null {
   const lines = text.split("\n");
   const starts = lines.flatMap((line, index) => (QUESTION_START.test(line) ? [index] : []));
   if (starts.length === 0) return null;
   const questions: Question[] = [];
+  let textAfter = "";
   for (const [k, start] of starts.entries()) {
     const isLast = k === starts.length - 1;
-    const question = parseQuestion(lines.slice(start, isLast ? undefined : starts[k + 1]), isLast);
-    if (question === null) return null;
-    questions.push(question);
+    const parsed = parseQuestion(lines.slice(start, isLast ? undefined : starts[k + 1]), isLast);
+    if (parsed === null) return null;
+    questions.push(parsed.question);
+    textAfter = parsed.textAfter;
   }
-  return questions;
+  return { textBefore: withoutOuterSeparators(lines.slice(0, starts[0])), questions, textAfter };
+}
+
+/** Le texte de ces lignes, sans les --- ni les lignes vides qui le séparent des questions. */
+function withoutOuterSeparators(lines: string[]): string {
+  const isText = (line: string | undefined) => line !== undefined && line.trim() !== "" && !SEPARATOR.test(line);
+  let [start, end] = [0, lines.length];
+  while (end > 0 && !isText(lines[end - 1])) end--;
+  while (start < end && !isText(lines[start])) start++;
+  return lines.slice(start, end).join("\n");
 }
 
 /** L'étiquette, le texte et la forme d'une ligne qui ouvre un choix, ou `null`. */
@@ -440,7 +457,8 @@ function readRecommendation(recommendation: string, choices: Choice[]): Pick<Que
   return { recommendedChoiceLabel, recommendationReason: reopened + reason.charAt(0).toUpperCase() + reason.slice(1) };
 }
 
-function parseQuestion(lines: string[], isLast: boolean): Question | null {
+/** La question et, pour la dernière, le texte qui suit sa recommandation. */
+function parseQuestion(lines: string[], isLast: boolean): { question: Question; textAfter: string } | null {
   const header = QUESTION_HEADER.exec(lines[0]!);
   const recommendationAt = lines.findIndex((line) => RECOMMENDATION.test(line));
   if (header === null || recommendationAt < 1) return null;
@@ -461,11 +479,14 @@ function parseQuestion(lines: string[], isLast: boolean): Question | null {
   const bodyLead = annotation === "" ? "" : annotation + (bodyStart!.trim() === "" ? "\n\n" : " ");
   const { bodyBeforeChoices, choices } = splitChoices(bodyLines);
   return {
-    number: Number(number),
-    title: title!.trim(),
-    bodyBeforeChoices: (bodyLead + bodyBeforeChoices).trim(),
-    choices,
-    recommendation,
-    ...readRecommendation(recommendation, choices),
+    question: {
+      number: Number(number),
+      title: title!.trim(),
+      bodyBeforeChoices: (bodyLead + bodyBeforeChoices).trim(),
+      choices,
+      recommendation,
+      ...readRecommendation(recommendation, choices),
+    },
+    textAfter: !isLast || recommendationEnd === -1 ? "" : withoutOuterSeparators(fromRecommendation.slice(recommendationEnd)),
   };
 }

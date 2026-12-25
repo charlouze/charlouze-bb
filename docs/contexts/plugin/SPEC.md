@@ -60,7 +60,7 @@ Une réponse donnée sur l'écran d'une question ouvre l'écran de la première 
 
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
 
-Quand le panneau couvre le thread, il se ferme une fois parti le message d'un retour sur une décision, ou le message de réponse envoyé depuis l'écran d'une question.
+Quand le panneau couvre le thread, l'onglet montre aussi le texte que l'agent a écrit avant et après les questions de la série en cours.
 
 Quand le panneau couvre le thread, il se ferme une fois la série envoyée depuis l'onglet.
 
