@@ -11,7 +11,7 @@ import {
   readGrilling,
   seriesFormatText,
   stateFileSchemaText,
-  unsentAnswerKeys,
+  unsentAnswersKey,
   withUnsentAnswer,
   type GrillingView,
   type ThreadMessage,
@@ -21,7 +21,7 @@ const PROVIDER = "claude-code";
 const STATE_FILE = "grilling.json";
 
 /**
- * La consigne du grilling (D22, D23), injectée dans les seuls threads claude-code : le format des séries et le schéma
+ * La consigne du grilling (D22 et D23 de #13), injectée dans les seuls threads claude-code : le format des séries et le schéma
  * du fichier d'état viennent du lecteur.
  */
 const GRILLING_INSTRUCTIONS = `Quand tu mènes un grilling (les séries de questions des skills \`grilling\` ou \`domain-modeling\`), le plugin Grilling de bb lit tes séries dans le transcript. Tiens-en le format à la lettre, et tiens pour lui un fichier d'état.
@@ -45,7 +45,6 @@ ${stateFileSchemaText}
 
 const threadInput = z.object({ threadId: z.string().min(1) }).strict();
 const seriesInput = threadInput.extend({ seriesId: z.string().min(1) }).strict();
-const currentSeriesInput = threadInput.extend({ seriesIds: z.array(z.string().min(1)).min(1) }).strict();
 
 // La vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
 const viewOutput = z.custom<GrillingView>(() => true);
@@ -56,7 +55,7 @@ export const rpcContract = defineRpcContract({
     input: seriesInput.extend({ number: z.number().int().positive(), answer: answerSchema }).strict(),
     output: z.null(),
   },
-  clearSeries: { input: currentSeriesInput, output: z.null() },
+  clearSeries: { input: seriesInput, output: z.null() },
 });
 
 interface ConversationRow {
@@ -133,8 +132,8 @@ async function readStateFileContent(bb: BbPluginApi, threadId: string): Promise<
 }
 
 type ThreadStatus = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>["status"];
-// Les statuts où l'agent travaille, sous-agents en arrière-plan compris : la vue le dit, pour « L'agent répond… » et le signe de
-// « Retour au thread ». thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
+// Les statuts où l'agent travaille, sous-agents en arrière-plan compris : la vue le dit, pour le signe de « Retour au thread ».
+// thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
 const AGENT_WORKING: readonly ThreadStatus[] = ["active", "starting", "stopping"];
 
 // Les événements de tour qui disent si l'agent principal écrit ; `turn/mainRun/updated` n'est documenté que par son schéma.
@@ -190,8 +189,8 @@ export default async function plugin(bb: BbPluginApi) {
       signal(threadId);
       return null;
     },
-    async clearSeries({ threadId, seriesIds }) {
-      await bb.sdk.threads.updatePluginMetadata({ threadId, remove: unsentAnswerKeys(seriesIds) });
+    async clearSeries({ threadId, seriesId }) {
+      await bb.sdk.threads.updatePluginMetadata({ threadId, remove: [unsentAnswersKey(seriesId)] });
       signal(threadId);
       return null;
     },

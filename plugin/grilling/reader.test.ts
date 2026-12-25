@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { discussionMessage, questionFor, readGrilling, revisitMessage, stateFileSchemaText, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
+import { readGrilling, stateFileSchemaText, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -11,17 +11,15 @@ const ghj2 = fixture("series-thr_ghjixak8c6-2.assistant.txt");
 
 const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
 const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
-/** Une entrée « message » de la discussion d'une question. */
-const said = {
-  human: (id: string, text: string) => ({ kind: "message", ...human(id, text) }),
-  agent: (id: string, text: string) => ({ kind: "message", ...agent(id, text) }),
-};
+/** Les décisions réglées de l'onglet, dans l'ordre. */
+const settledOf = (messages: ThreadMessage[]) =>
+  readGrilling({ messages }).tab.flatMap((section) => (section.kind === "settled" ? section.decisions : []));
 
 describe("découpage des séries", () => {
   it("découpe une vraie série, préambule et texte final compris", () => {
     const view = readGrilling({ messages: [agent("333", fixture("series-1.assistant.txt"))] });
 
-    expect(view.currentSeries?.seriesIds).toEqual(["333"]);
+    expect(view.currentSeries?.seriesId).toBe("333");
     const questions = view.currentSeries!.questions;
     expect(questions.map((q) => q.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(questions[0]).toMatchObject({
@@ -102,7 +100,7 @@ describe("découpage des séries", () => {
     expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3]);
   });
 
-  it("laisse en texte brut un message sans question", () => {
+  it("ne lit pas de série dans un message sans question", () => {
     const view = readGrilling({ messages: [agent("966", fixture("final-no-series.assistant.txt"))] });
 
     expect(view).toEqual({ series: [], currentSeries: null, tab: [], agentWorking: false });
@@ -119,7 +117,7 @@ describe("découpage des séries", () => {
       (text: string) =>
         text.replace(/❓ \*\*Q4\*\* - \*\*Quand un grilling commence\*\* :[^\n]*/, "❓ **Q4 (à préciser)** - **Quand un grilling commence** :"),
     ],
-  ])("laisse tout le message en texte brut quand une question est incomplète : %s", (_, damage) => {
+  ])("ne lit aucune série dans un message dont une question est incomplète : %s", (_, damage) => {
     const text = damage(fixture("series-1.assistant.txt"));
     expect(text).not.toBe(fixture("series-1.assistant.txt"));
 
@@ -128,6 +126,9 @@ describe("découpage des séries", () => {
     expect(view).toEqual({ series: [], currentSeries: null, tab: [], agentWorking: false });
   });
 });
+
+/** Les réponses envoyées, dans l'ordre des questions : numéro et réponse. */
+const sentAnswersOf = (messages: ThreadMessage[]) => settledOf(messages).map((d) => [d.number, d.answer]);
 
 describe("choix d'une question", () => {
   const questionsOf = (text: string) => readGrilling({ messages: [agent("1", text)] }).currentSeries!.questions;
@@ -186,6 +187,17 @@ describe("choix d'une question", () => {
       "**Des blocs de code** (````",
       "**Observation passive** : l",
     ]);
+  });
+
+  it("lit la forme que demande la consigne : une ligne vide avant chaque choix et avant la recommandation", () => {
+    const [asked] = questionsOf("❓ **Q1** - **Ordre** : lequel d'abord ?\n\nA. Le lecteur\n\nB. L'écran\n\n➡️ B. C'est ce qu'on voit.");
+
+    expect(asked).toMatchObject({
+      bodyBeforeChoices: "lequel d'abord ?",
+      choices: [{ label: "A", text: "Le lecteur" }, { label: "B", text: "L'écran" }],
+      recommendedChoiceLabel: "B",
+      recommendationReason: "C'est ce qu'on voit.",
+    });
   });
 
   it.each([
@@ -263,11 +275,11 @@ describe("choix d'une question", () => {
       readGrilling({ messages: [series], metadata: { "816": answers } }).currentSeries!;
 
     it("part par son étiquette, et le message envoyé est relu comme les mêmes réponses", () => {
-      const { answerMessage } = currentOf({
+      const answerMessage = currentOf({
         Q1: { kind: "choice", label: "B" },
         Q2: { kind: "free", text: "A, mais\nsans clavier" },
         Q3: { kind: "yes" },
-      });
+      }).answerMessage!;
 
       expect(answerMessage).toBe("Q1 : B\nQ2 : A, mais sans clavier\nQ3 : oui");
       const tab = readGrilling({ messages: [series, human("817", answerMessage)] }).tab;
@@ -279,13 +291,13 @@ describe("choix d'une question", () => {
     it("n'est pas lu quand la question n'a pas ce choix, ni « Oui » quand elle a des choix", () => {
       const { questions } = currentOf({ Q1: { kind: "choice", label: "D" }, Q2: { kind: "yes" }, Q3: { kind: "choice", label: "A" } });
 
-      expect(questions.map((q) => q.unsentAnswer)).toEqual([null, null, null]);
+      expect(questions.map((q) => q.answerState.kind)).toEqual(["none", "none", "none"]);
     });
   });
 });
 
 describe("série en cours", () => {
-  it("prend fin au premier message de l'humain qui suit la série", () => {
+  it("prend fin au message de l'humain qui répond à toutes ses questions", () => {
     const view = readGrilling({
       messages: [
         human("1", "/mattpocock-skills:grill-with-docs 13"),
@@ -303,96 +315,18 @@ describe("série en cours", () => {
       messages: [agent("333", fixture("series-1.assistant.txt")), agent("334", fixture("final-no-series.assistant.txt"))],
     });
 
-    expect(view.currentSeries?.seriesIds).toEqual(["333"]);
+    expect(view.currentSeries?.seriesId).toBe("333");
   });
 
-  it("réunit les séries qui se suivent sans message de l'humain entre elles", () => {
-    const view = readGrilling({
-      messages: [
-        human("1", "On va ajouter une fonctionnalité pour voir les ticket github /mattpocock-skills:grill-with-docs"),
-        agent("10", ghj1),
-        agent("20", ghj2),
-      ],
-      metadata: { "10": { Q2: { kind: "yes" } } },
-    });
+  it("est la dernière série, seule, même posée avant la fin de la précédente", () => {
+    const view = readGrilling({ messages: [agent("10", ghj1), agent("20", ghj2)], metadata: { "10": { Q2: { kind: "yes" } } } });
 
     expect(view.series.map((s) => s.id)).toEqual(["10", "20"]);
-    const current = view.currentSeries!;
-    expect(current.questions.map((q) => [q.number, q.seriesId])).toEqual([
-      [1, "10"],
-      [2, "10"],
-      [3, "10"],
-      [4, "10"],
-      [5, "20"],
-    ]);
-    expect(current.questions[4]!.title).toBe("Construire ou installer");
-    expect(current.seriesIds).toEqual(["10", "20"]);
-    expect(current.answerMessage).toBe("Q1 : en suspens\nQ2 : oui\nQ3 : en suspens\nQ4 : en suspens\nQ5 : en suspens");
+    expect(view.currentSeries).toMatchObject({ seriesId: "20", answeredCount: 0 });
+    expect(view.currentSeries?.questions.map((q) => [q.number, q.seriesId, q.title])).toEqual([[5, "20", "Construire ou installer"]]);
   });
 
-  it.each([
-    ["le même numéro", (text: string) => text.replace("**Q5** - **Construire ou installer**", "**Q3** - **Construire ou installer**")],
-    ["le même titre", (text: string) => text.replace("**Construire ou installer**", "**Terme : Ticket ou Issue**")],
-  ])("remplace à sa place, sans sa réponse, la question d'une série précédente qui a %s", (_, repose) => {
-    const reposed = repose(ghj2);
-    expect(reposed).not.toBe(ghj2);
-
-    const view = readGrilling({
-      messages: [agent("10", ghj1), agent("20", reposed)],
-      metadata: { "10": { Q1: { kind: "yes" }, Q3: { kind: "yes" } } },
-    });
-
-    const questions = view.currentSeries!.questions;
-    expect(questions).toHaveLength(4);
-    expect(questions[2]).toMatchObject({ seriesId: "20", unsentAnswer: null });
-    expect(questions[2]!.body).toMatch(/^Le plugin « GitHub » du marketplace/);
-    expect(questions[0]!.unsentAnswer).toEqual({ kind: "yes" });
-  });
-
-  describe("question reposée à l'identique ou reformulée", () => {
-    // Q3 de thr_ghjixak8c6, reposée seule dans une série suivante.
-    const q3Start = ghj1.indexOf("❓ **Q3**");
-    const q3 = ghj1.slice(q3Start, ghj1.indexOf("\n---", q3Start));
-    const reposedQ3 = (repose: (text: string) => string, metadata: unknown = { "10": { Q3: { kind: "yes" } } }) =>
-      readGrilling({ messages: [agent("10", ghj1), agent("20", repose(q3))], metadata }).currentSeries!.questions[2]!;
-
-    it("garde la réponse non envoyée d'une question reposée à l'identique", () => {
-      expect(reposedQ3((text) => text)).toMatchObject({ seriesId: "20", unsentAnswer: { kind: "yes" } });
-    });
-
-    it.each([
-      ["le titre", (text: string) => text.replace("Terme : Ticket ou Issue", "Terme : Ticket")],
-      ["le corps", (text: string) => text.replace("Tu dis « ticket »", "Tu dis souvent « ticket »")],
-      ["la recommandation", (text: string) => text.replace("➡️ Oui : on dit", "➡️ Non : on dit")],
-    ])("perd la réponse non envoyée d'une question reposée dont change %s", (_, reformulate) => {
-      expect(reformulate(q3)).not.toBe(q3);
-
-      expect(reposedQ3(reformulate).unsentAnswer).toBeNull();
-    });
-
-    it("préfère à la réponse de la question remplacée celle donnée sous la série de la question reposée", () => {
-      const unsent = { "10": { Q3: { kind: "yes" } }, "20": { Q3: { kind: "free", text: "Issue" } } };
-
-      expect(reposedQ3((text) => text, unsent).unsentAnswer).toEqual({ kind: "free", text: "Issue" });
-    });
-  });
-
-  it("remplace d'un coup les deux questions dont une question reposée prend le titre de l'une et le numéro de l'autre", () => {
-    const reposed = ghj2.replace(
-      "**Q5** - **Construire ou installer**",
-      "**Q2** - **Nature du produit**",
-    );
-
-    const view = readGrilling({ messages: [agent("10", ghj1), agent("20", reposed)] });
-
-    expect(view.currentSeries?.questions.map((q) => [q.number, q.seriesId])).toEqual([
-      [2, "20"],
-      [3, "10"],
-      [4, "10"],
-    ]);
-  });
-
-  it("ne remplace pas une question par une autre du même message", () => {
+  it("garde les deux questions d'un même message qui portent le même numéro", () => {
     const text = ghj1.replace("**Q4**", "**Q3**");
 
     const view = readGrilling({ messages: [agent("10", text)] });
@@ -400,43 +334,14 @@ describe("série en cours", () => {
     expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3, 3]);
   });
 
-  it("ne réunit pas une série avec celles qui précèdent un message de l'humain", () => {
-    const view = readGrilling({
-      messages: [
-        agent("10", ghj1),
-        human("15", "Q1 : oui"),
-        agent("20", ghj2),
-      ],
-    });
-
-    expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([5]);
-    expect(view.currentSeries?.seriesIds).toEqual(["20"]);
-  });
-
-  it("reste en cours après un message de l'humain qui ne répond à aucune de ses questions, avec ses réponses non envoyées", () => {
+  it("garde ses réponses non envoyées après un message de l'humain qui ne répond à aucune de ses questions", () => {
     const view = readGrilling({
       messages: [agent("816", fixture("series-3.assistant.txt")), human("817", "Fais-moi un résumé, avec Q4 en tête.")],
       metadata: { "816": { Q17: { kind: "yes" } } },
     });
 
-    expect(view.currentSeries?.seriesIds).toEqual(["816"]);
-    expect(view.currentSeries?.questions[0]?.unsentAnswer).toEqual({ kind: "yes" });
-  });
-
-  it("prend fin sur une ligne `Qn` tapée à la main", () => {
-    const view = readGrilling({
-      messages: [agent("816", fixture("series-3.assistant.txt")), human("817", "Un mot d'abord.\nQ18 : non")],
-    });
-
-    expect(view.currentSeries).toBeNull();
-  });
-
-  it("réunit à la série en cours une série posée après un message de l'humain qui n'y répond pas", () => {
-    const view = readGrilling({
-      messages: [agent("10", ghj1), human("15", "Fais-moi un résumé."), agent("16", "Voici le résumé."), agent("20", ghj2)],
-    });
-
-    expect(view.currentSeries?.seriesIds).toEqual(["10", "20"]);
+    expect(view.currentSeries?.seriesId).toBe("816");
+    expect(view.currentSeries?.questions[0]?.answerState).toEqual({ kind: "unsent", unsentAnswer: { kind: "yes" } });
   });
 
   it("est la dernière série du thread", () => {
@@ -456,38 +361,29 @@ describe("série en cours", () => {
 describe("réponses non envoyées et message de la série", () => {
   const thread = [agent("816", fixture("series-3.assistant.txt"))];
 
-  it("rattache les réponses non envoyées aux questions de la série en cours et compose le message", () => {
-    const view = readGrilling({
+  it("rattache les réponses non envoyées aux questions de la série en cours, sans message à envoyer tant qu'il en manque", () => {
+    const current = readGrilling({
       messages: thread,
       metadata: { "816": { Q17: { kind: "yes" }, Q19: { kind: "free", text: "Plugin, tout court." } } },
-    });
+    }).currentSeries!;
 
-    const current = view.currentSeries!;
-    expect(current.questions.map((q) => [q.number, q.unsentAnswer])).toEqual([
-      [17, { kind: "yes" }],
-      [18, null],
-      [19, { kind: "free", text: "Plugin, tout court." }],
+    expect(current.questions.map((q) => [q.number, q.answerState])).toEqual([
+      [17, { kind: "unsent", unsentAnswer: { kind: "yes" } }],
+      [18, { kind: "none" }],
+      [19, { kind: "unsent", unsentAnswer: { kind: "free", text: "Plugin, tout court." } }],
     ]);
-    expect(current.answeredCount).toBe(2);
-    expect(current.answerMessage).toBe("Q17 : oui\nQ18 : en suspens\nQ19 : Plugin, tout court.");
+    expect(current).toMatchObject({ answeredCount: 2, answerMessage: null });
   });
 
-  it("compose sans réponse une série toute en suspens", () => {
-    const view = readGrilling({ messages: thread });
-
-    expect(view.currentSeries).toMatchObject({
-      answeredCount: 0,
-      answerMessage: "Q17 : en suspens\nQ18 : en suspens\nQ19 : en suspens",
-    });
-  });
-
-  it("écrit une réponse libre de plusieurs lignes sur la ligne de sa question", () => {
+  it("compose le message d'une série complète, une réponse libre de plusieurs lignes ramenée sur une seule", () => {
     const view = readGrilling({
       messages: thread,
-      metadata: { "816": { Q18: { kind: "free", text: "  non :\n\nun seul contexte  \n" } } },
+      metadata: {
+        "816": { Q17: { kind: "yes" }, Q18: { kind: "free", text: "  non :\n\nun seul contexte  \n" }, Q19: { kind: "yes" } },
+      },
     });
 
-    expect(view.currentSeries?.answerMessage).toBe("Q17 : en suspens\nQ18 : non : un seul contexte\nQ19 : en suspens");
+    expect(view.currentSeries?.answerMessage).toBe("Q17 : oui\nQ18 : non : un seul contexte\nQ19 : oui");
   });
 
   it.each([
@@ -504,7 +400,7 @@ describe("réponses non envoyées et message de la série", () => {
     const view = readGrilling({ messages: thread, metadata });
 
     expect(view.currentSeries?.answeredCount).toBe(0);
-    expect(view.currentSeries?.questions.every((q) => q.unsentAnswer === null)).toBe(true);
+    expect(view.currentSeries?.questions.every((q) => q.answerState.kind === "none")).toBe(true);
   });
 
   it("garde les réponses valides à côté d'une réponse invalide", () => {
@@ -513,11 +409,11 @@ describe("réponses non envoyées et message de la série", () => {
       metadata: { "816": { Q17: { kind: "yes" }, Q18: { kind: "maybe" } } },
     });
 
-    expect(view.currentSeries?.answerMessage).toBe("Q17 : oui\nQ18 : en suspens\nQ19 : en suspens");
+    expect(view.currentSeries?.questions.map((q) => q.answerState.kind)).toEqual(["unsent", "none", "none"]);
   });
 });
 
-describe("navigation et envoi depuis l'écran d'une question", () => {
+describe("navigation entre les questions", () => {
   const thread = [agent("816", fixture("series-3.assistant.txt"))];
   const openedByAnswer = (answers: Record<string, unknown>) =>
     readGrilling({ messages: thread, metadata: { "816": answers } }).currentSeries!.questions.map((q) => [
@@ -553,15 +449,6 @@ describe("navigation et envoi depuis l'écran d'une question", () => {
     expect(openedFromBanner({ Q17: { kind: "yes" }, Q18: { kind: "yes" }, Q19: { kind: "yes" } })).toBe(17);
   });
 
-  it("ne permet pas d'envoyer une série sans réponse", () => {
-    expect(readGrilling({ messages: thread }).currentSeries?.canSend).toBe(false);
-  });
-
-  it("permet d'envoyer dès qu'une question a une réponse", () => {
-    expect(readGrilling({ messages: thread, metadata: { "816": { Q18: { kind: "yes" } } } }).currentSeries?.canSend).toBe(
-      true,
-    );
-  });
 });
 
 describe("enregistrer une réponse non envoyée", () => {
@@ -594,342 +481,111 @@ describe("enregistrer une réponse non envoyée", () => {
   });
 });
 
-describe("discussion d'une question", () => {
-  const series = agent("816", fixture("series-3.assistant.txt"));
-  /** Le message que l'humain envoie depuis le champ de discussion de `number`, dans l'écran de la question. */
-  const discussing = (id: string, number: number, text: string) => human(id, discussionMessage(number, text));
-  const discussionOf = (messages: ThreadMessage[], number: number) =>
-    readGrilling({ messages }).currentSeries?.questions.find((q) => q.number === number)?.discussion;
+describe("réponses envoyées", () => {
+  const series = agent("816", fixture("series-3.assistant.txt")); // Q17, Q18 et Q19.
+  const currentOf = (messages: ThreadMessage[]) => readGrilling({ messages }).currentSeries;
 
-  it("compose le message « Sur Qn, pas encore une réponse : » suivi du texte du champ", () => {
-    expect(discussionMessage(18, "pourquoi un seul contexte ?")).toBe("Sur Q18, pas encore une réponse : pourquoi un seul contexte ?");
-  });
-
-  it("relit le message composé comme un message de discussion de sa question, avec le texte du champ", () => {
-    expect(discussionOf([series, discussing("817", 18, "pourquoi un seul contexte ?")], 18)).toEqual([
-      said.human("817", "pourquoi un seul contexte ?"),
-    ]);
-  });
-
-  describe("« L'agent répond… »", () => {
-    const replying = (messages: ThreadMessage[], agentWorking: boolean) =>
-      readGrilling({ messages, agentWorking }).currentSeries?.questions.map((q) => [q.number, q.agentReplying]);
-
-    it("est vrai pour la question dont la discussion finit sur un message de l'humain pendant que l'agent travaille", () => {
-      expect(replying([series, discussing("817", 18, "pourquoi ?")], true)).toEqual([
-        [17, false],
-        [18, true],
-        [19, false],
-      ]);
-    });
-
-    it("est faux une fois que l'agent ne travaille plus", () => {
-      expect(replying([series, discussing("817", 18, "pourquoi ?")], false)).toEqual([
-        [17, false],
-        [18, false],
-        [19, false],
-      ]);
-    });
-
-    it("est faux quand le dernier message de la discussion vient de l'agent", () => {
-      expect(replying([series, discussing("817", 18, "pourquoi ?"), agent("818", "Parce que.")], true)).toEqual([
-        [17, false],
-        [18, false],
-        [19, false],
-      ]);
-    });
-
-    it("est faux sans discussion, même quand l'agent travaille", () => {
-      expect(replying([series], true)).toEqual([
-        [17, false],
-        [18, false],
-        [19, false],
-      ]);
-    });
-  });
-
-  it("ne met pas fin à la série en cours", () => {
-    const view = readGrilling({
-      messages: [series, discussing("817", 18, "pourquoi un seul contexte ?"), agent("818", "Parce que…")],
-    });
-
-    expect(view.currentSeries?.seriesIds).toEqual(["816"]);
-  });
-
-  it("rattache à la question discutée les messages de l'agent qui suivent, dans l'ordre", () => {
+  it("garde la série en cours jusqu'à la dernière réponse, envoyées en plusieurs messages entre lesquels l'humain discute", () => {
     const messages = [
       series,
-      discussing("817", 18, "pourquoi un seul contexte ?"),
-      agent("818", "Parce que le plugin n'a qu'une frontière."),
-      agent("819", "Et le framework reste à part."),
+      human("817", "Q18 : ok"),
+      agent("818", "Noté."),
+      human("819", "Pourquoi écarter Cockpit ?"),
+      agent("820", "Le mot ne décrit pas le domaine."),
+      human("821", "Q17 : Plugin"),
     ];
 
-    expect(discussionOf(messages, 18)).toEqual([
-      said.human("817", "pourquoi un seul contexte ?"),
-      said.agent("818", "Parce que le plugin n'a qu'une frontière."),
-      said.agent("819", "Et le framework reste à part."),
+    expect(currentOf(messages)?.questions.map((q) => q.answerState)).toEqual([
+      { kind: "sent", sentAnswer: "Plugin" },
+      { kind: "sent", sentAnswer: "ok" },
+      { kind: "none" },
     ]);
-    expect(discussionOf(messages, 17)).toEqual([]);
+    expect(currentOf([...messages, human("822", "Q19 : oui")])).toBeNull();
   });
 
-  it("garde la discussion de chaque question quand l'humain en discute plusieurs", () => {
+  it.each([
+    ["un numéro au milieu d'une ligne", "Sur Q18, je ne sais pas."],
+    ["un numéro que ne suit aucun texte", "Q18"],
+    ["un numéro et ses deux-points seuls", "> **Q18** :\n\n"],
+    ["un numéro et ses deux-points en gras seuls", "**Q18 :**"],
+    ["un numéro suivi d'une seule ponctuation", "Q18."],
+    ["le numéro d'aucune question", "Q4 : oui"],
+    ["un ancien retour sur une décision", "Je reviens sur Q18 : non"],
+  ])("ne lit aucune réponse dans %s", (_, text) => {
+    expect(sentAnswersOf([series, human("817", text)])).toEqual([]);
+    expect(currentOf([series, human("817", text)])?.seriesId).toBe("816");
+  });
+
+  it("ne répond qu'aux questions numérotées que suit un texte, dans un même message", () => {
+    expect(sentAnswersOf([series, human("817", "Un mot d'abord, sur Q19.\nQ17\nQ18 : non")])).toEqual([[18, "non"]]);
+  });
+
+  it("ne change plus une réponse envoyée, quel que soit son texte", () => {
+    const messages = [series, human("817", "Q17 : en suspens"), human("818", "Q17 : Flux\nQ18 : ok")];
+
+    expect(sentAnswersOf(messages)).toEqual([[17, "en suspens"], [18, "ok"]]);
+  });
+
+  it("ne lit pas de réponse dans un message de l'agent, ni avant que la question soit posée", () => {
+    expect(sentAnswersOf([human("815", "Q17 : oui"), series, agent("817", "Q18 : oui, je pense.")])).toEqual([]);
+  });
+
+  it("n'envoie plus une question répondue depuis le composer, dont la réponse non envoyée est perdue", () => {
+    const yes = { kind: "yes" };
+    const { questions, answeredCount, answerMessage } = readGrilling({
+      messages: [series, human("817", "Q18 : non")],
+      metadata: { "816": { Q17: yes, Q18: yes, Q19: yes } },
+    }).currentSeries!;
+
+    expect(questions[1]!.answerState).toEqual({ kind: "sent", sentAnswer: "non" });
+    expect(answeredCount).toBe(3);
+    expect(answerMessage).toBe("Q17 : oui\nQ19 : oui");
+  });
+
+  it("répond encore, par une ligne `Qn`, à une question laissée sans réponse par une série dépassée", () => {
+    const messages = [agent("10", ghj1), human("15", "Q1 : oui"), agent("20", ghj2), human("30", "Q3 : Issue")];
+
+    expect(sentAnswersOf(messages)).toEqual([[1, "oui"], [3, "Issue"]]);
+    expect(currentOf(messages)?.seriesId).toBe("20");
+  });
+
+  it("répond à toutes les questions encore sans réponse d'un numéro qui sert plusieurs fois dans un ancien thread", () => {
+    // thr_tnzi8hzx62 : Q1 à Q5, puis Q1 reposée deux fois, chaque fois avec du texte autour.
     const messages = [
-      series,
-      discussing("817", 18, "pourquoi ?"),
-      agent("818", "Parce que."),
-      discussing("819", 17, "et ici ?"),
-      agent("820", "Pareil."),
-      discussing("821", 18, "d'accord, mais encore ?"),
-      agent("822", "Rien de plus."),
+      agent("11", fixture("series-thr_tnzi8hzx62.assistant.txt")),
+      agent("79", fixture("series-thr_tnzi8hzx62-reposee-1.assistant.txt")),
+      agent("103", fixture("series-thr_tnzi8hzx62-reposee-2.assistant.txt")),
+    ];
+    expect(currentOf(messages)).toMatchObject({ seriesId: "103", questions: [{ number: 1 }] });
+
+    const answered = [...messages, human("120", "Q1 : oui")];
+
+    expect(settledOf(answered).map((d) => [d.seriesId, d.number])).toEqual([["11", 1], ["79", 1], ["103", 1]]);
+    expect(currentOf(answered)).toBeNull();
+  });
+
+  it("garde la réponse envoyée d'une question que l'agent repose sous le même numéro et le même titre", () => {
+    // thr_kpb73z8jdp : « Je ne comprend pas » à Q3, que l'agent repose avec Q4.
+    const messages = [
+      agent("1", fixture("series-thr_kpb73z8jdp-1.assistant.txt")),
+      human("2", "Q1 : oui\nQ2 : oui\nQ3 : Je ne comprend pas"),
+      agent("3", fixture("series-thr_kpb73z8jdp-2.assistant.txt")),
+      human("4", "Q3 : oui"),
     ];
 
-    expect(discussionOf(messages, 18)).toEqual([
-      said.human("817", "pourquoi ?"),
-      said.agent("818", "Parce que."),
-      said.human("821", "d'accord, mais encore ?"),
-      said.agent("822", "Rien de plus."),
+    expect(settledOf(messages).map((d) => [d.seriesId, d.number, d.answer])).toEqual([
+      ["1", 1, "oui"],
+      ["1", 2, "oui"],
+      ["1", 3, "Je ne comprend pas"],
+      ["3", 3, "oui"],
     ]);
-    expect(discussionOf(messages, 17)).toEqual([said.human("819", "et ici ?"), said.agent("820", "Pareil.")]);
-  });
-
-  it("n'y rattache pas les messages de l'agent qui précèdent la discussion", () => {
-    const messages = [series, agent("817", "Une précision."), discussing("818", 19, "lequel ?"), agent("819", "Celui-ci.")];
-
-    expect(discussionOf(messages, 19)).toEqual([said.human("818", "lequel ?"), said.agent("819", "Celui-ci.")]);
-  });
-
-  it("prend fin au premier message de l'humain qui n'est pas un message de discussion", () => {
-    const view = readGrilling({
-      messages: [series, discussing("817", 18, "pourquoi ?"), agent("818", "Parce que."), human("819", "Q18 : oui")],
-    });
-
-    expect(view.currentSeries).toBeNull();
-  });
-
-  it("prend fin, sans fermer la série, sur un message de l'humain qui ne répond à aucune question", () => {
-    const messages = [
-      series,
-      discussing("817", 18, "pourquoi ?"),
-      agent("818", "Parce que."),
-      human("819", "Fais-moi un résumé."),
-      agent("820", "Voici le résumé."),
-    ];
-
-    expect(readGrilling({ messages }).currentSeries?.seriesIds).toEqual(["816"]);
-    expect(discussionOf(messages, 18)).toEqual([said.human("817", "pourquoi ?"), said.agent("818", "Parce que.")]);
-  });
-
-  it("repart de zéro avec une nouvelle série", () => {
-    const messages = [
-      agent("333", fixture("series-1.assistant.txt")),
-      human("334", "Sur Q1, pas encore une réponse : pourquoi ?"),
-      agent("335", "Parce que."),
-      human("338", fixture("answers-1.human.txt")),
-      agent("620", fixture("series-2.assistant.txt")),
-    ];
-
-    expect(readGrilling({ messages }).currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
-  });
-
-  it("réunit à la série en cours une série qui suit la discussion, la question reposée gardant sa discussion", () => {
-    // series-4 repose Q19 après sa discussion : elle remplace Q19, à sa place, sans fermer la série.
-    const messages = [series, discussing("817", 19, "et Flux ?"), agent("927", fixture("series-4.assistant.txt"))];
-    const view = readGrilling({ messages });
-
-    expect(view.series.map((s) => s.id)).toEqual(["816", "927"]);
-    expect(view.currentSeries?.seriesIds).toEqual(["816", "927"]);
-    expect(view.currentSeries?.questions.map((q) => [q.number, q.seriesId])).toEqual([
-      [17, "816"],
-      [18, "816"],
-      [19, "927"],
-    ]);
-    expect(discussionOf(messages, 19)).toEqual([
-      said.human("817", "et Flux ?"),
-      expect.objectContaining({
-        kind: "askingAgain",
-        id: "927",
-        author: "agent",
-        number: 19,
-        replaced: expect.objectContaining({ title: "Les termes du glossaire de Flux" }),
-      }),
-    ]);
-  });
-
-  it("cherche la question discutée dans toute la série en cours, séries réunies comprises", () => {
-    // thr_ghjixak8c6 : Q5 vient de la seconde série réunie, Q1 de la première.
-    const messages = [
-      agent("71", ghj1),
-      agent("72", ghj2),
-      human("73", "Sur Q5, pas encore une réponse : pourquoi ?"),
-      agent("74", "Parce que."),
-      human("75", "Sur Q1, pas encore une réponse : et ici ?"),
-    ];
-
-    expect(readGrilling({ messages }).currentSeries?.seriesIds).toEqual(["71", "72"]);
-    expect(discussionOf(messages, 5)).toEqual([said.human("73", "pourquoi ?"), said.agent("74", "Parce que.")]);
-    expect(discussionOf(messages, 1)).toEqual([said.human("75", "et ici ?")]);
-  });
-
-  it("donne à la question reposée sous un autre numéro, par son titre, la discussion de celle qu'elle remplace", () => {
-    // Q5 reprend le titre de Q3 : elle la remplace, et un « Sur Q3 » ne trouve plus de question.
-    const reposed = ghj2.replace("**Construire ou installer**", "**Terme : Ticket ou Issue**");
-    const messages = [
-      agent("71", ghj1),
-      human("72", "Sur Q3, pas encore une réponse : pourquoi ?"),
-      agent("73", reposed),
-      human("74", "Sur Q3, pas encore une réponse : et encore ?"),
-      agent("75", "Q3 n'est plus."),
-    ];
-
-    expect(readGrilling({ messages }).currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 5, 4]);
-    expect(discussionOf(messages, 5)).toEqual([
-      said.human("72", "pourquoi ?"),
-      expect.objectContaining({ kind: "askingAgain", id: "73", number: 5, replaced: expect.objectContaining({ title: "Terme : Ticket ou Issue" }) }),
-    ]);
-  });
-
-  it("ne ferme pas la série sur un « Sur Qn » dont Qn est absente de la série, sans le rattacher à aucune question", () => {
-    const view = readGrilling({
-      messages: [series, human("817", "Sur Q4, pas encore une réponse : pourquoi ?"), agent("818", "Parce que.")],
-      metadata: { "816": { Q17: { kind: "yes" } } },
-    });
-
-    expect(view.currentSeries?.seriesIds).toEqual(["816"]);
-    expect(view.currentSeries?.questions[0]?.unsentAnswer).toEqual({ kind: "yes" });
-    expect(view.currentSeries?.questions.every((q) => q.discussion.length === 0)).toBe(true);
-  });
-
-  describe("série qui repose la question discutée", () => {
-    // thr_tnzi8hzx62 : deux discussions de Q1, chacune suivie d'un message qui la repose avec du texte autour, puis d'un résumé.
-    const tnzi = agent("11", fixture("series-thr_tnzi8hzx62.assistant.txt"));
-    const reposed1 = fixture("series-thr_tnzi8hzx62-reposee-1.assistant.txt");
-    const reposed2 = fixture("series-thr_tnzi8hzx62-reposee-2.assistant.txt");
-    const versionOf = (messages: ThreadMessage[], number: number) => {
-      const { title, body, recommendation } = readGrilling({ messages }).currentSeries!.questions.find((q) => q.number === number)!;
-      return { title, body, recommendation };
-    };
-    const textBefore = (text: string) => text.slice(0, text.indexOf("❓")).trim();
-    const tnziThread = [
-      tnzi,
-      discussing("49", 1, "j'ai du mal à me décider sur ce point"),
-      agent("57", "Je garde ma recommandation."),
-      discussing("71", 1, "je me servirais du panel aussi pour la navigation"),
-      agent("79", reposed1),
-      agent("90", "Ta proposition m'a convaincu, et Q1 est reposée dans ce sens."),
-      discussing("95", 1, "titre + recommandation sans le corps, c'est inutile !"),
-      agent("103", reposed2),
-      agent("117", "Tu m'as convaincu : sans le corps, la bannière ne permet pas de répondre."),
-    ];
-
-    it("entre dans la discussion avec son texte autour, la version qu'elle remplace et la sienne, suivie du résumé, chaque fois", () => {
-      expect(discussionOf(tnziThread, 1)).toEqual([
-        said.human("49", "j'ai du mal à me décider sur ce point"),
-        said.agent("57", "Je garde ma recommandation."),
-        said.human("71", "je me servirais du panel aussi pour la navigation"),
-        {
-          kind: "askingAgain",
-          id: "79",
-          author: "agent",
-          textBefore: textBefore(reposed1),
-          number: 1,
-          replaced: versionOf([tnzi], 1),
-          askedAgain: versionOf(tnziThread.slice(0, 5), 1),
-          textAfter: "",
-        },
-        said.agent("90", "Ta proposition m'a convaincu, et Q1 est reposée dans ce sens."),
-        said.human("95", "titre + recommandation sans le corps, c'est inutile !"),
-        {
-          kind: "askingAgain",
-          id: "103",
-          author: "agent",
-          textBefore: textBefore(reposed2),
-          number: 1,
-          replaced: versionOf(tnziThread.slice(0, 5), 1),
-          askedAgain: versionOf(tnziThread, 1),
-          textAfter: "",
-        },
-        said.agent("117", "Tu m'as convaincu : sans le corps, la bannière ne permet pas de répondre."),
-      ]);
-      expect(readGrilling({ messages: tnziThread }).currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3, 4, 5]);
-    });
-
-    it("trouve, par chaque version qu'elle remplace, la question qui la repose en dernier", () => {
-      const current = readGrilling({ messages: tnziThread }).currentSeries!;
-      for (const seriesId of ["11", "79", "103"]) {
-        expect(questionFor(current, { seriesId, number: 1 })).toBe(current.questions[0]);
-      }
-      expect(current.questions[0]?.seriesId).toBe("103");
-      expect(questionFor(current, { seriesId: "11", number: 9 })).toBeUndefined();
-    });
-
-    it("garde son texte après la dernière recommandation", () => {
-      const messages = [...tnziThread.slice(0, 4), agent("79", `${reposed1}\n\nQ2 à Q5 n'ont pas changé.`)];
-
-      expect(discussionOf(messages, 1)?.at(-1)).toMatchObject({ kind: "askingAgain", textAfter: "Q2 à Q5 n'ont pas changé." });
-    });
-
-    it("ne garde pas dans son texte après la dernière recommandation le --- qui l'en sépare", () => {
-      const messages = [...tnziThread.slice(0, 4), agent("79", `${reposed1}\n\n---\n\nQ2 à Q5 n'ont pas changé.`)];
-
-      expect(discussionOf(messages, 1)?.at(-1)).toMatchObject({ kind: "askingAgain", textAfter: "Q2 à Q5 n'ont pas changé." });
-    });
-
-    it("donne des textes avant et après vides à un message qui ne contient que la question reposée", () => {
-      const messages = [...tnziThread.slice(0, 4), agent("79", reposed1.slice(reposed1.indexOf("❓")))];
-
-      expect(discussionOf(messages, 1)?.at(-1)).toMatchObject({ kind: "askingAgain", textBefore: "", textAfter: "" });
-    });
-
-    it("laisse rejoindre la série en cours, sans discussion, une question nouvelle de la même série", () => {
-      const added = `${reposed1}\n\n---\n\n❓ **Q6** - **Place de l'envoi** : où va « Envoyer la série » ?\n\n➡️ Aux deux endroits.\n\nVoilà.`;
-      const messages = [...tnziThread.slice(0, 4), agent("79", added), agent("80", "Une précision.")];
-      const view = readGrilling({ messages });
-
-      expect(view.currentSeries?.questions.map((q) => q.number)).toEqual([1, 2, 3, 4, 5, 6]);
-      expect(view.currentSeries?.questions.find((q) => q.number === 6)?.discussion).toEqual([]);
-      expect(discussionOf(messages, 1)?.slice(-2)).toEqual([
-        expect.objectContaining({ kind: "askingAgain", id: "79", number: 1, textAfter: "Voilà." }),
-        said.agent("80", "Une précision."),
-      ]);
-    });
-
-    it("clôt la discussion quand la série ne repose pas la question discutée", () => {
-      const other = "❓ **Q6** - **Place de l'envoi** : où va « Envoyer la série » ?\n\n➡️ Aux deux endroits.";
-      const messages = [...tnziThread.slice(0, 4), agent("79", other), agent("80", "Une précision.")];
-
-      expect(discussionOf(messages, 1)).toEqual([
-        said.human("49", "j'ai du mal à me décider sur ce point"),
-        said.agent("57", "Je garde ma recommandation."),
-        said.human("71", "je me servirais du panel aussi pour la navigation"),
-      ]);
-      expect(discussionOf(messages, 6)).toEqual([]);
-    });
-
-    it("fait disparaître « L'agent répond… » dès que la question est reposée", () => {
-      const view = readGrilling({ messages: tnziThread.slice(0, 5), agentWorking: true });
-
-      expect(view.currentSeries?.questions[0]?.agentReplying).toBe(false);
-    });
-  });
-
-  it("lit comme un message de réponse un message dont le préfixe n'ouvre pas le message", () => {
-    const view = readGrilling({
-      messages: [series, human("817", "Q17 : oui. Sur Q18, pas encore une réponse : pourquoi ?")],
-    });
-
-    expect(view.currentSeries).toBeNull();
+    expect(currentOf(messages)?.questions.map((q) => [q.number, q.answerState.kind])).toEqual([[3, "sent"], [4, "none"]]);
   });
 });
 
-describe("décisions réglées", () => {
-  /** Les décisions réglées de l'onglet : numéro et réponse, dans l'ordre. */
-  const settledOf = (messages: ThreadMessage[]) =>
-    readGrilling({ messages }).tab.flatMap((section) =>
-      section.kind === "settled" ? section.decisions.map((d) => [d.number, d.answer]) : [],
-    );
-
+describe("formes d'une réponse envoyée", () => {
   it("lit les réponses citées, `> **Qn**` puis le texte aux lignes suivantes", () => {
-    const settled = settledOf([agent("333", fixture("series-1.assistant.txt")), human("338", fixture("answers-1.human.txt"))]);
+    const settled = sentAnswersOf([agent("333", fixture("series-1.assistant.txt")), human("338", fixture("answers-1.human.txt"))]);
 
     expect(settled.map(([number]) => number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     expect(settled[1]).toEqual([2, "c'est pas un seul context ce plugin ?"]);
@@ -938,7 +594,7 @@ describe("décisions réglées", () => {
   });
 
   it("lit les réponses citées sous un titre, `> **Qn** - **titre**`", () => {
-    const settled = settledOf([
+    const settled = sentAnswersOf([
       agent("1", fixture("series-thr_p4ft46x3vf.assistant.txt")),
       human("2", fixture("answers-thr_p4ft46x3vf.human.txt")),
     ]);
@@ -949,7 +605,7 @@ describe("décisions réglées", () => {
   });
 
   it("lit une réponse de plusieurs phrases jusqu'au numéro suivant", () => {
-    const settled = settledOf([
+    const settled = sentAnswersOf([
       agent("1", fixture("series-thr_gye3guj85e.assistant.txt")),
       human("2", fixture("answers-thr_gye3guj85e.human.txt")),
     ]);
@@ -959,7 +615,7 @@ describe("décisions réglées", () => {
   });
 
   it("ne prend pour numéro qu'un `Qn` en début de ligne, `Q1` ne valant pas `Q10`", () => {
-    const settled = settledOf([agent("620", fixture("series-2.assistant.txt")), human("625", fixture("answers-2.human.txt"))]);
+    const settled = sentAnswersOf([agent("620", fixture("series-2.assistant.txt")), human("625", fixture("answers-2.human.txt"))]);
 
     expect(settled.map(([number]) => number)).toEqual([9, 10, 11, 12, 13, 14, 15, 16]);
     expect(settled[5]).toEqual([14, expect.stringMatching(/^ah bah sur Q10, je proposais/)]);
@@ -970,16 +626,18 @@ describe("décisions réglées", () => {
     ["`Q4 : oui.`", "Q4 : oui."],
     ["`Q4 oui`", "Q4 oui"],
     ["`Q4: oui.`", "Q4: oui."],
+    ["`**Q4 :** oui`", "**Q4 :** oui"],
+    ["`**Q4 :**` puis la réponse à la ligne", "**Q4 :**\noui"],
     ["`**Q4**` puis la réponse à la ligne", "**Q4**\noui."],
     ["`> **Q4**` puis la réponse citée", "> **Q4**\n> oui."],
   ])("lit la forme %s", (_, line) => {
-    const settled = settledOf([agent("1", fixture("series-1.assistant.txt")), human("2", line)]);
+    const settled = sentAnswersOf([agent("1", fixture("series-1.assistant.txt")), human("2", line)]);
 
     expect(settled).toEqual([[4, expect.stringMatching(/^oui\.?$/)]]);
   });
 
   it("ne prend pas pour numéro une puce `* Qn` dans le texte d'une réponse", () => {
-    const settled = settledOf([
+    const settled = sentAnswersOf([
       agent("1", fixture("series-1.assistant.txt")),
       human("2", "> **Q1**\n\nvoilà :\n* Q3 me gêne aussi\n> **Q2**\n\nok"),
     ]);
@@ -990,217 +648,37 @@ describe("décisions réglées", () => {
     ]);
   });
 
-  it("laisse hors de Réglé une question sans ligne ou « en suspens », quelle que soit la casse", () => {
-    const settled = settledOf([
-      agent("816", fixture("series-3.assistant.txt")),
-      human("821", "Q17 : En suspens, j'y réfléchis\nQ18 : ok"),
-    ]);
-
-    expect(settled).toEqual([[18, "ok"]]);
-  });
-
-  it("garde les décisions réglées des séries précédentes, dans l'ordre", () => {
-    const settled = settledOf([
+  it("garde les réponses des séries précédentes, dans l'ordre des questions", () => {
+    const settled = sentAnswersOf([
       agent("816", fixture("series-3.assistant.txt")),
       human("821", fixture("answers-3.human.txt")),
       agent("927", fixture("series-4.assistant.txt")),
       human("932", fixture("answers-4.human.txt")),
     ]);
 
+    // series-4 repose Q19, restée sans réponse dans series-3 : la réponse vaut pour les deux.
     expect(settled).toEqual([
       [17, expect.stringMatching(/^sinon simplement plugin/)],
       [18, "ok"],
       [19, "ok"],
+      [19, "ok"],
     ]);
   });
 
-  it("ne lit pas de réponse dans un message de discussion, ni dans un message de l'agent", () => {
-    const series = agent("816", fixture("series-3.assistant.txt"));
-    const settled = settledOf([
-      series,
-      human("817", "Sur Q18, pas encore une réponse : \nQ18 : oui ?"),
-      agent("818", "Q18 : oui, je pense."),
-      human("819", "Q17 : oui"),
-    ]);
-
-    expect(settled).toEqual([[17, "oui"]]);
-  });
-
-  it("ne lit pas de réponse dans un message de discussion d'une question absente de la série", () => {
-    const settled = settledOf([
-      agent("816", fixture("series-3.assistant.txt")),
-      human("817", "Sur Q4, pas encore une réponse : \nQ18 : oui ?"),
-      human("819", "Q17 : oui"),
-    ]);
-
-    expect(settled).toEqual([[17, "oui"]]);
-  });
-
-  it("ne lit que le message de réponse de la série, pas les messages suivants", () => {
-    const settled = settledOf([agent("816", fixture("series-3.assistant.txt")), human("821", "Q17 : oui"), human("822", "Q18 : oui")]);
-
-    expect(settled).toEqual([[17, "oui"]]);
-  });
-
-  it("relit en réponses le message composé par « Envoyer la série »", () => {
+  it("relit comme les mêmes réponses le message composé par l'envoi", () => {
     const series = agent("816", fixture("series-3.assistant.txt"));
     const composed = readGrilling({
       messages: [series],
-      metadata: { "816": { Q17: { kind: "yes" }, Q19: { kind: "free", text: "Plugin,\ntout court." } } },
-    }).currentSeries!.answerMessage;
+      metadata: { "816": { Q17: { kind: "yes" }, Q18: { kind: "free", text: "en suspens" }, Q19: { kind: "free", text: "Plugin,\ntout court." } } },
+    }).currentSeries!.answerMessage!;
 
-    expect(settledOf([series, human("821", composed)])).toEqual([
+    expect(sentAnswersOf([series, human("821", composed)])).toEqual([
       [17, "oui"],
+      [18, "en suspens"],
       [19, "Plugin, tout court."],
     ]);
   });
 
-  it("règle les questions de toutes les séries réunies dans la série en cours, chacune sous sa série", () => {
-    // thr_ghjixak8c6 : Q1–Q4 puis Q5, réunies ; le message de réponse les règle ensemble.
-    const decisions = readGrilling({ messages: [agent("10", ghj1), agent("20", ghj2), human("30", "Q1 : oui\nQ5 : non")] })
-      .tab.flatMap((section) => (section.kind === "settled" ? section.decisions : []));
-
-    expect(decisions.map((d) => [d.seriesId, d.number, d.answer])).toEqual([
-      ["10", 1, "oui"],
-      ["20", 5, "non"],
-    ]);
-  });
-
-  it("ne règle que la question qui en remplace une dans la série en cours", () => {
-    // Q5 reprend le titre de Q3 et la remplace, à sa place : « Q3 » ne règle plus rien.
-    const reposed = ghj2.replace("**Construire ou installer**", "**Terme : Ticket ou Issue**");
-    const settled = settledOf([agent("10", ghj1), agent("20", reposed), human("30", "Q3 : oui\nQ5 : Issue")]);
-
-    expect(settled).toEqual([[5, "Issue"]]);
-  });
-});
-
-describe("revenir sur une décision réglée", () => {
-  const answered = [agent("816", fixture("series-3.assistant.txt")), human("821", fixture("answers-3.human.txt"))];
-  const settledOf = (messages: ThreadMessage[]) =>
-    readGrilling({ messages }).tab.flatMap((section) => (section.kind === "settled" ? section.decisions : []));
-
-  it("compose le message « Je reviens sur Qn : » suivi du texte du champ", () => {
-    expect(revisitMessage(18, "non, deux contextes")).toBe("Je reviens sur Q18 : non, deux contextes");
-  });
-
-  it("remplace la réponse par celle du message composé", () => {
-    const { number } = settledOf(answered)[1]!;
-
-    const settled = settledOf([...answered, agent("822", "Noté."), human("823", `Un mot d'abord.\n${revisitMessage(number, "non, deux contextes")}`)]);
-
-    expect(settled.map((d) => [d.number, d.answer])).toEqual([
-      [17, expect.stringMatching(/^sinon simplement plugin/)],
-      [18, "non, deux contextes"],
-    ]);
-  });
-
-  it("retire de Réglé la décision sur laquelle on revient « en suspens »", () => {
-    const settled = settledOf([...answered, human("823", "Je reviens sur Q18 : en suspens")]);
-
-    expect(settled.map((d) => d.number)).toEqual([17]);
-  });
-
-  it("remplace la réponse sans fermer la série en cours, avec un message fait de la seule ligne « Je reviens sur Qn »", () => {
-    const messages = [...answered, agent("927", fixture("series-4.assistant.txt")), human("930", "Je reviens sur Q18 : non")];
-    const view = readGrilling({ messages, metadata: { "927": { Q19: { kind: "yes" } } } });
-
-    expect(view.currentSeries?.seriesIds).toEqual(["927"]);
-    expect(view.currentSeries?.questions[0]?.unsentAnswer).toEqual({ kind: "yes" });
-    expect(settledOf(messages).map((d) => [d.number, d.answer])).toEqual([
-      [17, expect.stringMatching(/^sinon simplement plugin/)],
-      [18, "non"],
-    ]);
-  });
-
-  // series-4 ne pose que Q19 : la discussion de Q4 vise une question absente de la série en cours.
-  it.each([
-    ["présente dans", "Sur Q19, pas encore une réponse : pourquoi ?"],
-    ["absente de", "Sur Q4, pas encore une réponse : pourquoi ?"],
-  ])("remplace la réponse par une ligne d'un message de discussion d'une question %s la série en cours", (_, opening) => {
-    const messages = [...answered, agent("927", fixture("series-4.assistant.txt")), human("930", `${opening}\nJe reviens sur Q18 : non`)];
-
-    expect(readGrilling({ messages }).currentSeries).not.toBeNull();
-    expect(settledOf(messages).map((d) => [d.number, d.answer])).toEqual([
-      [17, expect.stringMatching(/^sinon simplement plugin/)],
-      [18, "non"],
-    ]);
-  });
-
-  it.each([
-    ["une question sans décision réglée", "Je reviens sur Q19 : oui"],
-    ["une ligne sans réponse", "Je reviens sur Q18 :"],
-    ["une mention en milieu de ligne", "Bon, je reviens sur Q18 : non"],
-  ])("ignore %s", (_, text) => {
-    expect(settledOf([...answered, human("823", text)])).toEqual(settledOf(answered));
-  });
-});
-
-describe("question reposée", () => {
-  const retitled = (text: string) => text.replace("Les termes du glossaire de Plugin", "Les termes du glossaire de Flux");
-
-  it("remplace une question sans décision réglée qui porte le même titre", () => {
-    const view = readGrilling({
-      messages: [
-        agent("816", fixture("series-3.assistant.txt")),
-        human("821", fixture("answers-3.human.txt")),
-        agent("927", retitled(fixture("series-4.assistant.txt"))),
-      ],
-    });
-
-    expect(view.series.map((s) => [s.id, s.questions.map((q) => q.number)])).toEqual([
-      ["816", [17, 18]],
-      ["927", [19]],
-    ]);
-  });
-
-  it("ne remplace pas une question d'un autre titre", () => {
-    const view = readGrilling({
-      messages: [
-        agent("816", fixture("series-3.assistant.txt")),
-        human("821", "Q19 : ok"),
-        agent("927", retitled(fixture("series-4.assistant.txt"))),
-        human("932", "Q19 : ok"),
-        agent("1000", fixture("series-4.assistant.txt")),
-      ],
-    });
-
-    expect(view.series.map((s) => s.questions.map((q) => q.number))).toEqual([[17, 18], [19], [19]]);
-  });
-
-  // thr_kpb73z8jdp, tel quel (series-thr_kpb73z8jdp.assistant.txt en est une version abrégée) : « Je ne comprend pas »
-  // à Q3, que l'agent repose sous le même titre avec Q4.
-  const kpb = [
-    agent("1", fixture("series-thr_kpb73z8jdp-1.assistant.txt")),
-    human("2", "Q1 : oui\nQ2 : oui\nQ3 : Je ne comprend pas"),
-    agent("3", fixture("series-thr_kpb73z8jdp-2.assistant.txt")),
-  ];
-  const settledOf = (messages: ThreadMessage[]) =>
-    readGrilling({ messages }).tab.flatMap((s) => (s.kind === "settled" ? s.decisions : []));
-
-  it("remplace une décision réglée que l'agent repose sous le même titre, et la retire de Réglé", () => {
-    const view = readGrilling({ messages: kpb });
-
-    expect(view.series.map((s) => [s.id, s.questions.map((q) => q.number)])).toEqual([
-      ["1", [1, 2]],
-      ["3", [3, 4]],
-    ]);
-    expect(settledOf(kpb).map((d) => [d.seriesId, d.number, d.answer])).toEqual([
-      ["1", 1, "oui"],
-      ["1", 2, "oui"],
-    ]);
-  });
-
-  it("ne garde dans Réglé qu'une décision par question une fois la question reposée répondue", () => {
-    const settled = settledOf([...kpb, human("4", "Q3 : oui\nQ4 : oui")]);
-
-    expect(settled.map((d) => [d.seriesId, d.number, d.answer])).toEqual([
-      ["1", 1, "oui"],
-      ["1", 2, "oui"],
-      ["3", 3, "oui"],
-      ["3", 4, "oui"],
-    ]);
-  });
 });
 
 describe("sections de l'onglet", () => {
@@ -1208,10 +686,10 @@ describe("sections de l'onglet", () => {
     expect(readGrilling({ messages: [human("1", "Bonjour")] }).tab).toEqual([]);
   });
 
-  it("masque Réglé sans décision réglée et Série en cours sans série en cours", () => {
-    const view = readGrilling({ messages: [agent("816", fixture("series-3.assistant.txt")), human("821", "Q17 : en suspens")] });
+  it("masque Réglé sans réponse envoyée", () => {
+    const view = readGrilling({ messages: [agent("816", fixture("series-3.assistant.txt")), human("821", "Je réfléchis.")] });
 
-    expect(view.tab).toEqual([]);
+    expect(view.tab.map((section) => section.kind)).toEqual(["currentSeries"]);
   });
 
   it("montre Série en cours après Réglé, avec la réponse non envoyée", () => {
@@ -1226,8 +704,8 @@ describe("sections de l'onglet", () => {
 
     expect(view.tab.map((section) => section.kind)).toEqual(["settled", "currentSeries"]);
     const current = view.tab[1]!;
-    expect(current.kind === "currentSeries" && current.questions.map((q) => [q.number, q.unsentAnswer])).toEqual([
-      [19, { kind: "free", text: "Plugin" }],
+    expect(current.kind === "currentSeries" && current.questions.map((q) => [q.number, q.answerState])).toEqual([
+      [19, { kind: "unsent", unsentAnswer: { kind: "free", text: "Plugin" } }],
     ]);
   });
 
@@ -1239,10 +717,10 @@ describe("sections de l'onglet", () => {
 
     expect(view.tab.map((section) => section.kind)).toEqual(["currentSeries"]);
     const current = view.tab[0]!;
-    expect(current.kind === "currentSeries" && current.questions.map((q) => [q.number, q.unsentAnswer])).toEqual([
-      [17, null],
-      [18, { kind: "yes" }],
-      [19, null],
+    expect(current.kind === "currentSeries" && current.questions.map((q) => [q.number, q.answerState.kind])).toEqual([
+      [17, "none"],
+      [18, "unsent"],
+      [19, "none"],
     ]);
   });
 });
@@ -1257,13 +735,14 @@ describe("fichier d'état", () => {
       { name: "Palier", definition: "Une étape du branchement.", status: "discussed" },
     ],
     adrs: [{ title: "Le plugin se branche par ses instructions", summary: "Sans outil ni changement du framework." }],
-    suggestedSubQuestions: { Q18: ["Pourquoi un seul contexte ?"], Q99: ["Hors série"] },
+    // Un ancien fichier porte encore des sous-questions suggérées, que le lecteur ne connaît plus.
+    suggestedSubQuestions: { Q18: ["Pourquoi un seul contexte ?"] },
   });
   /** Les sections de l'onglet tirées du fichier d'état, sans Série en cours, qui accompagne toujours `series`. */
   const stateFileSections = (view: GrillingView) =>
     view.tab.filter((section) => ["pending", "terms", "adrs"].includes(section.kind));
 
-  it("ajoute En attente, Termes et ADR, dans cet ordre, après les sections du transcript", () => {
+  it("ajoute En attente, Termes et ADR d'un ancien fichier, dans cet ordre, après les sections du transcript", () => {
     const view = readGrilling({ messages: [series], metadata: { "816": { Q17: { kind: "yes" } } }, stateFileContent });
 
     expect(view.tab).toEqual([
@@ -1303,67 +782,13 @@ describe("fichier d'état", () => {
     const view = readGrilling({ messages: [series], stateFileContent: file });
 
     expect(stateFileSections(view)).toEqual([]);
-    expect(view.currentSeries?.questions.every((q) => q.suggestedSubQuestions.length === 0)).toBe(true);
-  });
-
-  it("rattache les sous-questions suggérées à leur question de la série en cours, et ignore les autres", () => {
-    const view = readGrilling({ messages: [series], stateFileContent });
-
-    expect(view.currentSeries?.questions.map((q) => [q.number, q.suggestedSubQuestions])).toEqual([
-      [17, []],
-      [
-        18,
-        [{ text: "Pourquoi un seul contexte ?", message: "Sur Q18, pas encore une réponse : Pourquoi un seul contexte ?" }],
-      ],
-      [19, []],
-    ]);
-  });
-
-  it("relit en message de discussion de sa question le message d'une sous-question suggérée", () => {
-    const suggested = readGrilling({ messages: [series], stateFileContent }).currentSeries!.questions[1]!.suggestedSubQuestions[0]!;
-    const view = readGrilling({ messages: [series, human("817", suggested.message), agent("818", "Parce que…")], stateFileContent });
-
-    expect(view.currentSeries?.seriesIds).toEqual(["816"]);
-    expect(view.currentSeries?.questions[1]!.discussion).toEqual([
-      said.human("817", "Pourquoi un seul contexte ?"),
-      said.agent("818", "Parce que…"),
-    ]);
-  });
-
-  it("ne propose plus une sous-question suggérée déjà partie dans la discussion de sa question", () => {
-    const suggested = readGrilling({ messages: [series], stateFileContent }).currentSeries!.questions[1]!.suggestedSubQuestions[0]!;
-    const view = readGrilling({ messages: [series, human("817", suggested.message), agent("818", "Parce que…")], stateFileContent });
-
-    expect(view.currentSeries?.questions[1]!.suggestedSubQuestions).toEqual([]);
-  });
-
-  it("donne ses sous-questions à une question d'une série réunie, et les filtre par sa discussion", () => {
-    // thr_ghjixak8c6 : Q5 vient de la seconde série réunie dans la série en cours.
-    const file = JSON.stringify({ version: 1, suggestedSubQuestions: { Q5: ["Et la CLI ?", "Et l'API ?"] } });
-    const merged = [agent("10", ghj1), agent("20", ghj2)];
-    const discussed = [...merged, human("30", "Sur Q5, pas encore une réponse : Et la CLI ?")];
-
-    const q5 = (messages: ThreadMessage[]) =>
-      readGrilling({ messages, stateFileContent: file }).currentSeries?.questions.find((q) => q.number === 5);
-    expect(q5(merged)?.suggestedSubQuestions.map((s) => s.text)).toEqual(["Et la CLI ?", "Et l'API ?"]);
-    expect(q5(discussed)?.suggestedSubQuestions.map((s) => s.text)).toEqual(["Et l'API ?"]);
-  });
-
-  it("filtre les sous-questions d'une question reposée sous un autre numéro par la discussion qu'elle garde", () => {
-    // Q5 reprend le titre de Q3 et la remplace, avec sa discussion : la sous-question déjà partie n'est plus proposée.
-    const file = JSON.stringify({ version: 1, suggestedSubQuestions: { Q5: ["Et GitLab ?", "Et Jira ?"] } });
-    const reposed = ghj2.replace("**Construire ou installer**", "**Terme : Ticket ou Issue**");
-    const messages = [agent("10", ghj1), human("11", "Sur Q3, pas encore une réponse : Et GitLab ?"), agent("20", reposed)];
-
-    const q5 = readGrilling({ messages, stateFileContent: file }).currentSeries?.questions.find((q) => q.number === 5);
-    expect(q5?.suggestedSubQuestions.map((s) => s.text)).toEqual(["Et Jira ?"]);
   });
 
   it("décrit son schéma en JSON Schema, la version seule requise", () => {
     const schema = JSON.parse(stateFileSchemaText);
 
     expect(schema.properties.version).toMatchObject({ const: 1 });
-    expect(Object.keys(schema.properties)).toEqual(["version", "pending", "terms", "adrs", "suggestedSubQuestions"]);
+    expect(Object.keys(schema.properties)).toEqual(["version", "pending", "terms", "adrs"]);
     expect(schema.required).toEqual(["version"]);
   });
 });

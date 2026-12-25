@@ -67,13 +67,13 @@ describe("réponses non envoyées", () => {
     return harness;
   }
 
-  it("efface à l'envoi les réponses de toutes les séries réunies dans la série en cours, et elles seules", async () => {
+  it("efface à l'envoi les réponses de la série envoyée, et elles seules", async () => {
     const metadata: Record<string, unknown> = { "333": { Q1: { kind: "yes" } } };
     const harness = await loaded(metadata);
     await harness.callRpc("saveAnswer", { threadId: "t", seriesId: "816", number: 17, answer: { kind: "yes" } });
-    await harness.callRpc("saveAnswer", { threadId: "t", seriesId: "817", number: 20, answer: { kind: "free", text: "non" } });
+    await harness.callRpc("saveAnswer", { threadId: "t", seriesId: "816", number: 18, answer: { kind: "free", text: "non" } });
 
-    await harness.callRpc("clearSeries", { threadId: "t", seriesIds: ["816", "817"] });
+    await harness.callRpc("clearSeries", { threadId: "t", seriesId: "816" });
 
     expect(metadata).toEqual({ "333": { Q1: { kind: "yes" } } });
   });
@@ -104,7 +104,6 @@ describe("la vue dit si l'agent travaille", () => {
 
 describe("série en cours pendant le travail d'un sous-agent", () => {
   const series = "❓ **Q1** - **Ordre** : on grille avant #12 ?\n➡️ Oui.";
-  const discussion = "Sur Q1, pas encore une réponse : pourquoi avant ?";
   type TurnEvent = { type: string; data?: { state: string } };
 
   /** La vue d'un thread claude-code au statut `status`, dont le timeline est `rows` et le dernier événement de tour `lastTurnEvent`. */
@@ -131,11 +130,11 @@ describe("série en cours pendant le travail d'un sous-agent", () => {
     return (await harness.callRpc("getView", { threadId: "t" })) as GrillingView;
   }
   const seriesShown = async (status: string, lastTurnEvent: TurnEvent | null | "échec") =>
-    (await viewOf(status, [human(1, "/grill-with-docs"), delegation(5, [tool(8)]), agent(10, series)], lastTurnEvent)).currentSeries?.seriesIds;
+    (await viewOf(status, [human(1, "/grill-with-docs"), delegation(5, [tool(8)]), agent(10, series)], lastTurnEvent)).currentSeries?.seriesId;
   const mainRun = (state: string) => ({ type: "turn/mainRun/updated", data: { state } });
 
   it("montre la série, dernier élément du thread, dès que l'agent s'arrête pendant qu'un sous-agent travaille", async () => {
-    expect(await seriesShown("active", mainRun("idle"))).toEqual(["10"]);
+    expect(await seriesShown("active", mainRun("idle"))).toBe("10");
   });
 
   it("dit encore que l'agent travaille une fois qu'il s'est arrêté, tant qu'un sous-agent travaille", async () => {
@@ -158,15 +157,6 @@ describe("série en cours pendant le travail d'un sous-agent", () => {
   });
 
   it("la montre une fois que le thread ne travaille plus", async () => {
-    expect(await seriesShown("idle", { type: "turn/started" })).toEqual(["10"]);
-  });
-
-  it("entre dans la discussion la réponse de l'agent qui s'est arrêté pendant qu'un sous-agent travaille", async () => {
-    const rows = [agent(10, series), human(20, discussion), delegation(25, [tool(28)]), agent(30, "Parce que #12 en dépend.")];
-
-    const question = (await viewOf("active", rows, mainRun("idle"))).currentSeries?.questions[0];
-
-    expect(question?.discussion.at(-1)).toMatchObject({ id: "30", text: "Parce que #12 en dépend." });
-    expect(question?.agentReplying).toBe(false);
+    expect(await seriesShown("idle", { type: "turn/started" })).toBe("10");
   });
 });

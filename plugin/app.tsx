@@ -1,14 +1,11 @@
 // L'app du plugin Grilling : la série en cours, en bannière d'une ligne au-dessus du composer, et l'onglet Grilling du panneau
 // du thread, où s'ouvre l'écran de la question.
-// Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer. Elle ne fait
-// que les mettre en forme, jusqu'au diff des deux versions d'une question reposée.
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+// Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
+import { useCallback, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
-import { createTwoFilesPatch } from "diff";
 import {
   Markdown,
   definePluginApp,
-  experimental_Diff as Diff,
   useBbContext,
   useComposer,
   useRealtime,
@@ -25,19 +22,15 @@ import {
 } from "./question-tab";
 import type { rpcContract } from "./server";
 import {
-  discussionMessage,
-  questionFor,
   questionKey,
-  revisitMessage,
   type Adr,
   type Answer,
+  type AnswerState,
   type CurrentSeries,
   type CurrentSeriesQuestion,
-  type DiscussionEntry,
   type GrillingView,
   type PendingQuestion,
   type SettledDecision,
-  type SuggestedSubQuestion,
   type Term,
 } from "./grilling/reader";
 import { Button } from "@/components/ui/button";
@@ -64,49 +57,45 @@ function useGrillingView(threadId: string | null) {
   return { view, refetch };
 }
 
-/** Une réponse à `question`, en clair : un choix y a son étiquette et son texte. */
-function answerText(question: CurrentSeriesQuestion, answer: Answer): string {
-  switch (answer.kind) {
+/** La réponse à `question`, en clair : une réponse envoyée y est telle quelle, un choix y a son étiquette et son texte. */
+function answerText({ choices, answerState }: CurrentSeriesQuestion): string {
+  if (answerState.kind === "none") return "sans réponse";
+  if (answerState.kind === "sent") return answerState.sentAnswer;
+  const { unsentAnswer } = answerState;
+  switch (unsentAnswer.kind) {
     case "yes":
       return "Oui";
     case "choice":
-      return `${answer.label} · ${question.choices.find((choice) => choice.label === answer.label)?.text}`;
+      return `${unsentAnswer.label} · ${choices.find((choice) => choice.label === unsentAnswer.label)?.text}`;
     case "free":
-      return answer.text;
+      return unsentAnswer.text;
   }
 }
 
-/** Envoie `text` tel quel par le composer, puis `after` une fois le message parti ; `sending` dure jusque-là. */
-function useSubmit() {
+const unsentAnswerOf = (answerState: AnswerState) => (answerState.kind === "unsent" ? answerState.unsentAnswer : null);
+
+/**
+ * L'envoi de la série, que partagent la bannière et l'écran : le message de réponse, tel quel par le composer, puis
+ * l'effacement des réponses non envoyées de la série, puis `after` ; `sending` dure jusque-là.
+ */
+function useSeriesSubmit() {
+  const rpc = useRpc<typeof rpcContract>();
   const composer = useComposer();
   const [sending, setSending] = useState(false);
-  const submit = async (text: string, after?: () => Promise<unknown>) => {
+  const sendSeries = async (threadId: string, { seriesId, answerMessage }: CurrentSeries, after?: () => void) => {
+    if (answerMessage === null) return;
     setSending(true);
     try {
-      await sendText(composer, text);
-      await after?.();
+      await sendText(composer, answerMessage);
+      await rpc.call("clearSeries", { threadId, seriesId });
+      after?.();
     } catch (cause) {
       reportError(cause);
     } finally {
       setSending(false);
     }
   };
-  return { sending, submit };
-}
-
-/**
- * L'envoi de la série, que partagent la bannière et l'écran : le message de réponse, puis l'effacement des réponses non
- * envoyées de la série en cours, puis `after`. Les autres envois passent par le même `submit` : un seul à la fois.
- */
-function useSeriesSubmit() {
-  const rpc = useRpc<typeof rpcContract>();
-  const submitter = useSubmit();
-  const sendSeries = (threadId: string, series: CurrentSeries, after?: () => void) =>
-    submitter.submit(series.answerMessage, async () => {
-      await rpc.call("clearSeries", { threadId, seriesIds: series.seriesIds });
-      after?.();
-    });
-  return { ...submitter, sendSeries };
+  return { sending, sendSeries };
 }
 
 /** Enregistre la réponse non envoyée d'une question, puis `after` avec le numéro de la question qu'ouvre une réponse. */
@@ -133,7 +122,7 @@ function SeriesBanner() {
   const toOpen = series.questions.find((q) => q.number === series.openedFromBanner);
 
   return (
-    // Sur téléphone, un libellé court tient la ligne ; la confirmation d'envoi, plus longue, passe à la ligne.
+    // Sur téléphone, un libellé court tient la ligne.
     <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
       <Button
         type="button"
@@ -145,7 +134,7 @@ function SeriesBanner() {
         <span className="md:hidden">Questions</span>
         <span className="hidden md:inline">Voir les questions</span>
       </Button>
-      <SendSeriesButton series={series} sending={sending} onSend={() => void sendSeries(threadId, series)} size="sm" />
+      <SendSeriesButton series={series} sending={sending} onSend={() => void sendSeries(threadId, series)} />
     </div>
   );
 }
@@ -167,172 +156,48 @@ function SeriesNav({
           type="button"
           onClick={() => onSelect(q.number)}
           aria-current={q.number === current ? "true" : undefined}
-          aria-label={`${questionKey(q.number)} ${q.title}, ${q.unsentAnswer === null ? "sans réponse" : "répondue"}`}
+          aria-label={`${questionKey(q.number)} ${q.title}, ${q.answerState.kind === "none" ? "sans réponse" : "répondue"}`}
           className={cn(
             "truncate rounded-full border px-2.5 py-0.5 text-left text-xs md:max-w-56",
             q.number === current ? "border-primary" : "border-border",
-            q.unsentAnswer === null
+            q.answerState.kind === "none"
               ? q.number === current
                 ? "text-foreground"
                 : "text-muted-foreground"
               : "bg-primary/10 text-primary",
           )}
         >
-          {q.unsentAnswer === null ? "○" : "✓"} {questionKey(q.number)} {q.title}
+          {q.answerState.kind === "none" ? "○" : "✓"} {questionKey(q.number)} {q.title}
         </button>
       ))}
     </nav>
   );
 }
 
-/** L'encadré de la recommandation d'une question reposée, ou de son diff. */
-function RecommendationBox({ children }: { children: ReactNode }) {
-  return (
-    <blockquote className="rounded-r-md border-l-2 border-primary bg-primary/10 py-1.5 pr-2 pl-3">{children}</blockquote>
-  );
-}
-
 /**
- * Un champ d'une question reposée : tel quel s'il n'a pas changé, sinon son diff avec la version remplacée, entier, rendu
- * par le visualiseur de diff de bb, qui surligne les mots changés dans les lignes.
- */
-function FieldDiff({
-  name,
-  before,
-  after,
-  render,
-}: {
-  name: string;
-  before: string;
-  after: string;
-  render: (text: string) => ReactNode;
-}) {
-  if (before === after) return render(after);
-  // Le chemin ne désigne aucun fichier : il nomme le champ et donne au visualiseur sa langue, le Markdown.
-  const path = `${name}.md`;
-  // Le saut de ligne final évite « \ No newline at end of file » ; un contexte infini garde le champ entier.
-  const patch = createTwoFilesPatch(path, path, `${before}\n`, `${after}\n`, "", "", { context: Infinity });
-  return <Diff patch={patch} path={path} overflow="wrap" showLineNumbers={false} />;
-}
-
-/**
- * Le titre et le corps de la question, sa recommandation quand aucune card ne la porte, et sa réponse non envoyée quand
- * elle est libre : les cards montrent les autres.
+ * Le titre et le corps de la question, sa recommandation quand aucune card ne la porte, et sa réponse quand elle est
+ * envoyée ou libre : les cards montrent les autres.
  */
 function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
+  const { answerState } = question;
+  const sent = answerState.kind === "sent";
+  // Une fois la réponse envoyée, plus de cards : les choix se lisent dans le corps.
+  const body = sent ? question.body : question.bodyBeforeChoices;
   return (
     <section aria-label={questionKey(question.number)} className="flex flex-col gap-2">
       <h3 className="font-semibold">
         {questionKey(question.number)} · {question.title}
       </h3>
-      {question.bodyBeforeChoices !== "" && <Markdown content={question.bodyBeforeChoices} />}
-      {question.choices.length > 0 && question.recommendedChoiceLabel === null && (
+      {body !== "" && <Markdown content={body} />}
+      {(sent || (question.choices.length > 0 && question.recommendedChoiceLabel === null)) && (
         <Markdown content={`➡️ ${question.recommendation}`} />
       )}
-      {question.unsentAnswer?.kind === "free" && (
+      {(sent || unsentAnswerOf(answerState)?.kind === "free") && (
         <p className="text-muted-foreground">
-          Ta réponse : <span className="text-foreground">{question.unsentAnswer.text}</span>
+          Ta réponse : <span className="whitespace-pre-line text-foreground">{answerText(question)}</span>
         </p>
       )}
     </section>
-  );
-}
-
-/** Une série qui repose la question discutée : son texte autour, et le diff de chaque champ changé. */
-function AskingAgainEntry({ entry }: { entry: Extract<DiscussionEntry, { kind: "askingAgain" }> }) {
-  const { replaced, askedAgain } = entry;
-  return (
-    <>
-      {entry.textBefore !== "" && <Markdown content={entry.textBefore} />}
-      <div className="my-2 flex flex-col gap-2 rounded-md border border-border p-2">
-        <span className="text-xs font-medium text-muted-foreground">{questionKey(entry.number)} reposée</span>
-        <FieldDiff
-          name="titre"
-          before={replaced.title}
-          after={askedAgain.title}
-          render={(title) => <h4 className="font-semibold">{title}</h4>}
-        />
-        <FieldDiff name="corps" before={replaced.body} after={askedAgain.body} render={(body) => <Markdown content={body} />} />
-        <RecommendationBox>
-          <FieldDiff
-            name="recommandation"
-            before={replaced.recommendation}
-            after={askedAgain.recommendation}
-            render={(recommendation) => <Markdown content={`➡️ ${recommendation}`} />}
-          />
-        </RecommendationBox>
-      </div>
-      {entry.textAfter !== "" && <Markdown content={entry.textAfter} />}
-    </>
-  );
-}
-
-/**
- * La discussion de la question, dans l'ordre : les messages de discussion de l'humain et les réponses de l'agent, puis
- * « L'agent répond… » tant que l'agent n'a pas répondu au dernier (D7). Chaque entrée porte son auteur : un message, ou
- * une série de l'agent qui repose la question, montrée avec son texte autour et le diff de chaque champ changé.
- */
-function Discussion({ question }: { question: CurrentSeriesQuestion }) {
-  const [open, setOpen] = useState(true);
-  if (question.discussion.length === 0) return null;
-  return (
-    <section aria-label={`Discussion de ${questionKey(question.number)}`} className="flex flex-col gap-2">
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span className="h-px flex-1 bg-border" />
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
-          className="shrink-0 py-1 hover:text-foreground"
-        >
-          {open ? "Masquer la discussion" : `Afficher la discussion (${question.discussion.length})`}
-        </button>
-        <span className="h-px flex-1 bg-border" />
-      </div>
-      {open &&
-        question.discussion.map((entry) => (
-          <div key={entry.id} className={entry.author === "human" ? "text-muted-foreground" : undefined}>
-            <span className="text-xs font-medium">{entry.author === "human" ? "Toi" : "Agent"}</span>
-            {entry.kind === "message" ? <Markdown content={entry.text} /> : <AskingAgainEntry entry={entry} />}
-          </div>
-        ))}
-      {question.agentReplying && (
-        <p role="status" className="animate-pulse text-xs text-muted-foreground">
-          L'agent répond…
-        </p>
-      )}
-    </section>
-  );
-}
-
-/** Les sous-questions suggérées : en choisir une envoie le message de discussion que donne la vue (D17). */
-function SuggestedSubQuestions({
-  question,
-  disabled,
-  onChoose,
-}: {
-  question: CurrentSeriesQuestion;
-  disabled: boolean;
-  onChoose: (suggested: SuggestedSubQuestion) => void;
-}) {
-  if (question.suggestedSubQuestions.length === 0) return null;
-  return (
-    <ul aria-label={`Sous-questions suggérées pour ${questionKey(question.number)}`} className="flex flex-wrap gap-1.5">
-      {question.suggestedSubQuestions.map((suggested) => (
-        <li key={suggested.text}>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={disabled}
-            onClick={() => onChoose(suggested)}
-            className="h-auto whitespace-normal py-1 text-left"
-          >
-            {suggested.text}
-          </Button>
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -404,7 +269,8 @@ function AnswerCard({
 
 /** Les réponses proposées à la question : une card par choix, ou « Oui », qui accepte la recommandation d'une question sans choix. */
 function AnswerCards({ question, onAnswer }: { question: CurrentSeriesQuestion; onAnswer: (answer: Answer) => void }) {
-  const { choices, recommendedChoiceLabel, recommendationReason, unsentAnswer } = question;
+  const { choices, recommendedChoiceLabel, recommendationReason } = question;
+  const unsentAnswer = unsentAnswerOf(question.answerState);
   return (
     <div
       role="radiogroup"
@@ -456,72 +322,38 @@ function FreeAnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestio
   );
 }
 
-/**
- * « Envoyer la série », qui indique combien de questions ont une réponse. Quand certaines n'en ont pas, il demande
- * d'abord confirmation à sa place : elles partiront « en suspens ».
- */
+/** « Envoyer la série », qui indique combien de questions ont une réponse, et n'est actif qu'une fois toutes répondues. */
 function SendSeriesButton({
   series,
   sending,
   onSend,
-  size,
   className,
 }: {
   series: CurrentSeries;
   sending: boolean;
   onSend: () => void;
-  size?: "sm";
   className?: string;
 }) {
-  const [confirming, setConfirming] = useState(false);
-  const unanswered = series.questions.length - series.answeredCount;
-  if (confirming)
-    return (
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <span className="text-xs text-muted-foreground">
-          {unanswered === 1 ? "1 question partira" : `${unanswered} questions partiront`} « en suspens ».
-        </span>
-        <Button
-          type="button"
-          size={size}
-          disabled={sending}
-          onClick={() => {
-            setConfirming(false);
-            onSend();
-          }}
-        >
-          Envoyer quand même
-        </Button>
-        <Button type="button" size={size} variant="ghost" onClick={() => setConfirming(false)}>
-          Annuler
-        </Button>
-      </div>
-    );
   return (
-    <Button
-      type="button"
-      size={size}
-      className={className}
-      disabled={!series.canSend || sending}
-      onClick={() => (unanswered === 0 ? onSend() : setConfirming(true))}
-    >
+    <Button type="button" size="sm" className={className} disabled={series.answerMessage === null || sending} onClick={onSend}>
       Envoyer la série ({series.answeredCount}/{series.questions.length})
     </Button>
   );
 }
 
 /**
- * L'onglet Grilling : l'écran de la question qu'il cible, ou de celle qui la remplace, tant qu'elle est dans la série en
- * cours ; sinon une section par entrée de `view.tab`, dans son ordre, le lecteur ayant déjà retiré les vides.
+ * L'onglet Grilling : l'écran de la question qu'il cible, tant qu'elle est dans la série en cours ; sinon une section
+ * par entrée de `view.tab`, dans son ordre, le lecteur ayant déjà retiré les vides.
  */
 function GrillingTab({ threadId }: { threadId: string }) {
   const { view, refetch } = useGrillingView(threadId);
   const targeted = useQuestionTarget();
   const series = view?.currentSeries;
-  // Une question reposée remplace celle que l'écran montrait : l'écran la suit.
-  const question = targeted && series ? questionFor(series, targeted.target) : undefined;
+  const question = series?.questions.find(
+    (q) => q.seriesId === targeted?.target.seriesId && q.number === targeted.target.number,
+  );
   if (targeted && series && question) {
-    // La clé remonte l'écran à chaque question : sa réponse libre et ses champs repartent vides.
+    // La clé remonte l'écran à chaque question : le champ de sa réponse libre repart vide.
     return (
       <QuestionScreen
         key={`${question.seriesId}/${question.number}`}
@@ -556,7 +388,8 @@ function GrillingTab({ threadId }: { threadId: string }) {
 
 /**
  * L'écran de la question, dans l'onglet : les puces de la série en cours, tout ce que la question porte, de quoi lui
- * répondre et envoyer la série, et sa discussion. L'écran suit la cible de l'onglet : une puce ou une réponse la change.
+ * répondre tant que sa réponse n'est pas envoyée, et envoyer la série. L'écran suit la cible de l'onglet : une puce ou une
+ * réponse la change.
  */
 function QuestionScreen({
   threadId,
@@ -577,7 +410,6 @@ function QuestionScreen({
   const openQuestion = useOpenQuestion();
   const overThread = usePanelOverThread();
   const closePanelOverThread = useClosePanelOverThread();
-  const top = useRef<HTMLDivElement>(null);
   const open = (number: number) => {
     const target = series.questions.find((q) => q.number === number);
     if (target) openQuestion(target);
@@ -597,9 +429,8 @@ function QuestionScreen({
       onBack();
     });
 
-  // Discuter laisse le panneau ouvert, sur téléphone aussi : la réponse de l'agent arrive dans la discussion.
   return (
-    <div ref={top} className="flex flex-col gap-3 text-sm">
+    <div className="flex flex-col gap-3 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           ← Retour aux sections
@@ -633,144 +464,36 @@ function QuestionScreen({
             series={series}
             sending={submitter.sending}
             onSend={() => void send()}
-            size="sm"
             className={overThread ? "w-full" : undefined}
           />
         </div>
       </div>
       <SeriesNav series={series} current={question.number} onSelect={open} />
       <QuestionCard question={question} />
-      <AnswerCards question={question} onAnswer={giveAnswer} />
-      <FreeAnswerForm question={question} onAnswer={giveAnswer} />
-      <Discussion question={question} />
-      <SuggestedSubQuestions
-        question={question}
-        disabled={submitter.sending}
-        onChoose={(suggested) => void submitter.submit(suggested.message)}
-      />
-      <MessageForm
-        submitter={submitter}
-        label={`Discuter de ${questionKey(question.number)}`}
-        placeholder="Discuter de la question…"
-        compose={(text) => discussionMessage(question.number, text)}
-      />
-      {/* Une longue discussion éloigne la question et sa réponse : ce bouton y ramène. */}
-      {question.discussion.length > 0 && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="self-center"
-          onClick={() => top.current?.scrollIntoView({ block: "start", behavior: "smooth" })}
-        >
-          ↑ Remonter à la question
-        </Button>
+      {question.answerState.kind !== "sent" && (
+        <>
+          <AnswerCards question={question} onAnswer={giveAnswer} />
+          <FreeAnswerForm question={question} onAnswer={giveAnswer} />
+        </>
       )}
     </div>
   );
 }
 
-/** Réglé : choisir une décision ouvre sous elle le champ d'un retour sur cette décision (D10). */
+/** Réglé : chaque décision réglée et sa réponse. */
 function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
-  const [openKey, setOpenKey] = useState<string | null>(null);
   return (
     <TabSectionList title="Réglé">
-      {decisions.map((decision) => {
-        const key = `${decision.seriesId}/${decision.number}`;
-        return (
-          <li key={key}>
-            <button
-              type="button"
-              onClick={() => setOpenKey(openKey === key ? null : key)}
-              aria-expanded={openKey === key}
-              title={`Revenir sur ${questionKey(decision.number)}`}
-              className="w-full rounded-md px-2 py-1 text-left hover:bg-muted"
-            >
-              <TabEntry number={decision.number} title={decision.title} answer={decision.answer} />
-            </button>
-            {openKey === key && <RevisitForm number={decision.number} onSent={() => setOpenKey(null)} />}
-          </li>
-        );
-      })}
+      {decisions.map((decision) => (
+        <li key={`${decision.seriesId}/${decision.number}`} className="px-2 py-1">
+          <TabEntry number={decision.number} title={decision.title} answer={decision.answer} />
+        </li>
+      ))}
     </TabSectionList>
   );
 }
 
-/**
- * Le champ d'un retour sur la décision `number` : une fois le message parti, quand le panneau couvre le thread, il le
- * ferme pour lire la réponse dans le chat (D10).
- */
-function RevisitForm({ number, onSent }: { number: number; onSent: () => void }) {
-  const closePanelOverThread = useClosePanelOverThread();
-  // Le retrait aligne le champ sur le texte de la décision, dans la liste de Réglé.
-  return (
-    <div className="px-2 py-1">
-      <MessageForm
-        autoFocus
-        label={`Retour sur ${questionKey(number)}`}
-        placeholder="Ta nouvelle réponse…"
-        compose={(text) => revisitMessage(number, text)}
-        onSent={() => {
-          onSent();
-          closePanelOverThread();
-        }}
-      />
-    </div>
-  );
-}
-
-/**
- * Un champ dont l'envoi part comme un message ordinaire du thread, composé par la vue : il passe par le composer, qui
- * garde le brouillon de l'humain, puis se vide.
- */
-function MessageForm({
-  label,
-  placeholder,
-  compose,
-  onSent,
-  autoFocus = false,
-  submitter,
-}: {
-  label: string;
-  placeholder: string;
-  compose: (text: string) => string;
-  onSent?: () => void;
-  autoFocus?: boolean;
-  /** L'envoi partagé avec les autres envois de l'écran : deux envois à la fois se rendraient l'un l'autre comme brouillon. */
-  submitter?: ReturnType<typeof useSubmit>;
-}) {
-  const own = useSubmit();
-  const { sending, submit } = submitter ?? own;
-  const [text, setText] = useState("");
-  const empty = text.trim() === "";
-  return (
-    <form
-      className="flex items-center gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (empty) return;
-        void submit(compose(text), async () => {
-          setText("");
-          onSent?.();
-        });
-      }}
-    >
-      <Input
-        autoFocus={autoFocus}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        placeholder={placeholder}
-        className="min-w-0 flex-1"
-        aria-label={label}
-      />
-      <Button type="submit" size="sm" disabled={sending || empty}>
-        Envoyer
-      </Button>
-    </form>
-  );
-}
-
-/** Série en cours : chaque question, avec sa réponse non envoyée quand elle en a une ; la choisir ouvre son écran (D11). */
+/** Série en cours : chaque question, avec sa réponse, envoyée ou non, quand elle en a une ; la choisir ouvre son écran (D11). */
 function CurrentSeriesSection({ questions }: { questions: CurrentSeriesQuestion[] }) {
   const openQuestion = useOpenQuestion();
   return (
@@ -786,7 +509,7 @@ function CurrentSeriesSection({ questions }: { questions: CurrentSeriesQuestion[
               <TabEntry
                 number={question.number}
                 title={question.title}
-                answer={question.unsentAnswer === null ? "sans réponse" : answerText(question, question.unsentAnswer)}
+                answer={answerText(question)}
               />
             </span>
             <span aria-hidden="true" className="text-muted-foreground">
