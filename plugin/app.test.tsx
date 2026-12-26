@@ -478,6 +478,16 @@ describe("envoi en cours", () => {
     expect(states(tabSlot)).toEqual(["lue seule", "lue seule", "lue seule"]);
   });
 
+  it("se lit aussi dans la bannière réduite", async () => {
+    const { slot } = await renderQueued();
+    expect(slot.getAllByText("Envoi en cours…")).toHaveLength(1);
+
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+
+    expect(slot.getByText("Envoi en cours…")).toBeTruthy();
+    expect(slot.queryByText(/^Série en cours/)).toBeNull();
+  });
+
   it("replie la question rouverte avant l'envoi", async () => {
     const slot = await renderList(complete());
     fireEvent.click(toggle(slot, "Q18"));
@@ -571,6 +581,16 @@ describe("envoi refusé", () => {
     await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
     expect(slot.queryByRole("alert")).toBeNull();
     expect(slot.inspection.composer.text).toBe("mon brouillon");
+  });
+
+  it("se lit aussi dans la bannière réduite", async () => {
+    const slot = await renderList(complete(), blockedComposer().composer);
+    fireEvent.click(sendButton(slot));
+    await failure(slot);
+
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+
+    expect((await failure(slot)).textContent).toBe("L'envoi a échoué");
   });
 
   it("laisse ouvert le panneau qui couvre le thread", async () => {

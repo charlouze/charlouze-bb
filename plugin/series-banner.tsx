@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { CurrentSeries } from "./grilling/reader";
 import { useOpenGrillingTab, usePanelOverThread } from "./panel";
 import { QuestionList } from "./question-list";
+import { useSeriesSending } from "./series-sending";
 import { SeriesSubmit } from "./series-submit";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -20,7 +21,7 @@ export function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: s
       className={cn("flex flex-col gap-3 text-sm", expanded ? "max-h-[calc(100dvh-16rem)] p-[13px]" : "py-[9px] pr-[9px] pl-[13px]")}
     >
       <div className="flex shrink-0 items-center gap-2">
-        <CurrentSeriesStatus series={series} />
+        <CurrentSeriesStatus threadId={threadId} series={series} submitShown={expanded} />
         <Button
           type="button"
           size="sm"
@@ -43,10 +44,30 @@ export function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: s
   );
 }
 
-/** Où en est la série en cours, en une ligne : combien de ses questions ont une réponse. */
-export function CurrentSeriesStatus({ series: { answeredCount, questions } }: { series: CurrentSeries }) {
+/**
+ * Où en est la série en cours, en une ligne : combien de ses questions ont une réponse, ou l'envoi en cours ou échoué, quand
+ * `SeriesSubmit` n'est pas à l'écran pour le dire.
+ */
+export function CurrentSeriesStatus({
+  threadId,
+  series: { seriesId, answeredCount, questions },
+  submitShown = false,
+}: {
+  threadId: string;
+  series: CurrentSeries;
+  submitShown?: boolean;
+}) {
+  const sending = useSeriesSending(threadId, seriesId);
+  const className = "min-w-0 flex-1 truncate leading-(--text-sm--line-height)";
+  if (!submitShown && sending === "inProgress") return <span className={className}>Envoi en cours…</span>;
+  if (!submitShown && sending === "failed")
+    return (
+      <span role="alert" className={cn(className, "text-destructive-text")}>
+        L'envoi a échoué
+      </span>
+    );
   return (
-    <span className="min-w-0 flex-1 truncate leading-(--text-sm--line-height)">
+    <span className={className}>
       {`Série en cours · ${answeredCount} réponse${answeredCount > 1 ? "s" : ""} sur ${questions.length}`}
     </span>
   );
