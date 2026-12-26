@@ -150,6 +150,33 @@ const sentAnswersOf = (messages: ThreadMessage[]) => [
   ),
 ];
 
+describe("texte autour de la série en cours", () => {
+  const question = "❓ **Q1** - **Un titre** : le corps.\n\n➡️ Oui.";
+  const textsOf = (text: string) => {
+    const { textBefore, textAfter } = readGrilling({ messages: [agent("1", text)] }).currentSeries!;
+    return [textBefore, textAfter];
+  };
+
+  it("est celui d'une vraie série, avant sa première question et après sa dernière recommandation, sans les --- qui l'en séparent", () => {
+    expect(textsOf(fixture("series-3.assistant.txt"))).toEqual([
+      "Q15 : c'est noté, la série en cours survivra au rechargement.\n\nSur la discussion en side agent (Q10 et Q14), j'ai un avis, que je défends en Q18.",
+      "Pas encore vérifié : si bb sait dupliquer un thread avec son contexte, ce qui n'aurait d'importance que pour un futur bouton « Discuter à part ».",
+    ]);
+  });
+
+  it("suit la dernière recommandation après une simple ligne vide, et garde ses propres ---", () => {
+    expect(textsOf(`Un.\n\n---\n\nDeux.\n\n${question}\n\nTrois.\n\n---\n\nQuatre.`)).toEqual([
+      "Un.\n\n---\n\nDeux.",
+      "Trois.\n\n---\n\nQuatre.",
+    ]);
+  });
+
+  it("est vide quand le message n'a que ses questions, avec ou sans --- autour", () => {
+    expect(textsOf(question)).toEqual(["", ""]);
+    expect(textsOf(`---\n\n${question}\n\n---\n`)).toEqual(["", ""]);
+  });
+});
+
 describe("choix d'une question", () => {
   const questionsOf = (text: string) => readGrilling({ messages: [agent("1", text)] }).currentSeries!.questions;
   /** La seule question d'une série dont voici le corps et la recommandation. */

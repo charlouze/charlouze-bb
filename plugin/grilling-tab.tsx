@@ -1,5 +1,6 @@
 // L'onglet Grilling : le suivi, en lecture seule, et, quand le panneau couvre le thread, la série en cours, où l'on répond.
 import { useState } from "react";
+import { AgentMessage } from "./agent-message";
 import { useGrillingView } from "./grilling-view";
 import { questionKey, type Adr, type CurrentSeriesQuestion, type PendingQuestion, type SettledDecision, type Term } from "./grilling/reader";
 import { useClosePanelOverThread, usePanelOverThread } from "./panel";
@@ -20,11 +21,18 @@ export function GrillingTab({ threadId }: { threadId: string }) {
     <div className="flex h-full min-h-0 flex-1 flex-col text-sm">
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 pb-3">
         {answerable && (
-          <section aria-label="Série en cours" className="flex flex-col gap-2">
+          <section key={`${threadId}/${answerable.seriesId}`} aria-label="Série en cours" className="flex flex-col gap-2">
             <h3 className="py-1 leading-(--text-sm--line-height) font-semibold">
               En cours <span className="font-normal text-muted-foreground">{answerable.questions.length}</span>
             </h3>
-            <QuestionList threadId={threadId} series={answerable} refetch={refetch} onSavingChange={setSaving} />
+            <AgentMessage label="Message de l'agent" text={answerable.textBefore} />
+            <QuestionList
+              threadId={threadId}
+              series={answerable}
+              refetch={refetch}
+              onSavingChange={setSaving}
+            />
+            <AgentMessage label="Suite du message de l'agent" text={answerable.textAfter} />
           </section>
         )}
         {view?.tab.map((section) => {

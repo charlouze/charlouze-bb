@@ -26,9 +26,32 @@ function setWidth(device: "phone" | "desktop") {
   act(() => mediaListeners.forEach((listener) => listener()));
 }
 
+// Le nombre de lignes de tout texte, que jsdom ne sait pas mesurer : au-delà de trois, un texte réduit est coupé.
+let lineCount = 1;
+Object.defineProperty(Element.prototype, "scrollHeight", { configurable: true, get: () => lineCount });
+Object.defineProperty(Element.prototype, "clientHeight", { configurable: true, get: () => Math.min(lineCount, 3) });
+let resizeListeners: (() => void)[] = [];
+/** Comme dans un navigateur, l'observation d'un élément commence par une première mesure. */
+class FakeResizeObserver {
+  constructor(private onResize: () => void) {}
+  observe() {
+    resizeListeners.push(this.onResize);
+    this.onResize();
+  }
+  disconnect() {
+    resizeListeners = resizeListeners.filter((listener) => listener !== this.onResize);
+  }
+}
+function setLineCount(count: number) {
+  lineCount = count;
+  act(() => resizeListeners.forEach((listener) => listener()));
+}
+
 beforeEach(() => {
   // jsdom ne met rien en page.
   Element.prototype.scrollIntoView = () => {};
+  globalThis.ResizeObserver = FakeResizeObserver as never;
+  setLineCount(1);
   setWidth("desktop");
 });
 
@@ -502,5 +525,83 @@ describe("onglet Grilling", () => {
     expect(sendButton(slot)).toBeTruthy();
     setWidth("desktop");
     expect(slot.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("message de l'agent autour de la série", () => {
+  const before = /^Q15 : c'est noté/;
+  const after = /^Pas encore vérifié/;
+  /** L'onglet qui couvre le thread, une fois la série affichée. */
+  async function renderOverThread(server = fakeServer()) {
+    setWidth("phone");
+    const slot = renderTab(server);
+    await slot.findByRole("list", { name: "Questions de la série" });
+    // Laisse se faire la mesure des textes, qui suit le rendu.
+    await act(async () => {});
+    return slot;
+  }
+  const foldButtons = (slot: Slot) =>
+    slot.queryAllByRole("button", { name: /^(Lire la suite|Réduire)$/ }).map((button) => button.textContent);
+
+  it("montre le texte avant les questions, puis celui après, entiers et sans bouton quand ils sont courts", async () => {
+    const slot = await renderOverThread();
+
+    const follows = (a: HTMLElement, b: HTMLElement) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    const list = slot.getByRole("list", { name: "Questions de la série" });
+    expect(follows(slot.getByText("Message de l'agent"), slot.getByText(before))).toBe(true);
+    expect(follows(slot.getByText(before), list)).toBe(true);
+    expect(follows(list, slot.getByText("Suite du message de l'agent"))).toBe(true);
+    expect(follows(slot.getByText("Suite du message de l'agent"), slot.getByText(after))).toBe(true);
+    expect(foldButtons(slot)).toEqual([]);
+  });
+
+  it("n'affiche rien pour un texte absent", async () => {
+    const slot = await renderOverThread(fakeServer({ messages: [agent("5", "❓ **Q1** - **Seule** : Le corps.\n\n➡️ Oui.")] }));
+
+    expect(slot.queryByText(/message de l'agent/i)).toBeNull();
+  });
+
+  it("réduit un message long, le déplie et le replie à la demande, chacun pour lui", async () => {
+    setLineCount(4);
+    const slot = await renderOverThread();
+    expect(foldButtons(slot)).toEqual(["Lire la suite", "Lire la suite"]);
+
+    fireEvent.click(slot.getAllByRole("button", { name: "Lire la suite" })[0]!);
+    expect(foldButtons(slot)).toEqual(["Réduire", "Lire la suite"]);
+
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+    expect(foldButtons(slot)).toEqual(["Lire la suite", "Lire la suite"]);
+  });
+
+  it("garde son état quand une question reçoit sa réponse ou que la vue est relue", async () => {
+    setLineCount(4);
+    const slot = await renderOverThread();
+    fireEvent.click(slot.getAllByRole("button", { name: "Lire la suite" })[0]!);
+
+    fireEvent.click(slot.getByRole("radio", { name: /Oui/ }));
+    await waitFor(() => expect(states(slot)).toEqual(["repliée", "ouverte", "repliée"]));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
+
+    expect(foldButtons(slot)).toEqual(["Réduire", "Lire la suite"]);
+  });
+
+  it("se réduit quand la largeur ne lui laisse plus que trois lignes sur quatre", async () => {
+    const slot = await renderOverThread();
+    expect(foldButtons(slot)).toEqual([]);
+
+    setLineCount(4);
+
+    expect(foldButtons(slot)).toEqual(["Lire la suite", "Lire la suite"]);
+  });
+
+  it("ne se montre sur desktop ni dans la bannière ni dans l'onglet", async () => {
+    const tabSlot = renderTab(fakeServer());
+    await tabSlot.findByRole("region", { name: "Série en cours" });
+    expect(tabSlot.queryByText(before)).toBeNull();
+    tabSlot.unmount();
+
+    const bannerSlot = await renderList(fakeServer());
+    expect(bannerSlot.queryByText(before)).toBeNull();
+    expect(bannerSlot.queryByText(after)).toBeNull();
   });
 });
