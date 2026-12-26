@@ -44,6 +44,8 @@ Dès qu'une question reçoit sa réponse, le plugin présente la question sans r
 
 La série part en un seul message ordinaire, une ligne par question sans réponse envoyée, dans l'ordre, au format `Qn : <réponse>` : `oui` pour la recommandation d'une question sans choix, l'étiquette pour un choix, le texte ramené sur une ligne pour une réponse libre. Elle ne peut partir qu'une fois que toutes ces questions ont une réponse.
 
+Pendant l'envoi, aucune réponse ne change. Un envoi qui échoue garde les réponses, que l'humain peut changer avant de réessayer.
+
 Les réponses non envoyées, et le texte d'une réponse libre pas encore validée, sont conservés pour le thread jusqu'à l'envoi de la série, rechargement, changement de thread et autre message de l'humain compris. Une question à laquelle l'humain répond par le composer perd sa réponse non envoyée.
 
 Le composer reste disponible pendant toute la série en cours.

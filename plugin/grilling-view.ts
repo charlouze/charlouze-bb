@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
 import type { GrillingView } from "./grilling/reader";
+import { followSending } from "./series-sending";
 import type { rpcContract } from "./server";
 
 export const reportError = (cause: unknown) => toast.error(cause instanceof Error ? cause.message : String(cause));
@@ -17,12 +18,14 @@ export function useGrillingView(threadId: string | null) {
   const refetch = useCallback(async () => {
     if (threadId === null) return;
     const request = ++requests.current.sent;
+    const requestedAt = Date.now();
     try {
       const read = await rpc.call("getView", { threadId });
       // Une lecture peut finir après une plus récente, ou après un changement de thread : elle ne compte plus.
       if (threadId !== currentThread.current || request < requests.current.applied) return;
       requests.current.applied = request;
       setView(read);
+      followSending(threadId, read, requestedAt, () => void refetch());
     } catch (cause) {
       reportError(cause);
     }

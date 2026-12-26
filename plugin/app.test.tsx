@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ComponentType } from "react";
 import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import { readGrilling, unsentAnswerPatch, unvalidatedTextPatch, type Answer, type MetadataPatch, type ThreadMessage } from "./grilling/reader";
 import { OVER_THREAD_QUERY } from "./panel";
@@ -47,7 +47,12 @@ function setLineCount(count: number) {
   act(() => resizeListeners.forEach((listener) => listener()));
 }
 
+// Un thread par test : l'app garde l'envoi de chaque thread hors de ses composants.
+let threadId: string;
+let threadCount = 0;
+
 beforeEach(() => {
+  threadId = `thr_test_${++threadCount}`;
   // jsdom ne met rien en page.
   Element.prototype.scrollIntoView = () => {};
   globalThis.ResizeObserver = FakeResizeObserver as never;
@@ -68,8 +73,11 @@ const fixture = (name: string) => readFileSync(`${import.meta.dirname}/grilling/
 const thread = [agent("816", fixture("series-3.assistant.txt"))];
 const yes: Answer = { kind: "yes" };
 
+/** Ce que bb dit du thread ; un test le change en cours de route, comme les messages. */
+type ThreadActivity = { agentWorking?: boolean; queuedMessages?: string[] };
+
 /** Un serveur en mémoire : les métadonnées du thread, où `set` fusionne et `remove` efface, et la vue relue à chaque appel. */
-function fakeServer({ messages = thread, patches = [] as MetadataPatch[] } = {}) {
+function fakeServer({ messages = thread, patches = [] as MetadataPatch[], activity = {} as ThreadActivity } = {}) {
   const metadata: Record<string, unknown> = {};
   const patch = ({ set = {}, remove = [] }: MetadataPatch) => {
     Object.assign(metadata, set);
@@ -79,7 +87,7 @@ function fakeServer({ messages = thread, patches = [] as MetadataPatch[] } = {})
   patches.forEach(patch);
   type Target = { seriesId: string; number: number };
   return {
-    getView: () => readGrilling({ messages, metadata }),
+    getView: () => readGrilling({ messages, metadata, ...activity }),
     saveAnswer: ({ seriesId, number, answer }: Target & { answer: Answer }) => patch(unsentAnswerPatch(seriesId, number, answer)),
     saveUnvalidatedText: ({ seriesId, number, text }: Target & { text: string }) => patch(unvalidatedTextPatch(seriesId, number, text)),
   };
@@ -87,29 +95,33 @@ function fakeServer({ messages = thread, patches = [] as MetadataPatch[] } = {})
 type Server = ReturnType<typeof fakeServer>;
 
 /** Un serveur dont les questions ont déjà ces réponses non envoyées. */
-const answered = (answers: Record<number, Answer>, messages = thread) =>
-  fakeServer({ messages, patches: Object.entries(answers).map(([number, answer]) => unsentAnswerPatch("816", Number(number), answer)) });
-const complete = () => answered({ 17: yes, 18: yes, 19: yes });
+const answered = (answers: Record<number, Answer>, messages = thread, activity: ThreadActivity = {}) =>
+  fakeServer({ messages, activity, patches: Object.entries(answers).map(([number, answer]) => unsentAnswerPatch("816", Number(number), answer)) });
+const complete = (messages = thread, activity: ThreadActivity = {}) => answered({ 17: yes, 18: yes, 19: yes }, messages, activity);
 
-const renderBanner = (server: Server) =>
+type ComposerOptions = NonNullable<Parameters<typeof renderSlot>[2]>["composer"];
+
+const renderBanner = (server: Server, composer?: ComposerOptions) =>
   renderSlot(banner as never, {}, {
     rpc: server as never,
-    context: { threadId: "thr_1" },
+    composer,
+    context: { threadId },
     experimental_panel: { openTab: () => true },
   });
 
-const renderTab = (server: Server) =>
-  renderSlot(tab, { threadId: "thr_1", environment: null }, {
+const renderTab = (server: Server, composer?: ComposerOptions) =>
+  renderSlot(tab, { threadId, environment: null }, {
     rpc: server as never,
-    context: { threadId: "thr_1" },
+    composer,
+    context: { threadId },
     experimental_panel: { openTab: () => true, close: () => true },
   });
 
 type Slot = ReturnType<typeof renderBanner>;
 
 /** La bannière dépliée sur la liste des questions. */
-async function renderList(server: Server): Promise<Slot> {
-  const slot = renderBanner(server);
+async function renderList(server: Server, composer?: ComposerOptions): Promise<Slot> {
+  const slot = renderBanner(server, composer);
   fireEvent.click(await slot.findByRole("button", { name: "Répondre" }));
   return slot;
 }
@@ -175,7 +187,7 @@ describe("liste des questions", () => {
     const slot = await renderList(fakeServer({ messages }));
 
     messages.push(human("817", "Q17 : non"));
-    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
 
     await waitFor(() => expect(states(slot)).toEqual(["lue seule", "ouverte", "repliée"]));
   });
@@ -221,6 +233,22 @@ describe("réponse encore en train de s'enregistrer", () => {
     await waitFor(() => expect(sendButton(slot).disabled).toBe(false));
   });
 
+  it("empêche aussi l'envoi depuis la bannière quand la réponse vient de l'onglet", async () => {
+    const { server, finish } = slowServer(complete());
+    setWidth("phone");
+    const tabSlot = renderTab(server);
+    fireEvent.click(await tabSlot.findByRole("button", { name: /^Q18 · / }));
+    type(tabSlot, "Q18", "non");
+    validate(tabSlot);
+    await saving(tabSlot);
+    setWidth("desktop");
+    const bannerSlot = await renderList(server);
+    expect(sendButton(bannerSlot).disabled).toBe(true);
+
+    await finish();
+    await waitFor(() => expect(sendButton(bannerSlot).disabled).toBe(false));
+  });
+
   it("laisse l'humain sur la question qu'il a ouverte entre-temps", async () => {
     const { server, finish } = slowServer(fakeServer());
     const slot = await renderList(server);
@@ -246,7 +274,7 @@ describe("réponse libre", () => {
     await waitFor(() => expect(states(slot)).toEqual(["repliée", "ouverte", "repliée"]));
     expect(slot.inspection.rpcCalls).toContainEqual({
       method: "saveAnswer",
-      input: { threadId: "thr_1", seriesId: "816", number: 17, answer: { kind: "free", text: "Flux\nseul" } },
+      input: { threadId, seriesId: "816", number: 17, answer: { kind: "free", text: "Flux\nseul" } },
     });
 
     fireEvent.click(toggle(slot, "Q17"));
@@ -273,7 +301,7 @@ describe("réponse libre", () => {
 
     const again = await renderList(server);
     // Le serveur signale l'écriture que la liste a faite en disparaissant.
-    await again.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
+    await again.behavior.emitRealtime(VIEW_CHANGED, { threadId });
     await waitFor(() => expect(field(again, "Q17").value).toBe("Fl"));
     fireEvent.click(toggle(again, "Q18"));
     expect(field(again, "Q18").value).toBe("un side agent");
@@ -286,7 +314,7 @@ describe("réponse libre", () => {
     await waitFor(() =>
       expect(slot.inspection.rpcCalls).toContainEqual({
         method: "saveUnvalidatedText",
-        input: { threadId: "thr_1", seriesId: "816", number: 17, text: "Fl" },
+        input: { threadId, seriesId: "816", number: 17, text: "Fl" },
       }),
     );
   });
@@ -344,7 +372,7 @@ B. Vert
     await slot.findByRole("button", { name: /^Q1 · .* répondue : B$/ });
     expect(slot.inspection.rpcCalls).toContainEqual({
       method: "saveAnswer",
-      input: { threadId: "thr_1", seriesId: "816", number: 1, answer: { kind: "choice", label: "B" } },
+      input: { threadId, seriesId: "816", number: 1, answer: { kind: "choice", label: "B" } },
     });
   });
 
@@ -415,6 +443,147 @@ describe("envoi de la série", () => {
   });
 });
 
+describe("envoi en cours", () => {
+  const sendingButton = (slot: Slot) => slot.findByRole("button", { name: "Envoi en cours…" }) as Promise<HTMLButtonElement>;
+  const viewChanged = (slot: Slot) => slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+  const answerMessage = human("817", "Q17 : oui\nQ18 : oui\nQ19 : oui");
+
+  /** La bannière dépliée, une fois la série envoyée pendant que l'agent travaille : bb a mis le message en file. */
+  async function renderQueued() {
+    const messages = [...thread];
+    const activity: ThreadActivity = { agentWorking: true };
+    const server = complete(messages, activity);
+    const slot = await renderList(server);
+    fireEvent.click(sendButton(slot));
+    await sendingButton(slot);
+    activity.queuedMessages = [answerMessage.text];
+    await viewChanged(slot);
+    return { messages, activity, server, slot };
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  it("fige les réponses et l'envoi, dans la bannière comme dans l'onglet", async () => {
+    const { server, slot } = await renderQueued();
+
+    expect((await sendingButton(slot)).disabled).toBe(true);
+    expect(states(slot)).toEqual(["lue seule", "lue seule", "lue seule"]);
+    expect(slot.queryByText("Prête à envoyer")).toBeNull();
+    cleanup();
+
+    setWidth("phone");
+    const tabSlot = renderTab(server);
+    expect((await sendingButton(tabSlot)).disabled).toBe(true);
+    expect(states(tabSlot)).toEqual(["lue seule", "lue seule", "lue seule"]);
+  });
+
+  it("replie la question rouverte avant l'envoi", async () => {
+    const slot = await renderList(complete());
+    fireEvent.click(toggle(slot, "Q18"));
+
+    fireEvent.click(sendButton(slot));
+
+    await sendingButton(slot);
+    expect(states(slot)).toEqual(["lue seule", "lue seule", "lue seule"]);
+  });
+
+  it("finit quand le message quitte la file et que ses réponses sont dans le transcript", async () => {
+    const { messages, activity, slot } = await renderQueued();
+
+    messages.push(answerMessage);
+    activity.queuedMessages = [];
+    await viewChanged(slot);
+
+    await waitFor(() => expect(slot.queryByText(/Série en cours/)).toBeNull());
+  });
+
+  it("dure tant que le message attend en file, même une fois l'agent arrêté", async () => {
+    const { activity, slot } = await renderQueued();
+    vi.useFakeTimers();
+
+    activity.agentWorking = false;
+    await viewChanged(slot);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    await viewChanged(slot);
+
+    expect(slot.getByRole("button", { name: "Envoi en cours…" })).toBeTruthy();
+  });
+
+  it("rend la série prête à envoyer quand le message est retiré de la file et que l'agent s'arrête", async () => {
+    const { activity, slot } = await renderQueued();
+    vi.useFakeTimers();
+
+    activity.queuedMessages = ["Autre chose, pour demain."];
+    await viewChanged(slot);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(slot.getByRole("button", { name: "Envoi en cours…" })).toBeTruthy();
+
+    activity.agentWorking = false;
+    await viewChanged(slot);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(slot.getByText("Prête à envoyer")).toBeTruthy();
+    expect(sendButton(slot).disabled).toBe(false);
+    expect(states(slot)).toEqual(["repliée", "repliée", "repliée"]);
+  });
+
+  it("ne finit pas entre la sortie de file et le démarrage de l'agent", async () => {
+    const { activity, slot } = await renderQueued();
+    vi.useFakeTimers();
+
+    Object.assign(activity, { agentWorking: false, queuedMessages: [] });
+    await viewChanged(slot);
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    await viewChanged(slot);
+    expect(slot.getByRole("button", { name: "Envoi en cours…" })).toBeTruthy();
+
+    activity.agentWorking = true;
+    await viewChanged(slot);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(slot.getByRole("button", { name: "Envoi en cours…" })).toBeTruthy();
+  });
+});
+
+describe("envoi refusé", () => {
+  /** Le composer, bloqué par bb jusqu'à ce que `unblock` le libère. */
+  function blockedComposer() {
+    const composer: NonNullable<ComposerOptions> = { text: "mon brouillon", submittingBlockedReason: "Hors ligne" };
+    return { composer, unblock: () => void delete composer.submittingBlockedReason };
+  }
+  const failure = (slot: Slot) => slot.findByRole("alert");
+
+  it("annonce l'échec, garde les réponses modifiables et le brouillon, et propose de réessayer", async () => {
+    const { composer, unblock } = blockedComposer();
+    const slot = await renderList(complete(), composer);
+
+    fireEvent.click(sendButton(slot));
+    expect((await failure(slot)).textContent).toBe("L'envoi a échoué. Les réponses sont gardées.");
+    expect(slot.inspection.composer.text).toBe("mon brouillon");
+
+    fireEvent.click(toggle(slot, "Q18"));
+    type(slot, "Q18", "non");
+    validate(slot);
+    await slot.findByRole("button", { name: /^Q18 · .* répondue : non$/ });
+
+    unblock();
+    fireEvent.click(slot.getByRole("button", { name: "Réessayer" }));
+    await slot.findByRole("button", { name: "Envoi en cours…" });
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    expect(slot.queryByRole("alert")).toBeNull();
+    expect(slot.inspection.composer.text).toBe("mon brouillon");
+  });
+
+  it("laisse ouvert le panneau qui couvre le thread", async () => {
+    setWidth("phone");
+    const slot = renderTab(complete(), blockedComposer().composer);
+    await slot.findByRole("list", { name: "Questions de la série" });
+
+    fireEvent.click(sendButton(slot));
+
+    await failure(slot);
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
+  });
+});
+
 describe("bannière", () => {
   it("n'est d'abord qu'une ligne, qui dit combien de questions ont une réponse", async () => {
     const slot = renderBanner(answered({ 17: yes }));
@@ -449,7 +618,7 @@ describe("bannière", () => {
 
     server.saveAnswer({ seriesId: "816", number: 18, answer: yes });
     server.saveAnswer({ seriesId: "816", number: 19, answer: yes });
-    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
 
     await slot.findByText("Série en cours · 2 réponses sur 3");
   });
@@ -507,12 +676,12 @@ describe("onglet Grilling", () => {
     type(slot, "Q17", "Flux");
 
     messages.push(agent("900", "❓ **Q20** - **Suite** : Le corps.\n➡️ Oui."));
-    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
 
     await waitFor(() => expect(field(slot, "Q20").value).toBe(""));
     expect(slot.inspection.rpcCalls).toContainEqual({
       method: "saveUnvalidatedText",
-      input: { threadId: "thr_1", seriesId: "816", number: 17, text: "Flux" },
+      input: { threadId, seriesId: "816", number: 17, text: "Flux" },
     });
   });
 
@@ -580,7 +749,7 @@ describe("message de l'agent autour de la série", () => {
 
     fireEvent.click(slot.getByRole("radio", { name: /Oui/ }));
     await waitFor(() => expect(states(slot)).toEqual(["repliée", "ouverte", "repliée"]));
-    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId: "thr_1" });
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
 
     expect(foldButtons(slot)).toEqual(["Réduire", "Lire la suite"]);
   });

@@ -1,5 +1,6 @@
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeQueueEntry } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
+import { VIEW_CHANGED } from "./channel";
 import type { GrillingView } from "./grilling/reader";
 import plugin, { finishedMessages } from "./server";
 
@@ -118,6 +119,42 @@ describe("la vue dit si l'agent travaille", () => {
   it("selon le statut du thread, sous-agents en arrière-plan compris", async () => {
     for (const status of ["active", "starting", "stopping"]) expect((await viewOf(status)).agentWorking).toBe(true);
     for (const status of ["idle", "failed"]) expect((await viewOf(status)).agentWorking).toBe(false);
+  });
+});
+
+describe("file des messages du thread", () => {
+  /** Un plugin chargé sur un hôte factice, dont le thread arrêté pose Q1 et a ces messages en file. */
+  async function loaded(...texts: string[]) {
+    const queued = texts.map((text) => makeQueueEntry({ threadId: "t", content: [{ type: "text", text, mentions: [] }] }));
+    const { bb, harness } = createFakePluginHost({
+      sdk: {
+        threads: {
+          get: async () => ({ id: "t", providerId: "claude-code", status: "idle", queuedMessageCount: queued.length }),
+          timeline: async () => ({ rows: [agent(1, "❓ **Q1** - **Ordre** : on grille ?\n➡️ Oui.")], timelinePage: { olderCursor: null } }),
+          getPluginMetadata: async () => null,
+          queuedMessages: { list: async () => queued },
+        },
+      },
+    });
+    await plugin(bb);
+    return harness;
+  }
+
+  it("la vue dit si un message qui répond à la série y attend", async () => {
+    const answerMessageQueued = async (...texts: string[]) =>
+      ((await (await loaded(...texts)).callRpc("getView", { threadId: "t" })) as GrillingView).answerMessageQueued;
+
+    expect(await answerMessageQueued()).toBe(false);
+    expect(await answerMessageQueued("Pense aussi au README.")).toBe(false);
+    expect(await answerMessageQueued("Pense aussi au README.", "Q1 : oui")).toBe(true);
+  });
+
+  it("l'app est prévenue quand un message en est retiré, même agent arrêté", async () => {
+    const harness = await loaded();
+
+    await harness.emitThreadEvent("message.cancelled", { entry: makeQueueEntry({ threadId: "t" }) });
+
+    expect(harness.realtimeSignals).toContainEqual({ channel: VIEW_CHANGED, payload: { threadId: "t" } });
   });
 });
 
