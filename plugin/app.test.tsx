@@ -791,6 +791,11 @@ describe("message de l'agent autour de la série", () => {
 
 describe("vues de l'onglet Grilling", () => {
   const stateFile = {
+    decisions: [
+      { subject: "Le suivi", text: "Sans objet depuis Q1.", status: "abandoned", questions: [1] },
+      { subject: "Le stockage", text: "Un fichier par surface.", status: "discussed", questions: [1, 17] },
+      { subject: "Le nom", text: "On dit Flux.", status: "settled", questions: [2] },
+    ],
     pending: [{ title: "Le nom de l'onglet", waitsFor: "la réponse à Q18" }],
     terms: [
       { name: "Série", definition: "Les questions posées en un message.", avoid: ["round", "lot"], status: "agreed" },
@@ -813,6 +818,7 @@ describe("vues de l'onglet Grilling", () => {
 
     expect(slot.getAllByRole("tab").map((tab) => [tab.textContent, tab.getAttribute("aria-selected")])).toEqual([
       ["Questions 6", "true"],
+      ["Décisions 3", "false"],
       ["Termes 2", "false"],
       ["ADR 1", "false"],
     ]);
@@ -867,7 +873,76 @@ describe("vues de l'onglet Grilling", () => {
     expect(adr.getByText("Le framework ne change pas.")).toBeTruthy();
   });
 
-  it.each([["Termes", "Pas encore de terme"], ["ADR", "Pas encore d'ADR"]])("dit que la vue %s est vide", async (name, text) => {
+  it("montre chaque décision avec son texte, son statut et les numéros de ses questions, les abandonnées en dernier", async () => {
+    const slot = renderTab(fakeServer({ messages: past, stateFile }));
+    await slot.findByRole("tablist");
+
+    open(slot, "Décisions");
+    expect(within(slot.getByRole("tabpanel")).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Le stockageUn fichier par surface.en discussion Q1, Q17›",
+      "Le nomOn dit Flux.réglée Q2›",
+      "Le suiviSans objet depuis Q1.abandonnée Q1›",
+    ]);
+  });
+
+  it("déplie une décision sur ses questions, leur réponse, et celles qui l'attendent encore", async () => {
+    const slot = renderTab(fakeServer({ messages: past, stateFile }));
+    await slot.findByRole("tablist");
+    open(slot, "Décisions");
+    const decision = slot.getByRole("button", { name: "Le stockage" });
+    fireEvent.click(decision);
+
+    expect(decision.getAttribute("aria-expanded")).toBe("true");
+    const [q1, q17] = within(slot.getByRole("list", { name: "Questions de la décision" })).getAllByRole("listitem");
+    for (const text of ["Q1 · Le fichier", "Combien de fichiers ?", "B · Un par surface"]) expect(within(q1!).getByText(text)).toBeTruthy();
+    expect(within(q17!).getByText(/^Q17 · /)).toBeTruthy();
+    expect(within(q17!).getByText("Pas encore de réponse")).toBeTruthy();
+
+    fireEvent.click(decision);
+    expect(slot.queryByRole("list", { name: "Questions de la décision" })).toBeNull();
+  });
+
+  it("dit d'une question d'une décision que sa réponse n'est pas encore envoyée", async () => {
+    const slot = renderTab(fakeServer({ messages: past, stateFile, patches: [unsentAnswerPatch("816", 17, yes)] }));
+    await slot.findByRole("tablist");
+    open(slot, "Décisions");
+    fireEvent.click(slot.getByRole("button", { name: "Le stockage" }));
+
+    const [, q17] = within(slot.getByRole("list", { name: "Questions de la décision" })).getAllByRole("listitem");
+    expect(within(q17!).getByText("Réponse pas encore envoyée")).toBeTruthy();
+  });
+
+  it("mène d'une question passée à chacune de ses décisions, dépliée dans la vue Décisions", async () => {
+    const slot = renderTab(fakeServer({ messages: past, stateFile }));
+    fireEvent.click(await slot.findByRole("button", { name: "Q1 · Le fichier" }));
+    expect(slot.getByRole("button", { name: "Décision : Le stockage" })).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", { name: "Décision : Le suivi" }));
+
+    expect(viewTab(slot, "Décisions").getAttribute("aria-selected")).toBe("true");
+    const decision = slot.getByRole("button", { name: "Le suivi" });
+    expect(decision.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(decision);
+    expect(slot.getByRole("button", { name: "Le stockage" }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("garde une décision dépliée, et son focus, quand le fichier d'état change son texte, son statut et sa place", async () => {
+    const decisions = [...stateFile.decisions];
+    const slot = renderTab(fakeServer({ messages: past, stateFile: { decisions } }));
+    await slot.findByRole("tablist");
+    open(slot, "Décisions");
+    const decision = slot.getByRole("button", { name: "Le nom" });
+    fireEvent.click(decision);
+    decision.focus();
+
+    decisions[2] = { subject: "Le nom", text: "À revoir.", status: "discussed", questions: [2, 18] };
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await slot.findByText("À revoir.");
+    expect(document.activeElement).toBe(slot.getByRole("button", { name: "Le nom" }));
+    expect(slot.getByRole("button", { name: "Le nom" }).getAttribute("aria-expanded")).toBe("true");
+    expect(slot.getByRole("button", { name: "Le stockage" }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it.each([["Décisions", "Pas encore de décision"], ["Termes", "Pas encore de terme"], ["ADR", "Pas encore d'ADR"]])("dit que la vue %s est vide", async (name, text) => {
     const slot = renderTab(fakeServer());
     await slot.findByRole("tablist");
 
@@ -884,7 +959,7 @@ describe("vues de l'onglet Grilling", () => {
     expect(document.activeElement).toBe(viewTab(slot, "ADR"));
     fireEvent.keyDown(viewTab(slot, "ADR"), { key: "ArrowRight" });
     expect(viewTab(slot, "Questions").getAttribute("aria-selected")).toBe("true");
-    expect(slot.getAllByRole("tab").map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
+    expect(slot.getAllByRole("tab").map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1]);
   });
 
   it("ramène à la série depuis une autre vue, sans perdre ni réponse ni texte en cours, quand le panneau couvre le thread", async () => {
