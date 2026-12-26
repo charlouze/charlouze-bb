@@ -62,6 +62,14 @@ Un nouvel avis remet « en discussion » la décision réglée ou abandonnée qu
 
 L'agent juge du statut des décisions et de la fin du grilling, qu'il ne signale qu'une fois qu'aucune décision n'est « en discussion ». Le plugin les montre tels que le fichier d'état les donne.
 
+### Ligne du grilling
+
+Dès la première série, la ligne du grilling dit où il en est : pendant une série en cours, combien de ses questions ont une réponse, envoyée ou non ; ensuite, combien de réponses la série a reçues ; à la fin du grilling, qu'il est terminé. Elle mène à la réponse pendant une série en cours, à l'onglet Grilling sinon.
+
+Une nouvelle série n'ouvre rien d'elle-même : l'humain choisit quand il y répond.
+
+Après la fin du grilling, la ligne disparaît au message suivant de l'humain. Une nouvelle série relance le grilling et la fait revenir.
+
 ### Onglet Grilling
 
 L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les questions, les décisions, les termes et les ADR du grilling.

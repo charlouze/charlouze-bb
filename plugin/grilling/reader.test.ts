@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  finishedPatch,
   readGrilling,
   stateFileSchemaText,
   unsentAnswerPatch,
@@ -118,7 +119,7 @@ describe("découpage des séries", () => {
   it("ne lit pas de série dans un message sans question", () => {
     const view = readGrilling({ messages: [agent("966", fixture("final-no-series.assistant.txt"))] });
 
-    expect(view).toEqual({ series: [], currentSeries: null, decisions: [], pending: [], past: [], terms: [], adrs: [], agentWorking: false, answerMessageQueued: false });
+    expect(view).toEqual({ series: [], currentSeries: null, grillingLine: null, decisions: [], pending: [], past: [], terms: [], adrs: [], agentWorking: false, answerMessageQueued: false });
   });
 
   it.each([
@@ -138,7 +139,7 @@ describe("découpage des séries", () => {
 
     const view = readGrilling({ messages: [agent("333", text)] });
 
-    expect(view).toEqual({ series: [], currentSeries: null, decisions: [], pending: [], past: [], terms: [], adrs: [], agentWorking: false, answerMessageQueued: false });
+    expect(view).toEqual({ series: [], currentSeries: null, grillingLine: null, decisions: [], pending: [], past: [], terms: [], adrs: [], agentWorking: false, answerMessageQueued: false });
   });
 });
 
@@ -887,6 +888,91 @@ describe("décisions", () => {
       ["Après", ["Le fichier"]],
       ["Avant", []],
     ]);
+  });
+});
+
+describe("ligne du grilling", () => {
+  const q = (number: number) => `❓ **Q${number}** - **Titre ${number}** : Le corps.\n➡️ Oui.`;
+  const series = (id: string, ...numbers: number[]) => agent(id, numbers.map(q).join("\n\n---\n\n"));
+  const decisions = ["settled", "settled", "abandoned"].map((status, index) => ({ subject: `D${index}`, text: "Texte.", status, questions: [1] }));
+  const finishedAfter = (number: number | null) => JSON.stringify({ version: 1, decisions, finishedAfter: number });
+  const lineOf = (messages: ThreadMessage[], stateFileContent?: string, metadata: unknown = {}) =>
+    readGrilling({ messages, stateFileContent, metadata }).grillingLine;
+  /** Les métadonnées une fois l'agent arrêté : la note de la fin s'y ajoute, s'il y en a une. */
+  const stopped = (messages: ThreadMessage[], stateFileContent: string, metadata: Record<string, unknown> = {}) => ({
+    ...metadata,
+    ...finishedPatch({ messages, stateFileContent, metadata })?.set,
+  });
+  const answered = [human("1", "/grilling"), series("2", 1, 2), human("3", "Q1 : oui\nQ2 : non")];
+
+  it("n'existe pas avant la première série, même si le fichier d'état dit le grilling fini", () => {
+    expect(lineOf([human("1", "Bonjour"), agent("2", "Bonjour.")], finishedAfter(1))).toBeNull();
+  });
+
+  it("dit pendant une série en cours combien de ses questions ont une réponse, envoyée ou non", () => {
+    const messages = [series("2", 1, 2, 3), human("3", "Q1 : oui")];
+
+    expect(lineOf(messages, undefined, stored({ "2": { Q2: { kind: "yes" } } }))).toMatchObject({
+      kind: "currentSeries",
+      series: { seriesId: "2", answeredCount: 2, questions: [{ number: 1 }, { number: 2 }, { number: 3 }] },
+    });
+  });
+
+  it("dit ensuite combien de réponses la dernière série a reçues", () => {
+    expect(lineOf([...answered, series("4", 3), human("5", "Q3 : oui")])).toEqual({ kind: "answersSent", sentCount: 1 });
+    expect(lineOf(answered, finishedAfter(null))).toEqual({ kind: "answersSent", sentCount: 2 });
+  });
+
+  it("dit à la fin du grilling combien de décisions sont réglées", () => {
+    expect(lineOf(answered, finishedAfter(2))).toEqual({ kind: "finished", settledCount: 2 });
+  });
+
+  it("dit le grilling terminé quand l'humain l'arrête sans répondre à la série", () => {
+    const messages = [series("2", 1, 2), human("3", "On arrête là.")];
+
+    expect(lineOf(messages, finishedAfter(2))).toMatchObject({ kind: "finished" });
+  });
+
+  it("ne tient compte d'une fin que si elle désigne la dernière question posée", () => {
+    expect(lineOf(answered, finishedAfter(1))).toMatchObject({ kind: "answersSent" });
+    expect(lineOf([...answered, series("4", 3)], finishedAfter(2))).toMatchObject({ kind: "currentSeries" });
+  });
+
+  it("disparaît au message suivant de l'humain, et une réécriture du fichier d'état ne la fait pas revenir", () => {
+    const metadata = stopped(answered, finishedAfter(2));
+    const said = [...answered, agent("4", "Nous avons fait le tour.")];
+    expect(lineOf(said, finishedAfter(2), metadata)).toMatchObject({ kind: "finished" });
+
+    const resumed = [...said, human("5", "Merci !"), agent("6", "De rien.")];
+    expect(lineOf(resumed, finishedAfter(2), metadata)).toBeNull();
+    expect(lineOf(resumed, finishedAfter(2), stopped(resumed, finishedAfter(2), metadata))).toBeNull();
+  });
+
+  it("revient avec une nouvelle série, puis à la fin suivante", () => {
+    const metadata = stopped(answered, finishedAfter(2));
+    const again = [...answered, human("5", "Je change d'avis."), series("6", 3)];
+    expect(lineOf(again, finishedAfter(2), metadata)).toMatchObject({ kind: "currentSeries" });
+
+    const finished = [...again, human("7", "Q3 : oui")];
+    expect(lineOf(finished, finishedAfter(3), stopped(finished, finishedAfter(3), metadata))).toMatchObject({ kind: "finished" });
+  });
+
+  it("disparaît au premier message de l'humain dans un thread qu'un agent a lancé", () => {
+    const messages = [series("2", 1)];
+    const metadata = stopped(messages, finishedAfter(1));
+
+    expect(lineOf(messages, finishedAfter(1), metadata)).toMatchObject({ kind: "finished" });
+    expect(lineOf([...messages, human("3", "Merci !")], finishedAfter(1), metadata)).toBeNull();
+  });
+
+  it("ne note la fin qu'une fois, et seulement si elle vaut", () => {
+    const note = finishedPatch({ messages: answered, stateFileContent: finishedAfter(2) });
+    expect(note).not.toBeNull();
+
+    expect(finishedPatch({ messages: [...answered, human("5", "Merci !")], stateFileContent: finishedAfter(2), metadata: note!.set })).toBeNull();
+    expect(finishedPatch({ messages: answered, stateFileContent: finishedAfter(1) })).toBeNull();
+    expect(finishedPatch({ messages: answered, stateFileContent: finishedAfter(null) })).toBeNull();
+    expect(finishedPatch({ messages: [], stateFileContent: finishedAfter(2) })).toBeNull();
   });
 });
 

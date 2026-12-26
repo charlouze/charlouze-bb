@@ -478,6 +478,16 @@ describe("envoi en cours", () => {
     expect(states(tabSlot)).toEqual(["lue seule", "lue seule", "lue seule"]);
   });
 
+  it("se lit aussi dans la bannière réduite", async () => {
+    const { slot } = await renderQueued();
+    expect(slot.getAllByText("Envoi en cours…")).toHaveLength(1);
+
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+
+    expect(slot.getByText("Envoi en cours…")).toBeTruthy();
+    expect(slot.queryByText(/^Série en cours/)).toBeNull();
+  });
+
   it("replie la question rouverte avant l'envoi", async () => {
     const slot = await renderList(complete());
     fireEvent.click(toggle(slot, "Q18"));
@@ -573,6 +583,16 @@ describe("envoi refusé", () => {
     expect(slot.inspection.composer.text).toBe("mon brouillon");
   });
 
+  it("se lit aussi dans la bannière réduite", async () => {
+    const slot = await renderList(complete(), blockedComposer().composer);
+    fireEvent.click(sendButton(slot));
+    await failure(slot);
+
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+
+    expect((await failure(slot)).textContent).toBe("L'envoi a échoué");
+  });
+
   it("laisse ouvert le panneau qui couvre le thread", async () => {
     setWidth("phone");
     const slot = renderTab(complete(), blockedComposer().composer);
@@ -622,6 +642,57 @@ describe("bannière", () => {
     await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
 
     await slot.findByText("Série en cours · 2 réponses sur 3");
+  });
+});
+
+describe("ligne du grilling", () => {
+  const finished = {
+    decisions: [
+      { subject: "Le nom", text: "On dit Flux.", status: "settled", questions: [19] },
+      { subject: "Le suivi", text: "Sans objet.", status: "abandoned", questions: [18] },
+    ],
+    finishedAfter: 19,
+  };
+  const answers = human("817", "Q17 : oui\nQ18 : oui\nQ19 : oui");
+
+  it("n'existe pas avant la première série", async () => {
+    const slot = renderBanner(fakeServer({ messages: [agent("1", "Bonjour.")] }));
+    await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(1));
+
+    expect(slot.queryByRole("button")).toBeNull();
+  });
+
+  it.each(["desktop", "phone"] as const)("dit les réponses envoyées et mène au suivi, sur %s", async (device) => {
+    setWidth(device);
+    const slot = renderBanner(fakeServer({ messages: [...thread, answers] }));
+    await slot.findByText("3 réponses envoyées");
+
+    fireEvent.click(slot.getByRole("button", { name: "Voir le suivi" }));
+
+    expect(slot.inspection.experimental_panelCalls).toMatchObject([{ method: "openTab", options: { tab: { id: "grilling" }, target: "decisions" } }]);
+  });
+
+  it("dit le grilling terminé et ses décisions réglées, sans leur compte sur téléphone", async () => {
+    const slot = renderBanner(fakeServer({ messages: [...thread, answers], stateFile: finished }));
+    await slot.findByText("Grilling terminé · 1 décision réglée");
+
+    setWidth("phone");
+
+    expect(slot.getByText("Grilling terminé")).toBeTruthy();
+    expect(slot.getByRole("button", { name: "Voir le suivi" })).toBeTruthy();
+  });
+
+  it("montre repliée la série qui arrive, sans rien ouvrir", async () => {
+    const messages = [...thread];
+    const slot = await renderList(fakeServer({ messages }));
+    expect(states(slot)).toHaveLength(3);
+
+    messages.push(answers, agent("818", "❓ **Q20** - **La suite** : Laquelle ?\n➡️ Oui."));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+
+    await slot.findByText("Série en cours · 0 réponse sur 1");
+    expect(slot.queryByRole("list")).toBeNull();
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
   });
 });
 

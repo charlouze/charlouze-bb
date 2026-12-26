@@ -1,6 +1,6 @@
 // Le serveur du plugin Grilling : un adaptateur mince entre bb et le lecteur du grilling.
-// Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne au lecteur, et stocke ce que
-// l'app lui confie sous la forme que le lecteur lui rend.
+// Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne au lecteur, et stocke, sous
+// la forme que le lecteur lui rend, ce que l'app lui confie et la note de la fin du grilling.
 // Il sert tout thread, quel que soit son provider, y injecte la consigne du grilling, et ne tient qu'une règle,
 // parce qu'elle lit le timeline et les événements de bb : quel message de l'agent est terminé.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
@@ -9,11 +9,14 @@ import { VIEW_CHANGED } from "./channel";
 import {
   answerSchema,
   decisionRulesText,
+  finishedPatch,
   readGrilling,
   seriesFormatText,
+  signalsFinished,
   stateFileSchemaText,
   unsentAnswerPatch,
   unvalidatedTextPatch,
+  type GrillingInput,
   type GrillingView,
   type MetadataPatch,
   type ThreadMessage,
@@ -172,8 +175,8 @@ async function readQueuedMessages(bb: BbPluginApi, threadId: string): Promise<st
   return queued.map(({ content }) => content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"));
 }
 
-/** La vue du grilling du thread. */
-async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView> {
+/** Ce que le lecteur lit du thread. */
+async function readInput(bb: BbPluginApi, threadId: string): Promise<GrillingInput> {
   const thread = await bb.sdk.threads.get({ threadId });
   const agentWorking = AGENT_WORKING.includes(thread.status);
   const [rows, metadata, stateFileContent, lastTurnEvent, queuedMessages] = await Promise.all([
@@ -184,7 +187,7 @@ async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView
     thread.queuedMessageCount > 0 ? readQueuedMessages(bb, threadId) : [],
   ]);
   const messages = finishedMessages(rows, agentWriting(thread.status, lastTurnEvent));
-  return readGrilling({ messages, metadata, stateFileContent, agentWorking, queuedMessages });
+  return { messages, metadata, stateFileContent, agentWorking, queuedMessages };
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -198,7 +201,7 @@ export default async function plugin(bb: BbPluginApi) {
   };
 
   bb.rpc.register(rpcContract, {
-    getView: ({ threadId }) => readView(bb, threadId),
+    getView: async ({ threadId }) => readGrilling(await readInput(bb, threadId)),
     saveAnswer: ({ threadId, seriesId, number, answer }) => patchMetadata(threadId, unsentAnswerPatch(seriesId, number, answer)),
     saveUnvalidatedText: ({ threadId, seriesId, number, text }) => patchMetadata(threadId, unvalidatedTextPatch(seriesId, number, text)),
   });
@@ -209,6 +212,15 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.idle", onThreadChange);
   bb.events.on("thread.failed", onThreadChange);
   bb.events.on("experimental_thread.events", onThreadChange);
+  // La fin du grilling se note quand l'agent s'arrête ; le lecteur dit s'il y a une note à écrire.
+  const noteFinished = async ({ thread }: { thread: { id: string } }) => {
+    // Hors d'une fin signalée, un arrêt ne lit que le fichier d'état, pas tout le thread.
+    if (!signalsFinished(await readStateFileContent(bb, thread.id))) return;
+    const patch = finishedPatch(await readInput(bb, thread.id));
+    if (patch !== null) await patchMetadata(thread.id, patch);
+  };
+  bb.events.on("thread.idle", noteFinished);
+  bb.events.on("thread.failed", noteFinished);
   // Le retrait d'un message en file n'écrit rien dans le thread : sans ce signal, un envoi retiré agent arrêté resterait en cours.
   bb.events.on("message.cancelled", ({ entry }) => signal(entry.threadId));
 }

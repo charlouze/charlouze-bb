@@ -1,25 +1,15 @@
-// La bannière au-dessus du composer : où en est la série en cours, et « Répondre », qui la déplie sur la liste des questions
-// ou, quand le panneau couvre le thread, ouvre l'onglet Grilling.
+// La ligne du grilling pendant une série en cours : où en est la série, et « Répondre », qui déplie la bannière sur la liste
+// des questions ou, quand le panneau couvre le thread, ouvre l'onglet Grilling.
 import { useLayoutEffect, useRef, useState } from "react";
-import { useBbContext } from "@get-bb/plugin-sdk/app";
-import { useGrillingView } from "./grilling-view";
 import type { CurrentSeries } from "./grilling/reader";
 import { useOpenGrillingTab, usePanelOverThread } from "./panel";
 import { QuestionList } from "./question-list";
+import { useSeriesSending } from "./series-sending";
 import { SeriesSubmit } from "./series-submit";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-export function SeriesBanner() {
-  const { threadId } = useBbContext();
-  const { view, refetch } = useGrillingView(threadId ?? null);
-  const series = view?.currentSeries ?? null;
-  if (threadId == null || series === null) return null;
-  // La clé replie la bannière à chaque thread et à chaque série.
-  return <CurrentSeriesBanner key={`${threadId}/${series.seriesId}`} threadId={threadId} series={series} refetch={refetch} />;
-}
-
-function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; series: CurrentSeries; refetch: () => Promise<void> }) {
+export function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; series: CurrentSeries; refetch: () => Promise<void> }) {
   const overThread = usePanelOverThread();
   const openGrillingTab = useOpenGrillingTab();
   const [unfolded, setUnfolded] = useState(false);
@@ -31,7 +21,7 @@ function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; 
       className={cn("flex flex-col gap-3 text-sm", expanded ? "max-h-[calc(100dvh-16rem)] p-[13px]" : "py-[9px] pr-[9px] pl-[13px]")}
     >
       <div className="flex shrink-0 items-center gap-2">
-        <CurrentSeriesStatus series={series} />
+        <CurrentSeriesStatus threadId={threadId} series={series} submitShown={expanded} />
         <Button
           type="button"
           size="sm"
@@ -54,10 +44,30 @@ function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; 
   );
 }
 
-/** Où en est la série en cours, en une ligne : combien de ses questions ont une réponse. */
-export function CurrentSeriesStatus({ series: { answeredCount, questions } }: { series: CurrentSeries }) {
+/**
+ * Où en est la série en cours, en une ligne : combien de ses questions ont une réponse, ou l'envoi en cours ou échoué, quand
+ * `SeriesSubmit` n'est pas à l'écran pour le dire.
+ */
+export function CurrentSeriesStatus({
+  threadId,
+  series: { seriesId, answeredCount, questions },
+  submitShown = false,
+}: {
+  threadId: string;
+  series: CurrentSeries;
+  submitShown?: boolean;
+}) {
+  const sending = useSeriesSending(threadId, seriesId);
+  const className = "min-w-0 flex-1 truncate leading-(--text-sm--line-height)";
+  if (!submitShown && sending === "inProgress") return <span className={className}>Envoi en cours…</span>;
+  if (!submitShown && sending === "failed")
+    return (
+      <span role="alert" className={cn(className, "text-destructive-text")}>
+        L'envoi a échoué
+      </span>
+    );
   return (
-    <span className="min-w-0 flex-1 truncate leading-(--text-sm--line-height)">
+    <span className={className}>
       {`Série en cours · ${answeredCount} réponse${answeredCount > 1 ? "s" : ""} sur ${questions.length}`}
     </span>
   );

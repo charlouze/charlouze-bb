@@ -1,6 +1,6 @@
 // Le lecteur du grilling : pur, sans rien de bb. Il lit les messages du thread et rend la vue du grilling.
-// Il tient aussi la forme sous laquelle les réponses non envoyées sont stockées, et le schéma du fichier d'état : ils ne
-// sont décrits qu'ici.
+// Il tient aussi la forme sous laquelle les réponses non envoyées et la note de la fin du grilling sont stockées, et le
+// schéma du fichier d'état : ils ne sont décrits qu'ici.
 import { z } from "zod";
 
 export interface ThreadMessage {
@@ -209,13 +209,27 @@ export interface SentAnswer {
   selfContained: string;
 }
 
+/** La ligne du grilling, qui dit où il en est : une forme par moment (D29 de #69). */
+export type GrillingLine =
+  | { kind: "currentSeries"; series: CurrentSeries }
+  /** `sentCount` : combien de réponses la dernière série a reçues. */
+  | { kind: "answersSent"; sentCount: number }
+  /** `settledCount` : combien de décisions sont réglées. */
+  | { kind: "finished"; settledCount: number };
+
 /**
  * La vue du grilling d'un thread. La série en cours est la dernière, tant que l'une de ses questions n'a pas de réponse
  * envoyée ; sinon `null`. Les décisions, les questions en attente, les termes et les ADR viennent du fichier d'état seul.
  */
 export interface GrillingView {
   series: Series[];
+  /** Ne dit rien de la fin du grilling : quand l'humain l'arrête sans répondre à toutes ses questions, la série reste en cours. */
   currentSeries: CurrentSeries | null;
+  /**
+   * `null` avant la première série, et après la fin du grilling dès que l'humain a écrit un autre message. La fin y passe
+   * avant la série en cours : la ligne peut être `finished` alors que `currentSeries` ne vaut pas `null`.
+   */
+  grillingLine: GrillingLine | null;
   /** Les décisions, celle de la question la plus récente d'abord ; les abandonnées après les autres. */
   decisions: Decision[];
   pending: PendingQuestion[];
@@ -262,7 +276,7 @@ export function readGrilling({
   agentWorking = false,
   queuedMessages = [],
 }: GrillingInput): GrillingView {
-  const { decisions: storedDecisions, pending, terms, adrs } = parseStateFile(stateFileContent);
+  const { decisions: storedDecisions, pending, terms, adrs, finishedAfter } = parseStateFile(stateFileContent);
   const { series, sentAnswers } = readSeries(messages);
   const last = series.at(-1);
   const current = last?.questions.some((q) => !sentAnswers.has(q)) ? currentSeries(last, sentAnswers, metadata) : null;
@@ -288,7 +302,57 @@ export function readGrilling({
       decisionSubjects: decisions.filter(({ questions }) => questions.includes(question)).map(({ subject }) => subject),
     }))
     .reverse();
-  return { series, currentSeries: current, decisions, pending, past, terms, adrs, agentWorking, answerMessageQueued };
+  const grillingLine = readGrillingLine({ messages, metadata, finishedAfter, series, current, decisions });
+  return { series, currentSeries: current, grillingLine, decisions, pending, past, terms, adrs, agentWorking, answerMessageQueued };
+}
+
+/** Si la fin du grilling vaut : `finishedAfter` désigne la dernière question posée, qu'une nouvelle série remplace. */
+const isFinished = (finishedAfter: number | null, series: Series[]): finishedAfter is number =>
+  finishedAfter !== null && series.at(-1)?.questions.at(-1)?.number === finishedAfter;
+
+/** La ligne du grilling, dans la forme que demande le moment. */
+function readGrillingLine({
+  messages,
+  metadata,
+  finishedAfter,
+  series,
+  current,
+  decisions,
+}: Pick<GrillingInput, "messages" | "metadata"> & {
+  finishedAfter: number | null;
+  series: Series[];
+  current: CurrentSeries | null;
+  decisions: Decision[];
+}): GrillingLine | null {
+  const last = series.at(-1);
+  if (last === undefined) return null;
+  // La fin passe avant la série en cours : l'humain peut arrêter le grilling sans répondre à toutes ses questions.
+  if (isFinished(finishedAfter, series)) {
+    const noted = isRecord(metadata) ? metadata[finishedKey(finishedAfter)] : undefined;
+    if (noted !== undefined && noted !== lastHumanMessageId(messages)) return null;
+    return { kind: "finished", settledCount: decisions.filter(({ status }) => status === "settled").length };
+  }
+  return current === null ? { kind: "answersSent", sentCount: last.questions.length } : { kind: "currentSeries", series: current };
+}
+
+/** L'id du dernier message de l'humain ; vide quand il n'a encore rien écrit. */
+const lastHumanMessageId = (messages: ThreadMessage[]) => messages.filter(({ author }) => author === "human").at(-1)?.id ?? "";
+
+const finishedKey = (finishedAfter: number) => `finished/${questionKey(finishedAfter)}`;
+
+/** Si le fichier d'état signale une fin du grilling, seul cas où `finishedPatch` peut rendre une note : sinon, inutile de lire le thread. */
+export const signalsFinished = (stateFileContent: string | null) => parseStateFile(stateFileContent).finishedAfter !== null;
+
+/**
+ * La note de la fin du grilling, à stocker quand l'agent s'arrête : le dernier message de l'humain, dont le suivant fait
+ * disparaître la ligne du grilling (D31 de #69). `null` quand le grilling n'est pas fini, ou que cette fin est déjà notée.
+ */
+export function finishedPatch(input: GrillingInput): MetadataPatch | null {
+  const { finishedAfter } = parseStateFile(input.stateFileContent);
+  if (!isFinished(finishedAfter, readSeries(input.messages).series)) return null;
+  const key = finishedKey(finishedAfter);
+  if (isRecord(input.metadata) && key in input.metadata) return null;
+  return { set: { [key]: lastHumanMessageId(input.messages) } };
 }
 
 /** Les décisions du fichier d'état et leurs questions posées ; un numéro qui sert deux fois désigne la dernière de ses questions. */

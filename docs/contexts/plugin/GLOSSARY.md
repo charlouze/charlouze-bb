@@ -84,3 +84,11 @@ _Code_: `currentSeries`, « Série en cours » dans l'interface
 **Message de réponse** :
 Un message de l'humain qui répond à au moins une question de la série en cours.
 _Code_: `answerMessage`
+
+**Ligne du grilling** :
+La ligne au-dessus du composer qui dit où en est le grilling.
+_Code_: `grillingLine`
+
+**Fin du grilling** :
+Le moment où l'agent signale qu'il ne reste aucune décision en discussion.
+_Code_: `finished`, « Grilling terminé » dans l'interface
