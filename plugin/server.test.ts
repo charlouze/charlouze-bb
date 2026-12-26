@@ -1,4 +1,4 @@
-import { createFakePluginHost, makeQueueEntry } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makePluginAgentConfigurationContext, makeQueueEntry, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { describe, expect, it } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import type { GrillingView } from "./grilling/reader";
@@ -214,5 +214,48 @@ describe("série en cours pendant le travail d'un sous-agent", () => {
 
   it("la montre une fois que le thread ne travaille plus", async () => {
     expect(await seriesShown("idle", { type: "turn/started" })).toBe("10");
+  });
+});
+
+describe("thread d'un autre provider que claude-code", () => {
+  const series = "❓ **Q1** - **Ordre** : on grille avant #12 ?\n➡️ Oui.";
+
+  /** Un plugin chargé sur un hôte factice, dont le thread codex a ce statut et pose Q1, sans événement de tour qui en dise la fin d'écriture. */
+  async function loaded(status: string) {
+    const { bb, harness } = createFakePluginHost({
+      sdk: {
+        threads: {
+          get: async () => ({ providerId: "codex", status }),
+          timeline: async () => ({ rows: [human(1, "/grill-with-docs"), agent(10, series)], timelinePage: { olderCursor: null } }),
+          getPluginMetadata: async () => null,
+          events: { list: async () => [{ type: "turn/started" }] },
+        },
+      },
+    });
+    await plugin(bb);
+    return harness;
+  }
+  const seriesShown = async (status: string) =>
+    ((await (await loaded(status)).callRpc("getView", { threadId: "t" })) as GrillingView).currentSeries?.seriesId;
+
+  it("lit la série à la fin du travail du thread quand le provider ne signale pas la fin d'écriture", async () => {
+    expect(await seriesShown("active")).toBeUndefined();
+    expect(await seriesShown("idle")).toBe("10");
+  });
+
+  it("donne la consigne à l'agent", async () => {
+    const context = makePluginAgentConfigurationContext();
+    const { instructions } = await (await loaded("idle")).resolveAgentConfiguration({ ...context, provider: { ...context.provider, id: "codex" } });
+
+    expect(instructions).toContain("grilling.json");
+  });
+
+  it("prévient l'app quand le thread change", async () => {
+    const harness = await loaded("idle");
+    const thread = makeThreadResponse({ id: "t", providerId: "codex" });
+
+    await harness.emitThreadEvent("experimental_thread.events", { thread, sequence: 1 });
+
+    expect(harness.realtimeSignals).toContainEqual({ channel: VIEW_CHANGED, payload: { threadId: "t" } });
   });
 });

@@ -1,7 +1,7 @@
 // Le serveur du plugin Grilling : un adaptateur mince entre bb et le lecteur du grilling.
 // Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne au lecteur, et stocke ce que
 // l'app lui confie sous la forme que le lecteur lui rend.
-// Il ne sert que les threads claude-code (D4), où il injecte aussi la consigne du grilling, et ne tient qu'une règle,
+// Il sert tout thread, quel que soit son provider, y injecte la consigne du grilling, et ne tient qu'une règle,
 // parce qu'elle lit le timeline et les événements de bb : quel message de l'agent est terminé.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -19,11 +19,10 @@ import {
   type ThreadMessage,
 } from "./grilling/reader";
 
-const PROVIDER = "claude-code";
 const STATE_FILE = "grilling.json";
 
 /**
- * La consigne du grilling (D22 et D23 de #13), injectée dans les seuls threads claude-code : le format des séries, le
+ * La consigne du grilling (D22 et D23 de #13), injectée dans tout thread : le format des séries, le
  * schéma du fichier d'état et les règles des décisions viennent du lecteur.
  */
 const GRILLING_INSTRUCTIONS = `Quand tu mènes un grilling (les séries de questions des skills \`grilling\` ou \`domain-modeling\`), le plugin Grilling de bb lit tes séries dans le transcript. Tiens-en le format à la lettre, et tiens pour lui un fichier d'état.
@@ -146,7 +145,8 @@ type TurnEvent = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["events"]["lis
 /**
  * L'agent écrit tant que le thread travaille et que son dernier événement de tour n'est pas l'arrêt de l'agent principal
  * (`turn/mainRun/updated` à `idle`), qu'un sous-agent en arrière-plan peut suivre sans que le thread cesse de travailler.
- * Sans dernier événement, l'agent écrit : le message en cours n'est lu qu'à la fin du travail du thread.
+ * Sans cet arrêt, que Codex ne signale pas, ou sans dernier événement, l'agent écrit : le message en cours n'est lu qu'à la
+ * fin du travail du thread.
  */
 function agentWriting(status: ThreadStatus, lastTurnEvent: TurnEvent | null): boolean {
   if (!AGENT_WORKING.includes(status)) return false;
@@ -172,10 +172,9 @@ async function readQueuedMessages(bb: BbPluginApi, threadId: string): Promise<st
   return queued.map(({ content }) => content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"));
 }
 
-/** La vue du grilling du thread ; celle d'un thread sans message hors des threads claude-code, que le plugin ne sert pas (D4). */
+/** La vue du grilling du thread. */
 async function readView(bb: BbPluginApi, threadId: string): Promise<GrillingView> {
   const thread = await bb.sdk.threads.get({ threadId });
-  if (thread.providerId !== PROVIDER) return readGrilling({ messages: [] });
   const agentWorking = AGENT_WORKING.includes(thread.status);
   const [rows, metadata, stateFileContent, lastTurnEvent, queuedMessages] = await Promise.all([
     readTimeline(bb, threadId),
@@ -204,16 +203,9 @@ export default async function plugin(bb: BbPluginApi) {
     saveUnvalidatedText: ({ threadId, seriesId, number, text }) => patchMetadata(threadId, unvalidatedTextPatch(seriesId, number, text)),
   });
 
-  bb.agents.configure(({ provider }) => ({
-    tools: [],
-    skills: [],
-    ...(provider.id === PROVIDER ? { instructions: GRILLING_INSTRUCTIONS } : {}),
-  }));
+  bb.agents.configure(() => ({ tools: [], skills: [], instructions: GRILLING_INSTRUCTIONS }));
 
-  // Le plugin ne sert que les threads claude-code (D4).
-  const onThreadChange = ({ thread }: { thread: { id: string; providerId: string } }) => {
-    if (thread.providerId === PROVIDER) signal(thread.id);
-  };
+  const onThreadChange = ({ thread }: { thread: { id: string } }) => signal(thread.id);
   bb.events.on("thread.idle", onThreadChange);
   bb.events.on("thread.failed", onThreadChange);
   bb.events.on("experimental_thread.events", onThreadChange);
