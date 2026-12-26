@@ -49,13 +49,19 @@ describe("message terminé", () => {
 });
 
 describe("réponses non envoyées", () => {
-  /** Un plugin chargé sur un hôte factice, dont les métadonnées du thread vivent en mémoire comme chez bb (`set` fusionne, `remove` efface). */
-  async function loaded(metadata: Record<string, unknown>) {
+  const series = "❓ **Q1** - **Ordre** : on grille avant #12 ?\n➡️ Oui.\n\n---\n\n❓ **Q2** - **Nom** : lequel ?\n➡️ Oui.";
+
+  /** Un plugin chargé sur un hôte factice, dont les métadonnées vivent en mémoire comme chez bb (`set` fusionne, `remove` efface), chaque appel rendant la main avant d'agir. */
+  async function loaded() {
+    const metadata: Record<string, unknown> = {};
     const { bb, harness } = createFakePluginHost({
       sdk: {
         threads: {
-          getPluginMetadata: async () => metadata,
+          get: async () => ({ providerId: "claude-code", status: "idle" }),
+          timeline: async () => ({ rows: [agent(10, series)], timelinePage: { olderCursor: null } }),
+          getPluginMetadata: async () => ({ ...metadata }),
           updatePluginMetadata: async ({ set = {}, remove = [] }: { set?: Record<string, unknown>; remove?: string[] }) => {
+            await Promise.resolve();
             Object.assign(metadata, set);
             for (const key of remove) delete metadata[key];
             return metadata;
@@ -64,18 +70,31 @@ describe("réponses non envoyées", () => {
       },
     });
     await plugin(bb);
-    return harness;
+    const question = (number: number) => ({ threadId: "t", seriesId: "10", number });
+    const questions = async () => ((await harness.callRpc("getView", { threadId: "t" })) as GrillingView).currentSeries!.questions;
+    return { harness, question, questions };
   }
 
-  it("efface à l'envoi les réponses de la série envoyée, et elles seules", async () => {
-    const metadata: Record<string, unknown> = { "333": { Q1: { kind: "yes" } } };
-    const harness = await loaded(metadata);
-    await harness.callRpc("saveAnswer", { threadId: "t", seriesId: "816", number: 17, answer: { kind: "yes" } });
-    await harness.callRpc("saveAnswer", { threadId: "t", seriesId: "816", number: 18, answer: { kind: "free", text: "non" } });
+  it("garde toutes deux deux réponses enregistrées en même temps", async () => {
+    const { harness, question, questions } = await loaded();
 
-    await harness.callRpc("clearSeries", { threadId: "t", seriesId: "816" });
+    await Promise.all([
+      harness.callRpc("saveAnswer", { ...question(1), answer: { kind: "yes" } }),
+      harness.callRpc("saveAnswer", { ...question(2), answer: { kind: "free", text: "Flux" } }),
+    ]);
 
-    expect(metadata).toEqual({ "333": { Q1: { kind: "yes" } } });
+    expect((await questions()).map((q) => q.answerState.kind)).toEqual(["unsent", "unsent"]);
+  });
+
+  it("garde le texte pas encore validé jusqu'à la réponse à sa question", async () => {
+    const { harness, question, questions } = await loaded();
+
+    await harness.callRpc("saveUnvalidatedText", { ...question(1), text: "oui,\nmais" });
+    await harness.callRpc("saveUnvalidatedText", { ...question(2), text: "Fl" });
+    expect((await questions()).map((q) => q.freeAnswerText)).toEqual(["oui,\nmais", "Fl"]);
+
+    await harness.callRpc("saveAnswer", { ...question(1), answer: { kind: "yes" } });
+    expect((await questions()).map((q) => q.freeAnswerText)).toEqual(["", "Fl"]);
   });
 });
 

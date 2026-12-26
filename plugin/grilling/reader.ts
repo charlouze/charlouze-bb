@@ -12,8 +12,6 @@ export interface ThreadMessage {
 export interface Question {
   number: number;
   title: string;
-  /** Le corps entier, choix compris. */
-  body: string;
   /** Le corps sans la liste de choix qui le clôt ; le corps entier quand la question est sans choix. */
   bodyBeforeChoices: string;
   /** Les choix, dans leur ordre ; aucun, ou au moins deux. */
@@ -47,7 +45,7 @@ export const answerSchema = z.discriminatedUnion("kind", [
 ]);
 export type Answer = z.infer<typeof answerSchema>;
 
-/** La clé d'une question parmi les réponses non envoyées d'une série : `Q4`. */
+/** Le nom d'une question, dans l'interface, dans le message de réponse et dans les clés des métadonnées : `Q4`. */
 export const questionKey = (number: number) => `Q${number}`;
 
 /** L'état de la réponse à une question : aucune, non envoyée, ou envoyée, telle que l'humain l'a écrite. */
@@ -57,11 +55,14 @@ export type AnswerState =
   | { kind: "sent"; sentAnswer: string };
 
 export interface CurrentSeriesQuestion extends Question {
-  /** La série où la question est posée : ses réponses non envoyées y sont stockées. */
-  seriesId: string;
   answerState: AnswerState;
-  /** Le numéro de la question qu'ouvre une réponse à celle-ci : la première sans réponse qui la suit, sinon elle-même. */
-  openedByAnswer: number;
+  /** Ce que contient le champ de sa réponse libre : le texte pas encore validé, sinon celui de sa réponse libre, sinon rien. */
+  freeAnswerText: string;
+  /**
+   * Le numéro de la question qu'ouvre une réponse à celle-ci : la première sans réponse qui la suit, sinon la première
+   * laissée sans réponse ; `null` quand il n'en reste aucune (D13 de #69).
+   */
+  openedByAnswer: number | null;
 }
 
 export interface CurrentSeries {
@@ -69,10 +70,12 @@ export interface CurrentSeries {
   questions: CurrentSeriesQuestion[];
   /** Combien de ses questions ont une réponse, envoyée ou non. */
   answeredCount: number;
+  /** Combien de ses questions n'ont pas de réponse. */
+  unansweredCount: number;
   /** Le message de réponse à envoyer, ou `null` tant qu'une question n'a pas de réponse : la série ne peut pas partir. */
   answerMessage: string | null;
-  /** Le numéro de la question qu'ouvre la bannière : la première sans réponse, sinon la première. */
-  openedFromBanner: number;
+  /** Le numéro de la première question sans réponse, ouverte d'abord ; `null` quand toutes en ont une. */
+  firstUnanswered: number | null;
 }
 
 export interface GrillingInput {
@@ -148,7 +151,7 @@ export type PendingQuestion = StateFile["pending"][number];
 export type Term = StateFile["terms"][number];
 export type Adr = StateFile["adrs"][number];
 
-/** Une décision réglée : une question qui a une réponse envoyée. */
+/** Une décision réglée : une question qui a une réponse envoyée, hors de la série en cours, qui montre les siennes. */
 export interface SettledDecision {
   seriesId: string;
   number: number;
@@ -212,7 +215,7 @@ export function readGrilling({ messages, metadata, stateFileContent, agentWorkin
   const { series, sentAnswers } = readSeries(messages);
   const last = series.at(-1);
   const current = last?.questions.some((q) => !sentAnswers.has(q)) ? currentSeries(last, sentAnswers, metadata) : null;
-  const settled = series.flatMap(({ id, questions }) =>
+  const settled = (current === null ? series : series.slice(0, -1)).flatMap(({ id, questions }) =>
     questions.flatMap((question) => {
       const answer = sentAnswers.get(question);
       return answer === undefined ? [] : [{ seriesId: id, number: question.number, title: question.title, answer }];
@@ -257,33 +260,28 @@ function answersByNumber(text: string): Map<number, string> {
   );
 }
 
-/**
- * Les réponses non envoyées d'une série, une fois `answer` donnée à la question `number`, à écrire sous `seriesId`.
- * `stored` est ce qui est stocké, sans garantie de forme ; les réponses invalides y sont laissées de côté.
- */
-export function withUnsentAnswer(
-  stored: unknown,
-  seriesId: string,
-  number: number,
-  answer: Answer,
-): Record<string, Record<string, Answer>> {
-  return { [seriesId]: { ...storedAnswers(stored, seriesId), [questionKey(number)]: answer } };
+/** Un changement des métadonnées du plugin pour un thread : `set` fusionne, `remove` efface. */
+export interface MetadataPatch {
+  set?: Record<string, Answer | string>;
+  remove?: string[];
 }
 
-/** La clé à effacer pour oublier les réponses non envoyées d'une série, une fois envoyée. */
-export const unsentAnswersKey = (seriesId: string): string => seriesId;
+// Une clé par question pour sa réponse, une autre pour son texte pas encore validé : deux écritures qui se croisent
+// n'effacent rien.
+const unsentAnswerKey = (seriesId: string, number: number) => `unsentAnswer/${seriesId}/${questionKey(number)}`;
+const unvalidatedTextKey = (seriesId: string, number: number) => `unvalidatedText/${seriesId}/${questionKey(number)}`;
 
-/** Les réponses valides stockées pour une série, par clé de question. */
-function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer> {
-  const forSeries = isRecord(stored) ? stored[seriesId] : undefined;
-  if (!isRecord(forSeries)) return {};
-  return Object.fromEntries(
-    Object.entries(forSeries).flatMap(([key, value]) => {
-      const answer = answerSchema.safeParse(value);
-      return answer.success ? [[key, answer.data]] : [];
-    }),
-  );
-}
+/** Donne à une question sa réponse non envoyée, qui remplace la précédente et efface le texte pas encore validé. */
+export const unsentAnswerPatch = (seriesId: string, number: number, answer: Answer): MetadataPatch => ({
+  set: { [unsentAnswerKey(seriesId, number)]: answer },
+  remove: [unvalidatedTextKey(seriesId, number)],
+});
+
+/** Garde le texte pas encore validé d'une réponse libre ; vide, il s'oublie. */
+export const unvalidatedTextPatch = (seriesId: string, number: number, text: string): MetadataPatch =>
+  text === ""
+    ? { remove: [unvalidatedTextKey(seriesId, number)] }
+    : { set: { [unvalidatedTextKey(seriesId, number)]: text } };
 
 /** La réponse stockée `answer` si la question la propose : l'un de ses choix, « Oui » sans choix, ou une réponse libre ; sinon `null`. */
 function answerTo({ choices }: Question, answer: Answer | undefined): Answer | null {
@@ -295,29 +293,38 @@ function answerTo({ choices }: Question, answer: Answer | undefined): Answer | n
 
 /** La série en cours `series`, avec l'état de la réponse à chacune de ses questions. */
 function currentSeries(series: Series, sentAnswers: Map<Question, string>, metadata: unknown): CurrentSeries {
-  const stored = storedAnswers(metadata, series.id);
+  const stored = isRecord(metadata) ? metadata : {};
   const states = series.questions.map((question): AnswerState => {
     const sentAnswer = sentAnswers.get(question);
     if (sentAnswer !== undefined) return { kind: "sent", sentAnswer };
-    const unsentAnswer = answerTo(question, stored[questionKey(question.number)]);
+    const unsentAnswer = answerTo(question, answerSchema.safeParse(stored[unsentAnswerKey(series.id, question.number)]).data);
     return unsentAnswer === null ? { kind: "none" } : { kind: "unsent", unsentAnswer };
   });
-  const questions = series.questions.map((question, position) => ({
-    ...question,
-    seriesId: series.id,
-    answerState: states[position]!,
-    openedByAnswer:
-      series.questions.find((_, index) => index > position && states[index]!.kind === "none")?.number ?? question.number,
-  }));
-  const firstUnanswered = questions.find((q) => q.answerState.kind === "none");
+  const unanswered = series.questions.filter((_, position) => states[position]!.kind === "none");
+  const questions = series.questions.map((question, position) => {
+    const answerState = states[position]!;
+    const text = stored[unvalidatedTextKey(series.id, question.number)];
+    const others = unanswered.filter((other) => other.number !== question.number);
+    const next = others.find((other) => series.questions.indexOf(other) > position) ?? others[0];
+    return {
+      ...question,
+      answerState,
+      freeAnswerText: typeof text === "string" ? text : freeTextOf(answerState),
+      openedByAnswer: next?.number ?? null,
+    };
+  });
   return {
     seriesId: series.id,
     questions,
-    answeredCount: states.filter((state) => state.kind !== "none").length,
-    answerMessage: firstUnanswered === undefined ? composeAnswerMessage(questions) : null,
-    openedFromBanner: (firstUnanswered ?? questions[0]!).number,
+    answeredCount: questions.length - unanswered.length,
+    unansweredCount: unanswered.length,
+    answerMessage: unanswered.length === 0 ? composeAnswerMessage(questions) : null,
+    firstUnanswered: unanswered[0]?.number ?? null,
   };
 }
+
+const freeTextOf = (state: AnswerState) =>
+  state.kind === "unsent" && state.unsentAnswer.kind === "free" ? state.unsentAnswer.text : "";
 
 /** Le message de réponse : une ligne par question sans réponse envoyée, dans l'ordre (D14 de #69). */
 const composeAnswerMessage = (questions: CurrentSeriesQuestion[]) =>
@@ -456,7 +463,6 @@ function parseQuestion(lines: string[], isLast: boolean): Question | null {
   return {
     number: Number(number),
     title: title!.trim(),
-    body: bodyLead + body,
     bodyBeforeChoices: (bodyLead + bodyBeforeChoices).trim(),
     choices,
     recommendation,

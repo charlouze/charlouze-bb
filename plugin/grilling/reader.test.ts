@@ -1,6 +1,14 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { readGrilling, stateFileSchemaText, withUnsentAnswer, type GrillingView, type ThreadMessage } from "./reader";
+import {
+  readGrilling,
+  stateFileSchemaText,
+  unsentAnswerPatch,
+  unvalidatedTextPatch,
+  type GrillingView,
+  type MetadataPatch,
+  type ThreadMessage,
+} from "./reader";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -11,6 +19,13 @@ const ghj2 = fixture("series-thr_ghjixak8c6-2.assistant.txt");
 
 const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
 const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
+/** Les métadonnées où chaque série a ces réponses non envoyées, par clé de question. */
+const stored = (bySeries: Record<string, Record<string, unknown>>) =>
+  Object.fromEntries(
+    Object.entries(bySeries).flatMap(([seriesId, answers]) =>
+      Object.entries(answers).map(([key, answer]) => [`unsentAnswer/${seriesId}/${key}`, answer]),
+    ),
+  );
 /** Les décisions réglées de l'onglet, dans l'ordre. */
 const settledOf = (messages: ThreadMessage[]) =>
   readGrilling({ messages }).tab.flatMap((section) => (section.kind === "settled" ? section.decisions : []));
@@ -28,7 +43,7 @@ describe("découpage des séries", () => {
       recommendation:
         "Oui. On grille maintenant et on rédige la spec après celle de #12. Ce qui touche la base est noté ici comme hypothèse, à vérifier quand on écrira la spec.",
     });
-    expect(questions[0]!.body).toMatch(/^#13 reprend « le plugin.*\(plugin, panneau\)\.$/);
+    expect(questions[0]!.bodyBeforeChoices).toMatch(/^#13 reprend « le plugin.*\(plugin, panneau\)\.$/);
     expect(questions[7]!.recommendation).toBe(
       "Oui, le panneau est une aide pour l'humain, et `/to-spec` ignore le fichier d'état.",
     );
@@ -62,7 +77,7 @@ describe("découpage des séries", () => {
     const questions = view.currentSeries!.questions;
     expect(questions.map((q) => q.number)).toEqual([16, 17, 18, 14]);
     expect(questions[3]).toMatchObject({ title: "L'écran du verdict", recommendation: "Oui." });
-    expect(questions[3]!.body).toMatch(/^\*\(sans réponse\)\* chat de l'élément ouvert ;/);
+    expect(questions[3]!.bodyBeforeChoices).toMatch(/^\*\(sans réponse\)\* chat de l'élément ouvert ;/);
   });
 
   it("garde en tête du corps une annotation dans le gras du numéro, et ignore le texte entre --- et la question suivante", () => {
@@ -75,9 +90,9 @@ describe("découpage des séries", () => {
       [7, "Quand le dernier snapshot n'a pas de catégories"],
       [8, "La jauge dans l'onglet"],
     ]);
-    expect(questions[0]!.body).toMatch(/^\(à préciser\) je lis \*\*seulement/);
+    expect(questions[0]!.bodyBeforeChoices).toMatch(/^\(à préciser\) je lis \*\*seulement/);
     expect(questions[0]!.recommendation).toBe("Oui aux deux : le remplissage seul, et le thread sélectionné seul.");
-    expect(questions[1]!.body).toMatch(/^\(à préciser, toujours ouverte\) tu as accepté/);
+    expect(questions[1]!.bodyBeforeChoices).toMatch(/^\(à préciser, toujours ouverte\) tu as accepté/);
     expect(questions[3]!.recommendation).toBe("On la reprend");
   });
 
@@ -86,8 +101,8 @@ describe("découpage des séries", () => {
 
     const questions = view.currentSeries!.questions;
     expect(questions.map((q) => q.title)).toEqual(["Qui pilote le débogueur ?", "Quels programmes déboguer ?", "Lancer ou rejoindre ?"]);
-    expect(questions[0]!.body).toMatch(/^- \(a\) \*\*L'agent seul\*\*/);
-    expect(questions[0]!.body).toMatch(/C'est la question qui décide de presque tout le reste\.$/);
+    expect(questions[0]!.bodyBeforeChoices).toMatch(/^- \(a\) \*\*L'agent seul\*\*/);
+    expect(questions[0]!.bodyBeforeChoices).toMatch(/C'est la question qui décide de presque tout le reste\.$/);
     expect(questions[0]!.recommendation).toBe("(a), l'agent seul.");
     expect(questions[2]!.recommendation).toBe("(a), l'agent lance.");
   });
@@ -128,7 +143,12 @@ describe("découpage des séries", () => {
 });
 
 /** Les réponses envoyées, dans l'ordre des questions : numéro et réponse. */
-const sentAnswersOf = (messages: ThreadMessage[]) => settledOf(messages).map((d) => [d.number, d.answer]);
+const sentAnswersOf = (messages: ThreadMessage[]) => [
+  ...settledOf(messages).map((d) => [d.number, d.answer]),
+  ...(readGrilling({ messages }).currentSeries?.questions ?? []).flatMap(({ number, answerState }) =>
+    answerState.kind === "sent" ? [[number, answerState.sentAnswer]] : [],
+  ),
+];
 
 describe("choix d'une question", () => {
   const questionsOf = (text: string) => readGrilling({ messages: [agent("1", text)] }).currentSeries!.questions;
@@ -155,7 +175,7 @@ describe("choix d'une question", () => {
       recommendedChoiceLabel: null,
       recommendationReason: expect.stringMatching(/^On les consulte sans y répondre/),
     });
-    expect(tracking!.bodyBeforeChoices).toBe(tracking!.body);
+    expect(tracking!.bodyBeforeChoices).toMatch(/restent-ils dans l'onglet Grilling, sur les deux formats \?$/);
   });
 
   it("lit les choix d'une vraie série aux étiquettes en gras, séparés par des lignes vides ou non", () => {
@@ -272,7 +292,7 @@ describe("choix d'une question", () => {
   describe("comme réponse", () => {
     const series = agent("816", fixture("series-choix-73.assistant.txt"));
     const currentOf = (answers: Record<string, unknown>) =>
-      readGrilling({ messages: [series], metadata: { "816": answers } }).currentSeries!;
+      readGrilling({ messages: [series], metadata: stored({ "816": answers }) }).currentSeries!;
 
     it("part par son étiquette, et le message envoyé est relu comme les mêmes réponses", () => {
       const answerMessage = currentOf({
@@ -319,11 +339,11 @@ describe("série en cours", () => {
   });
 
   it("est la dernière série, seule, même posée avant la fin de la précédente", () => {
-    const view = readGrilling({ messages: [agent("10", ghj1), agent("20", ghj2)], metadata: { "10": { Q2: { kind: "yes" } } } });
+    const view = readGrilling({ messages: [agent("10", ghj1), agent("20", ghj2)], metadata: stored({ "10": { Q2: { kind: "yes" } } }) });
 
     expect(view.series.map((s) => s.id)).toEqual(["10", "20"]);
     expect(view.currentSeries).toMatchObject({ seriesId: "20", answeredCount: 0 });
-    expect(view.currentSeries?.questions.map((q) => [q.number, q.seriesId, q.title])).toEqual([[5, "20", "Construire ou installer"]]);
+    expect(view.currentSeries?.questions.map((q) => [q.number, q.title])).toEqual([[5, "Construire ou installer"]]);
   });
 
   it("garde les deux questions d'un même message qui portent le même numéro", () => {
@@ -337,7 +357,7 @@ describe("série en cours", () => {
   it("garde ses réponses non envoyées après un message de l'humain qui ne répond à aucune de ses questions", () => {
     const view = readGrilling({
       messages: [agent("816", fixture("series-3.assistant.txt")), human("817", "Fais-moi un résumé, avec Q4 en tête.")],
-      metadata: { "816": { Q17: { kind: "yes" } } },
+      metadata: stored({ "816": { Q17: { kind: "yes" } } }),
     });
 
     expect(view.currentSeries?.seriesId).toBe("816");
@@ -364,7 +384,7 @@ describe("réponses non envoyées et message de la série", () => {
   it("rattache les réponses non envoyées aux questions de la série en cours, sans message à envoyer tant qu'il en manque", () => {
     const current = readGrilling({
       messages: thread,
-      metadata: { "816": { Q17: { kind: "yes" }, Q19: { kind: "free", text: "Plugin, tout court." } } },
+      metadata: stored({ "816": { Q17: { kind: "yes" }, Q19: { kind: "free", text: "Plugin, tout court." } } }),
     }).currentSeries!;
 
     expect(current.questions.map((q) => [q.number, q.answerState])).toEqual([
@@ -372,112 +392,133 @@ describe("réponses non envoyées et message de la série", () => {
       [18, { kind: "none" }],
       [19, { kind: "unsent", unsentAnswer: { kind: "free", text: "Plugin, tout court." } }],
     ]);
-    expect(current).toMatchObject({ answeredCount: 2, answerMessage: null });
+    expect(current).toMatchObject({ answeredCount: 2, unansweredCount: 1, answerMessage: null });
   });
 
   it("compose le message d'une série complète, une réponse libre de plusieurs lignes ramenée sur une seule", () => {
     const view = readGrilling({
       messages: thread,
-      metadata: {
+      metadata: stored({
         "816": { Q17: { kind: "yes" }, Q18: { kind: "free", text: "  non :\n\nun seul contexte  \n" }, Q19: { kind: "yes" } },
-      },
+      }),
     });
 
     expect(view.currentSeries?.answerMessage).toBe("Q17 : oui\nQ18 : non : un seul contexte\nQ19 : oui");
   });
 
   it.each([
-    ["une autre série", { "333": { Q17: { kind: "yes" } } }],
-    ["une question absente de la série", { "816": { Q4: { kind: "yes" } } }],
-    ["une clé qui n'est pas un numéro", { "816": { "17": { kind: "yes" } } }],
-    ["une réponse d'un genre inconnu", { "816": { Q17: { kind: "maybe" } } }],
-    ["une réponse libre vide", { "816": { Q17: { kind: "free", text: "  " } } }],
-    ["une réponse libre sans texte", { "816": { Q17: { kind: "free" } } }],
-    ["des réponses qui ne sont pas un objet", { "816": ["oui"] }],
+    ["une autre série", stored({ "333": { Q17: { kind: "yes" } } })],
+    ["une question absente de la série", stored({ "816": { Q4: { kind: "yes" } } })],
+    ["une clé qui n'est pas un numéro", stored({ "816": { "17": { kind: "yes" } } })],
+    ["une réponse d'un genre inconnu", stored({ "816": { Q17: { kind: "maybe" } } })],
+    ["une réponse libre vide", stored({ "816": { Q17: { kind: "free", text: "  " } } })],
+    ["une réponse libre sans texte", stored({ "816": { Q17: { kind: "free" } } })],
+    ["des réponses rangées par série, comme avant #91", { "816": { Q17: { kind: "yes" } } }],
+    ["un texte pas encore validé qui n'est pas un texte", { "unvalidatedText/816/Q17": 4 }],
     ["des métadonnées qui ne sont pas un objet", "oui"],
     ["des métadonnées absentes", null],
   ])("ignore %s", (_, metadata) => {
     const view = readGrilling({ messages: thread, metadata });
 
     expect(view.currentSeries?.answeredCount).toBe(0);
-    expect(view.currentSeries?.questions.every((q) => q.answerState.kind === "none")).toBe(true);
+    expect(view.currentSeries?.questions.every((q) => q.answerState.kind === "none" && q.freeAnswerText === "")).toBe(true);
   });
 
   it("garde les réponses valides à côté d'une réponse invalide", () => {
     const view = readGrilling({
       messages: thread,
-      metadata: { "816": { Q17: { kind: "yes" }, Q18: { kind: "maybe" } } },
+      metadata: stored({ "816": { Q17: { kind: "yes" }, Q18: { kind: "maybe" } } }),
     });
 
     expect(view.currentSeries?.questions.map((q) => q.answerState.kind)).toEqual(["unsent", "none", "none"]);
   });
 });
 
-describe("navigation entre les questions", () => {
+describe("question à ouvrir", () => {
   const thread = [agent("816", fixture("series-3.assistant.txt"))];
-  const openedByAnswer = (answers: Record<string, unknown>) =>
-    readGrilling({ messages: thread, metadata: { "816": answers } }).currentSeries!.questions.map((q) => [
-      q.number,
-      q.openedByAnswer,
-    ]);
+  const yes = { kind: "yes" } as const;
+  const current = (answers: Record<string, unknown>) => readGrilling({ messages: thread, metadata: stored({ "816": answers }) }).currentSeries!;
+  const openedByAnswer = (answers: Record<string, unknown>) => current(answers).questions.map((q) => [q.number, q.openedByAnswer]);
 
-  it("ouvre après une réponse la première question sans réponse qui la suit", () => {
-    expect(openedByAnswer({ Q18: { kind: "yes" } })).toEqual([
+  it("est, après une réponse, la première question sans réponse qui la suit", () => {
+    expect(openedByAnswer({ Q18: yes })).toEqual([
       [17, 19],
       [18, 19],
-      [19, 19],
+      [19, 17],
     ]);
   });
 
-  it("reste sur la question répondue quand aucune question sans réponse ne la suit, même si une la précède", () => {
-    expect(openedByAnswer({ Q19: { kind: "yes" } })).toEqual([
+  it("est, quand aucune question sans réponse ne la suit, la première laissée sans réponse", () => {
+    expect(openedByAnswer({ Q19: yes })).toEqual([
       [17, 18],
-      [18, 18],
-      [19, 19],
+      [18, 17],
+      [19, 17],
     ]);
   });
 
-  const openedFromBanner = (answers: Record<string, unknown>) =>
-    readGrilling({ messages: thread, metadata: { "816": answers } }).currentSeries!.openedFromBanner;
-
-  it("ouvre depuis la bannière la première question sans réponse", () => {
-    expect(openedFromBanner({})).toBe(17);
-    expect(openedFromBanner({ Q17: { kind: "yes" }, Q19: { kind: "yes" } })).toBe(18);
+  it("n'existe plus après la dernière réponse", () => {
+    expect(openedByAnswer({ Q17: yes, Q18: yes })).toEqual([
+      [17, 19],
+      [18, 19],
+      [19, null],
+    ]);
   });
 
-  it("ouvre depuis la bannière la première question quand toutes ont une réponse", () => {
-    expect(openedFromBanner({ Q17: { kind: "yes" }, Q18: { kind: "yes" }, Q19: { kind: "yes" } })).toBe(17);
+  it("est d'abord la première question sans réponse, et aucune quand toutes en ont une", () => {
+    expect(current({}).firstUnanswered).toBe(17);
+    expect(current({ Q17: yes, Q19: yes }).firstUnanswered).toBe(18);
+    expect(current({ Q17: yes, Q18: yes, Q19: yes }).firstUnanswered).toBeNull();
   });
-
 });
 
-describe("enregistrer une réponse non envoyée", () => {
-  it("ajoute la réponse à celles de la série, sans toucher aux autres séries", () => {
-    const stored = { "816": { Q17: { kind: "yes" } }, "333": { Q1: { kind: "yes" } } };
+describe("enregistrer une réponse ou un texte pas encore validé", () => {
+  const thread = [agent("816", fixture("series-3.assistant.txt"))];
+  const yes = { kind: "yes" } as const;
+  /** Les métadonnées après ces écritures, appliquées comme bb le fait : `set` fusionne, `remove` efface. */
+  const after = (...patches: MetadataPatch[]) => {
+    const metadata: Record<string, unknown> = {};
+    for (const { set = {}, remove = [] } of patches) {
+      Object.assign(metadata, set);
+      for (const key of remove) delete metadata[key];
+    }
+    return metadata;
+  };
+  const q18 = (...patches: MetadataPatch[]) => readGrilling({ messages: thread, metadata: after(...patches) }).currentSeries!.questions[1]!;
 
-    expect(withUnsentAnswer(stored, "816", 19, { kind: "free", text: "Plugin" })).toEqual({
-      "816": { Q17: { kind: "yes" }, Q19: { kind: "free", text: "Plugin" } },
-    });
+  it("n'écrit que ce qui touche la question : deux réponses données en même temps sont gardées toutes deux", () => {
+    const first = unsentAnswerPatch("816", 17, yes);
+    const second = unsentAnswerPatch("816", 18, { kind: "free", text: "non" });
+
+    for (const patches of [[first, second], [second, first]])
+      expect(readGrilling({ messages: thread, metadata: after(...patches) }).currentSeries!.answeredCount).toBe(2);
   });
 
   it("remplace la réponse déjà donnée à la question", () => {
-    expect(withUnsentAnswer({ "816": { Q17: { kind: "yes" } } }, "816", 17, { kind: "free", text: "non" })).toEqual({
-      "816": { Q17: { kind: "free", text: "non" } },
+    expect(q18(unsentAnswerPatch("816", 18, yes), unsentAnswerPatch("816", 18, { kind: "free", text: "non" })).answerState).toEqual({
+      kind: "unsent",
+      unsentAnswer: { kind: "free", text: "non" },
     });
   });
 
-  it("laisse tomber les réponses stockées invalides", () => {
-    expect(withUnsentAnswer({ "816": { Q17: { kind: "maybe" }, Q18: { kind: "yes" } } }, "816", 19, { kind: "yes" })).toEqual({
-      "816": { Q18: { kind: "yes" }, Q19: { kind: "yes" } },
-    });
+  it("garde un texte pas encore validé, qui n'est pas une réponse", () => {
+    expect(q18(unvalidatedTextPatch("816", 18, "non,\nmais"))).toMatchObject({ freeAnswerText: "non,\nmais", answerState: { kind: "none" } });
   });
 
-  it.each([
-    ["des métadonnées absentes", null],
-    ["des métadonnées qui ne sont pas un objet", "oui"],
-    ["des réponses de la série qui ne sont pas un objet", { "816": ["oui"] }],
-  ])("repart de zéro sur %s", (_, stored) => {
-    expect(withUnsentAnswer(stored, "816", 17, { kind: "yes" })).toEqual({ "816": { Q17: { kind: "yes" } } });
+  it("oublie un texte pas encore validé que l'humain a effacé", () => {
+    const metadata = after(unvalidatedTextPatch("816", 18, "non"), unvalidatedTextPatch("816", 18, ""));
+
+    expect(metadata).toEqual({});
+  });
+
+  it("efface le texte pas encore validé quand la question reçoit une réponse", () => {
+    expect(q18(unvalidatedTextPatch("816", 18, "non"), unsentAnswerPatch("816", 18, yes)).freeAnswerText).toBe("");
+  });
+
+  it("rend le texte d'une réponse libre, puis celui que l'humain écrit par-dessus", () => {
+    const answer = unsentAnswerPatch("816", 18, { kind: "free", text: "non\nmerci" });
+
+    expect(q18(answer).freeAnswerText).toBe("non\nmerci");
+    expect(q18(answer, unvalidatedTextPatch("816", 18, "non\nmerci bien")).freeAnswerText).toBe("non\nmerci bien");
   });
 });
 
@@ -534,7 +575,7 @@ describe("réponses envoyées", () => {
     const yes = { kind: "yes" };
     const { questions, answeredCount, answerMessage } = readGrilling({
       messages: [series, human("817", "Q18 : non")],
-      metadata: { "816": { Q17: yes, Q18: yes, Q19: yes } },
+      metadata: stored({ "816": { Q17: yes, Q18: yes, Q19: yes } }),
     }).currentSeries!;
 
     expect(questions[1]!.answerState).toEqual({ kind: "sent", sentAnswer: "non" });
@@ -577,7 +618,6 @@ describe("réponses envoyées", () => {
       ["1", 1, "oui"],
       ["1", 2, "oui"],
       ["1", 3, "Je ne comprend pas"],
-      ["3", 3, "oui"],
     ]);
     expect(currentOf(messages)?.questions.map((q) => [q.number, q.answerState.kind])).toEqual([[3, "sent"], [4, "none"]]);
   });
@@ -669,7 +709,7 @@ describe("formes d'une réponse envoyée", () => {
     const series = agent("816", fixture("series-3.assistant.txt"));
     const composed = readGrilling({
       messages: [series],
-      metadata: { "816": { Q17: { kind: "yes" }, Q18: { kind: "free", text: "en suspens" }, Q19: { kind: "free", text: "Plugin,\ntout court." } } },
+      metadata: stored({ "816": { Q17: { kind: "yes" }, Q18: { kind: "free", text: "en suspens" }, Q19: { kind: "free", text: "Plugin,\ntout court." } } }),
     }).currentSeries!.answerMessage!;
 
     expect(sentAnswersOf([series, human("821", composed)])).toEqual([
@@ -699,7 +739,7 @@ describe("sections de l'onglet", () => {
         human("821", fixture("answers-3.human.txt")),
         agent("927", fixture("series-4.assistant.txt")),
       ],
-      metadata: { "927": { Q19: { kind: "free", text: "Plugin" } } },
+      metadata: stored({ "927": { Q19: { kind: "free", text: "Plugin" } } }),
     });
 
     expect(view.tab.map((section) => section.kind)).toEqual(["settled", "currentSeries"]);
@@ -709,10 +749,16 @@ describe("sections de l'onglet", () => {
     ]);
   });
 
+  it("ne montre que dans Série en cours une question de la série en cours déjà répondue depuis le composer", () => {
+    const view = readGrilling({ messages: [agent("816", fixture("series-3.assistant.txt")), human("817", "Q18 : non")] });
+
+    expect(view.tab.map((section) => section.kind)).toEqual(["currentSeries"]);
+  });
+
   it("montre dans Série en cours toutes les questions de la série en cours, celles sans réponse comprises", () => {
     const view = readGrilling({
       messages: [agent("816", fixture("series-3.assistant.txt"))],
-      metadata: { "816": { Q18: { kind: "yes" } } },
+      metadata: stored({ "816": { Q18: { kind: "yes" } } }),
     });
 
     expect(view.tab.map((section) => section.kind)).toEqual(["currentSeries"]);
@@ -743,7 +789,7 @@ describe("fichier d'état", () => {
     view.tab.filter((section) => ["pending", "terms", "adrs"].includes(section.kind));
 
   it("ajoute En attente, Termes et ADR d'un ancien fichier, dans cet ordre, après les sections du transcript", () => {
-    const view = readGrilling({ messages: [series], metadata: { "816": { Q17: { kind: "yes" } } }, stateFileContent });
+    const view = readGrilling({ messages: [series], metadata: stored({ "816": { Q17: { kind: "yes" } } }), stateFileContent });
 
     expect(view.tab).toEqual([
       expect.objectContaining({ kind: "currentSeries" }),
