@@ -46,15 +46,23 @@ _Code_: `answer`
 Une réponse donnée à une question de la série en cours, pas encore partie dans un message de réponse.
 _Code_: `unsentAnswer`
 
-**Décision réglée** :
-Une question qui a une réponse autre que « en suspens », tant qu'aucune question reposée ne la remplace.
-_Avoid_: validé
-_Code_: `settled`, « Réglé » dans l'interface
+**Décision** :
+Ce que l'on cherche à trancher par une ou plusieurs questions, puis ce que l'on en retient. Elle est « en discussion », « réglée » ou « abandonnée ».
+_Avoid_: question
+_Code_: `decision`, « Décision » dans l'interface
 
-**Question reposée** :
-Une question que l'agent pose à nouveau sous le même titre, ou dans la série en cours sous le même numéro, et qui remplace l'ancienne.
-_Avoid_: reprise
-_Code_: `askedAgain`
+**Décision en discussion** :
+Une décision sur laquelle il reste quelque chose à demander.
+_Code_: `discussed`, « en discussion » dans l'interface
+
+**Décision réglée** :
+Une décision tranchée, sur laquelle il ne reste rien à demander.
+_Avoid_: validé
+_Code_: `settled`, « réglée » dans l'interface
+
+**Décision abandonnée** :
+Une décision devenue sans objet, ou pas encore tranchée quand l'humain arrête le grilling.
+_Code_: `abandoned`, « abandonnée » dans l'interface
 
 **Nouvel avis** :
 Un message de l'humain qui remet en cause une décision réglée ou abandonnée, et amène une nouvelle question.

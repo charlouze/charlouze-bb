@@ -8,6 +8,7 @@ import { z } from "zod";
 import { VIEW_CHANGED } from "./channel";
 import {
   answerSchema,
+  decisionRulesText,
   readGrilling,
   seriesFormatText,
   stateFileSchemaText,
@@ -22,8 +23,8 @@ const PROVIDER = "claude-code";
 const STATE_FILE = "grilling.json";
 
 /**
- * La consigne du grilling (D22 et D23 de #13), injectée dans les seuls threads claude-code : le format des séries et le schéma
- * du fichier d'état viennent du lecteur.
+ * La consigne du grilling (D22 et D23 de #13), injectée dans les seuls threads claude-code : le format des séries, le
+ * schéma du fichier d'état et les règles des décisions viennent du lecteur.
  */
 const GRILLING_INSTRUCTIONS = `Quand tu mènes un grilling (les séries de questions des skills \`grilling\` ou \`domain-modeling\`), le plugin Grilling de bb lit tes séries dans le transcript. Tiens-en le format à la lettre, et tiens pour lui un fichier d'état.
 
@@ -37,6 +38,10 @@ Le fichier d'état : \`${STATE_FILE}\`, à la racine du dossier \`$BB_THREAD_STO
 - Il ne reprend ni les questions posées ni leurs réponses : le transcript seul en fait foi.
 - Ni le grilling ni \`/to-spec\` n'en dépendent : ce que le grilling règle reste dans la conversation, comme sans bb.
 - Hors grilling, ne le crée pas.
+
+Quand y tenir les décisions et la fin du grilling :
+
+${decisionRulesText}
 
 Son schéma, en JSON Schema :
 

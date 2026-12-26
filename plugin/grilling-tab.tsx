@@ -1,7 +1,7 @@
 // L'onglet Grilling : le suivi par vues, en lecture seule, et, quand le panneau couvre le thread, la série en cours, où l'on répond.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentMessage } from "./agent-message";
-import { Adrs, PastQuestions, PendingQuestions, QuestionsSection, Terms } from "./follow-up";
+import { Adrs, Decisions, PastQuestions, PendingQuestions, QuestionsSection, Terms } from "./follow-up";
 import { useGrillingView } from "./grilling-view";
 import { useClosePanelOverThread, usePanelOverThread, useTargetTabView, type TabViewId } from "./panel";
 import { FoldedQuestion, QuestionList } from "./question-list";
@@ -19,7 +19,7 @@ export function GrillingTab({ threadId }: { threadId: string }) {
 const READ_ONLY_VIEW_CLASS = "rounded-lg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 /**
- * Une vue à la fois. Les autres restent montées, cachées : consulter les termes ne perd ni la question ouverte, ni le texte
+ * Une vue à la fois. Les autres restent montées, cachées : consulter les décisions ne perd ni la question ouverte, ni le texte
  * en cours, ni le message de l'agent déplié. Quand le panneau couvre le thread, l'envoi de la série reste visible sous ce
  * qui défile, et les autres vues ramènent à la série.
  */
@@ -29,6 +29,8 @@ function GrillingTabContent({ threadId }: { threadId: string }) {
   const closePanelOverThread = useClosePanelOverThread();
   const [selected, setSelected] = useState<TabViewId>("questions");
   useTargetTabView(setSelected);
+  const [unfoldedSubjects, setUnfoldedSubjects] = useState<string[]>([]);
+  const [targetDecision, setTargetDecision] = useState<{ subject: string } | null>(null);
   const prefix = useId();
   const scroller = useRef<HTMLDivElement>(null);
   const questionsScrollTop = useRef(0);
@@ -42,11 +44,18 @@ function GrillingTabContent({ threadId }: { threadId: string }) {
   }, [view?.currentSeries?.seriesId]);
   if (view === null) return null;
 
-  const { currentSeries, pending, past, terms, adrs } = view;
+  const { currentSeries, decisions, pending, past, terms, adrs } = view;
   const answerable = overThread ? currentSeries : null;
   const select = (id: TabViewId) => {
     if (selected === "questions") questionsScrollTop.current = scroller.current?.scrollTop ?? 0;
     setSelected(id);
+  };
+  const toggleDecision = (subject: string) =>
+    setUnfoldedSubjects((unfolded) => (unfolded.includes(subject) ? unfolded.filter((other) => other !== subject) : [...unfolded, subject]));
+  const goToDecision = (subject: string) => {
+    setUnfoldedSubjects((unfolded) => [...unfolded, subject]);
+    setTargetDecision({ subject });
+    select("decisions");
   };
   const returnToSeries = () => {
     select("questions");
@@ -55,6 +64,7 @@ function GrillingTabContent({ threadId }: { threadId: string }) {
   };
   const tabs: TabView<TabViewId>[] = [
     { id: "questions", label: "Questions", count: (currentSeries?.questions.length ?? 0) + pending.length + past.length },
+    { id: "decisions", label: "Décisions", count: decisions.length },
     { id: "terms", label: "Termes", count: terms.length },
     { id: "adrs", label: "ADR", count: adrs.length },
   ];
@@ -105,10 +115,13 @@ function GrillingTabContent({ threadId }: { threadId: string }) {
             )}
             {past.length > 0 && (
               <QuestionsSection title="Passées" count={past.length}>
-                <PastQuestions questions={past} />
+                <PastQuestions questions={past} onGoToDecision={goToDecision} />
               </QuestionsSection>
             )}
           </div>
+        </div>
+        <div {...viewPanel("decisions")} tabIndex={decisions.length === 0 ? 0 : undefined} className={READ_ONLY_VIEW_CLASS}>
+          <Decisions decisions={decisions} unfoldedSubjects={unfoldedSubjects} onToggle={toggleDecision} target={targetDecision} />
         </div>
         <div {...viewPanel("terms")} tabIndex={0} className={READ_ONLY_VIEW_CLASS}>
           <Terms terms={terms} />

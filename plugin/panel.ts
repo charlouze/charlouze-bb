@@ -3,7 +3,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { experimental_useAppPanel, experimental_useFixedTabTarget, type JsonValue } from "@get-bb/plugin-sdk/app";
 
-const TAB_VIEW_IDS = ["questions", "terms", "adrs"] as const;
+const TAB_VIEW_IDS = ["questions", "decisions", "terms", "adrs"] as const;
 /** Une vue de l'onglet Grilling. */
 export type TabViewId = (typeof TAB_VIEW_IDS)[number];
 const isTabViewId = (value: JsonValue): value is TabViewId => TAB_VIEW_IDS.some((id) => id === value);

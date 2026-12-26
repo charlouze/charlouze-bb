@@ -101,6 +101,19 @@ export interface GrillingInput {
 // Les champs inconnus sont ignorés, pas refusés : un ajout de l'agent ne coûte pas tout le fichier.
 const stateFileSchema = z.object({
   version: z.literal(1),
+  decisions: z
+    .array(
+      z.object({
+        subject: z.string().describe("Ce que l'on cherche à trancher, en quelques mots. Il ne change plus : c'est à lui que l'on reconnaît la décision."),
+        text: z.string().describe("Ce que l'on décide, en une phrase : d'abord ce que tu recommandes, puis ce que l'on retient ; pour une décision abandonnée, pourquoi elle l'est. Sans « Recommandation : » ni rappel du statut, que le plugin montre à côté."),
+        status: z
+          .enum(["discussed", "settled", "abandoned"])
+          .describe("« discussed » tant qu'il reste quelque chose à demander, « settled » une fois réglée, « abandoned » une fois abandonnée."),
+        questions: z.array(z.number()).describe("Les numéros de toutes les questions qui portent sur elle : 4 pour Q4."),
+      }),
+    )
+    .default([])
+    .describe("Les décisions du grilling, quel que soit leur statut."),
   pending: z
     .array(
       z.object({
@@ -125,6 +138,11 @@ const stateFileSchema = z.object({
     .array(z.object({ title: z.string(), summary: z.string() }))
     .default([])
     .describe("Les ADR proposées."),
+  finishedAfter: z
+    .number()
+    .nullable()
+    .default(null)
+    .describe("Le numéro de la dernière question posée, quand tu signales la fin du grilling ; `null` avant."),
 });
 type StateFile = z.infer<typeof stateFileSchema>;
 
@@ -141,7 +159,16 @@ export const seriesFormatText = `- Chaque question s'ouvre sur l'en-tête exact 
 - Les questions sont séparées par une ligne \`---\`.
 - La numérotation se poursuit dans tout le thread, d'une série à l'autre : ne réemploie jamais un numéro. Une question posée ne change plus ; pour revenir sur un point, pose une nouvelle question, sous un nouveau numéro.`;
 
-const NO_STATE_FILE: StateFile = { version: 1, pending: [], terms: [], adrs: [] };
+/** Quand l'agent tient les décisions et la fin du grilling dans le fichier d'état (D24 à D28 de #69). */
+export const decisionRulesText = `- Toute question que tu poses porte sur au moins une décision, nouvelle ou existante. Avant de poser une série, mets le fichier à jour : chaque question y est, par son numéro, dans \`questions\` de chacune de ses décisions.
+- Une décision naît \`discussed\` avec la première question qui porte sur elle. Son texte est ta recommandation jusqu'à la première réponse qui permet d'en retenir quelque chose, puis ce que l'on en retient.
+- À chaque réponse, avant toute autre chose, réécris le texte et le statut des décisions qu'elle touche. Une réponse règle sa question, pas forcément ses décisions.
+- Une décision passe à \`settled\` dès qu'elle est tranchée et qu'il ne reste rien à demander à son sujet : ne demande pas à l'humain de le confirmer.
+- Une décision passe à \`abandoned\` quand elle devient sans objet, ou quand l'humain arrête le grilling avant de la trancher ; son texte dit alors pourquoi. Si une question de la série en cours porte sur elle, attends d'abord la réponse. Ne retire jamais une décision du fichier.
+- Quand un nouvel avis de l'humain vise une décision réglée ou abandonnée, pose la question qu'il amène et remets cette même décision à \`discussed\`, sans en créer une autre : ajoute-lui le numéro de la question, et garde son texte jusqu'à la réponse.
+- Le grilling est fini quand il ne reste ni décision \`discussed\` ni question à poser : \`finishedAfter\` reçoit alors le numéro de la dernière question posée. Il reste \`null\` tant qu'une décision est \`discussed\`, et le redevient si tu poses une nouvelle série.`;
+
+const NO_STATE_FILE: StateFile = { version: 1, decisions: [], pending: [], terms: [], adrs: [], finishedAfter: null };
 
 /** Le fichier d'état lu ; un fichier absent, illisible ou d'une version inconnue vaut un fichier vide. */
 function parseStateFile(content: string | null | undefined): StateFile {
@@ -157,15 +184,25 @@ export type PendingQuestion = StateFile["pending"][number];
 export type Term = StateFile["terms"][number];
 export type Adr = StateFile["adrs"][number];
 
-/**
- * Une question passée : posée, et hors de la série en cours. Sa réponse est `null` quand sa série a été dépassée sans que
- * l'humain y réponde.
- */
-export interface PastQuestion extends Question {
-  sentAnswer: PastAnswer | null;
+/** Une question posée, de n'importe quelle série. Sa réponse est `null` tant que l'humain n'en a pas envoyé. */
+export interface AskedQuestion extends Question {
+  sentAnswer: SentAnswer | null;
+  /** Vrai quand l'humain y a répondu sans avoir encore envoyé la série. */
+  hasUnsentAnswer: boolean;
 }
 
-export interface PastAnswer {
+/** Une question passée : posée, et hors de la série en cours, que l'humain y ait répondu ou non. */
+export interface PastQuestion extends AskedQuestion {
+  /** Le sujet de chacune de ses décisions, dans l'ordre de la vue. */
+  decisionSubjects: string[];
+}
+
+/** Une décision, telle que le fichier d'état la donne, avec ses questions déjà posées, dans l'ordre du thread. */
+export interface Decision extends Omit<StateFile["decisions"][number], "questions"> {
+  questions: AskedQuestion[];
+}
+
+export interface SentAnswer {
   /** La réponse envoyée, telle que l'humain l'a écrite. */
   text: string;
   /** La réponse qui se comprend sans la question : « Oui » suivi de la recommandation acceptée, une étiquette du texte de son choix (D35 de #69). */
@@ -174,11 +211,13 @@ export interface PastAnswer {
 
 /**
  * La vue du grilling d'un thread. La série en cours est la dernière, tant que l'une de ses questions n'a pas de réponse
- * envoyée ; sinon `null`. Les questions en attente, les termes et les ADR viennent du fichier d'état seul.
+ * envoyée ; sinon `null`. Les décisions, les questions en attente, les termes et les ADR viennent du fichier d'état seul.
  */
 export interface GrillingView {
   series: Series[];
   currentSeries: CurrentSeries | null;
+  /** Les décisions, celle de la question la plus récente d'abord ; les abandonnées après les autres. */
+  decisions: Decision[];
   pending: PendingQuestion[];
   /** Les questions passées, la plus récente d'abord. */
   past: PastQuestion[];
@@ -223,7 +262,7 @@ export function readGrilling({
   agentWorking = false,
   queuedMessages = [],
 }: GrillingInput): GrillingView {
-  const { pending, terms, adrs } = parseStateFile(stateFileContent);
+  const { decisions: storedDecisions, pending, terms, adrs } = parseStateFile(stateFileContent);
   const { series, sentAnswers } = readSeries(messages);
   const last = series.at(-1);
   const current = last?.questions.some((q) => !sentAnswers.has(q)) ? currentSeries(last, sentAnswers, metadata) : null;
@@ -231,15 +270,38 @@ export function readGrilling({
     const answers = answersByNumber(text);
     return current?.questions.some((q) => q.answerState.kind !== "sent" && answers.has(q.number)) ?? false;
   });
-  const past = (current === null ? series : series.slice(0, -1))
-    .flatMap(({ questions }) =>
-      questions.map((question): PastQuestion => {
-        const text = sentAnswers.get(question);
-        return { ...question, sentAnswer: text === undefined ? null : { text, selfContained: selfContainedAnswer(question, text) } };
-      }),
-    )
+  const asked = series.flatMap(({ id, questions }) =>
+    questions.map((question, position): AskedQuestion => {
+      const text = sentAnswers.get(question);
+      return {
+        ...question,
+        sentAnswer: text === undefined ? null : { text, selfContained: selfContainedAnswer(question, text) },
+        hasUnsentAnswer: current?.seriesId === id && current.questions[position]!.answerState.kind === "unsent",
+      };
+    }),
+  );
+  const decisions = readDecisions(storedDecisions, asked);
+  const past = asked
+    .slice(0, asked.length - (current?.questions.length ?? 0))
+    .map((question): PastQuestion => ({
+      ...question,
+      decisionSubjects: decisions.filter(({ questions }) => questions.includes(question)).map(({ subject }) => subject),
+    }))
     .reverse();
-  return { series, currentSeries: current, pending, past, terms, adrs, agentWorking, answerMessageQueued };
+  return { series, currentSeries: current, decisions, pending, past, terms, adrs, agentWorking, answerMessageQueued };
+}
+
+/** Les décisions du fichier d'état et leurs questions posées ; un numéro qui sert deux fois désigne la dernière de ses questions. */
+function readDecisions(stored: StateFile["decisions"], asked: AskedQuestion[]): Decision[] {
+  const lastByNumber = new Map(asked.map((question) => [question.number, question]));
+  // Sans question posée, une décision vaut -1 : elle passe après les autres.
+  const recency = ({ questions }: Decision) => questions.length === 0 ? -1 : asked.indexOf(questions.at(-1)!);
+  return stored
+    .map(({ questions: numbers, ...decision }) => ({
+      ...decision,
+      questions: asked.filter((question) => numbers.includes(question.number) && lastByNumber.get(question.number) === question),
+    }))
+    .sort((a, b) => Number(a.status === "abandoned") - Number(b.status === "abandoned") || recency(b) - recency(a));
 }
 
 /** La réponse envoyée, complétée quand elle n'est que « oui » ou l'étiquette d'un choix, gras et ponctuation mis à part. */

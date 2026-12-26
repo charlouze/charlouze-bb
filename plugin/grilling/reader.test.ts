@@ -118,7 +118,7 @@ describe("découpage des séries", () => {
   it("ne lit pas de série dans un message sans question", () => {
     const view = readGrilling({ messages: [agent("966", fixture("final-no-series.assistant.txt"))] });
 
-    expect(view).toEqual({ series: [], currentSeries: null, pending: [], past: [], terms: [], adrs: [], agentWorking: false, answerMessageQueued: false });
+    expect(view).toEqual({ series: [], currentSeries: null, decisions: [], pending: [], past: [], terms: [], adrs: [], agentWorking: false, answerMessageQueued: false });
   });
 
   it.each([
@@ -138,7 +138,7 @@ describe("découpage des séries", () => {
 
     const view = readGrilling({ messages: [agent("333", text)] });
 
-    expect(view).toEqual({ series: [], currentSeries: null, pending: [], past: [], terms: [], adrs: [], agentWorking: false, answerMessageQueued: false });
+    expect(view).toEqual({ series: [], currentSeries: null, decisions: [], pending: [], past: [], terms: [], adrs: [], agentWorking: false, answerMessageQueued: false });
   });
 });
 
@@ -819,6 +819,77 @@ describe("réponse passée", () => {
   });
 });
 
+describe("décisions", () => {
+  const q = (number: number, title = `Titre ${number}`) => `❓ **Q${number}** - **${title}** : Le corps.\n➡️ Oui : la recommandation.`;
+  const series = (id: string, ...questions: string[]) => agent(id, questions.join("\n\n---\n\n"));
+  const decision = (subject: string, questions: number[], status = "discussed") => ({ subject, text: `Texte de ${subject}`, status, questions });
+  const read = (messages: ThreadMessage[], decisions: unknown[]) =>
+    readGrilling({ messages, stateFileContent: JSON.stringify({ version: 1, decisions }) });
+
+  it("viennent du fichier d'état, statut compris, chacune avec ses questions dans l'ordre et leur réponse envoyée", () => {
+    const messages = [series("1", q(1), q(2)), human("2", "Q1 : oui\nQ2 : non"), series("3", q(3), q(4)), human("4", "Q3 : plus tard")];
+    const view = read(messages, [decision("Le fichier", [4, 1, 3])]);
+
+    expect(view.decisions).toMatchObject([{ subject: "Le fichier", text: "Texte de Le fichier", status: "discussed" }]);
+    expect(view.decisions[0]!.questions.map(({ number, sentAnswer }) => [number, sentAnswer?.selfContained])).toEqual([
+      [1, "Oui · la recommandation."],
+      [3, "plus tard"],
+      [4, undefined],
+    ]);
+  });
+
+  it("distinguent une réponse pas encore envoyée d'une question sans réponse", () => {
+    const { decisions } = readGrilling({
+      messages: [series("1", q(1), q(2))],
+      metadata: stored({ "1": { Q1: { kind: "yes" } } }),
+      stateFileContent: JSON.stringify({ version: 1, decisions: [decision("Le fichier", [1, 2])] }),
+    });
+
+    expect(decisions[0]!.questions).toMatchObject([
+      { number: 1, sentAnswer: null, hasUnsentAnswer: true },
+      { number: 2, sentAnswer: null, hasUnsentAnswer: false },
+    ]);
+  });
+
+  it("se rangent de la question la plus récente à la plus ancienne, les abandonnées après les autres", () => {
+    const messages = [series("1", q(1), q(2), q(3), q(4))];
+    const { decisions } = read(messages, [
+      decision("Abandonnée", [4], "abandoned"),
+      decision("Ancienne", [1], "settled"),
+      decision("Remise en discussion", [1, 3]),
+      decision("Récente", [2], "settled"),
+    ]);
+
+    expect(decisions.map(({ subject }) => subject)).toEqual(["Remise en discussion", "Récente", "Ancienne", "Abandonnée"]);
+  });
+
+  it("se montrent sans leurs questions quand aucune n'est encore posée", () => {
+    expect(read([series("1", q(1))], [decision("Le fichier", [2])]).decisions).toMatchObject([{ subject: "Le fichier", questions: [] }]);
+  });
+
+  it("se trouvent depuis chacune de leurs questions passées, dans l'ordre de la vue", () => {
+    const messages = [series("1", q(1), q(2), q(3)), human("2", "Q1 : oui\nQ2 : oui\nQ3 : oui")];
+    const { past } = read(messages, [decision("Un", [1]), decision("Deux", [1, 2])]);
+
+    expect(past.map(({ number, decisionSubjects }) => [number, decisionSubjects])).toEqual([
+      [3, []],
+      [2, ["Deux"]],
+      [1, ["Deux", "Un"]],
+    ]);
+  });
+
+  it("mènent à la dernière question d'un numéro qui sert deux fois dans un ancien thread, et elle seule y mène", () => {
+    const messages = [series("1", q(1, "Avant")), human("2", "Q1 : oui"), series("3", q(1, "Après")), human("4", "Q1 : non")];
+    const { decisions, past } = read(messages, [decision("Le fichier", [1])]);
+
+    expect(decisions[0]!.questions.map(({ title }) => title)).toEqual(["Après"]);
+    expect(past.map(({ title, decisionSubjects }) => [title, decisionSubjects])).toEqual([
+      ["Après", ["Le fichier"]],
+      ["Avant", []],
+    ]);
+  });
+});
+
 describe("fichier d'état", () => {
   const series = agent("816", fixture("series-3.assistant.txt"));
   const stateFileContent = JSON.stringify({
@@ -833,12 +904,13 @@ describe("fichier d'état", () => {
     suggestedSubQuestions: { Q18: ["Pourquoi un seul contexte ?"] },
   });
   /** Ce que la vue tire du fichier d'état. */
-  const fromStateFile = ({ pending, terms, adrs }: GrillingView) => ({ pending, terms, adrs });
+  const fromStateFile = ({ decisions, pending, terms, adrs }: GrillingView) => ({ decisions, pending, terms, adrs });
 
   it("donne les questions à venir, les termes et les ADR d'un ancien fichier", () => {
     const view = readGrilling({ messages: [series], stateFileContent });
 
     expect(fromStateFile(view)).toEqual({
+      decisions: [],
       pending: [{ title: "Le nom de l'onglet", waitsFor: "Q18" }],
       terms: [
         { name: "Série", definition: "Les questions posées en un message.", avoid: ["round"], status: "agreed" },
@@ -854,7 +926,13 @@ describe("fichier d'état", () => {
       stateFileContent: JSON.stringify({ version: 1, adrs: [{ title: "A", summary: "B", status: "proposée" }], notes: "…" }),
     });
 
-    expect(fromStateFile(view)).toEqual({ pending: [], terms: [], adrs: [{ title: "A", summary: "B" }] });
+    expect(fromStateFile(view)).toEqual({ decisions: [], pending: [], terms: [], adrs: [{ title: "A", summary: "B" }] });
+  });
+
+  it.each([9, null])("lit un fichier qui dit après quelle question le grilling est fini : %s", (finishedAfter) => {
+    const adrs = [{ title: "A", summary: "B" }];
+
+    expect(readGrilling({ messages: [series], stateFileContent: JSON.stringify({ version: 1, adrs, finishedAfter }) }).adrs).toEqual(adrs);
   });
 
   it.each([
@@ -867,14 +945,14 @@ describe("fichier d'état", () => {
   ])("traite comme absent un fichier %s", (_, file) => {
     const view = readGrilling({ messages: [series], stateFileContent: file });
 
-    expect(fromStateFile(view)).toEqual({ pending: [], terms: [], adrs: [] });
+    expect(fromStateFile(view)).toEqual({ decisions: [], pending: [], terms: [], adrs: [] });
   });
 
   it("décrit son schéma en JSON Schema, la version seule requise", () => {
     const schema = JSON.parse(stateFileSchemaText);
 
     expect(schema.properties.version).toMatchObject({ const: 1 });
-    expect(Object.keys(schema.properties)).toEqual(["version", "pending", "terms", "adrs"]);
+    expect(Object.keys(schema.properties)).toEqual(["version", "decisions", "pending", "terms", "adrs", "finishedAfter"]);
     expect(schema.required).toEqual(["version"]);
   });
 });

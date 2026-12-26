@@ -50,9 +50,21 @@ Les réponses non envoyées, et le texte d'une réponse libre pas encore validé
 
 Le composer reste disponible pendant toute la série en cours.
 
+### Décisions
+
+Toute question posée porte sur au moins une décision, nouvelle ou existante. Une décision naît « en discussion » avec la première question qui porte sur elle. Son texte est la recommandation de l'agent jusqu'à la première réponse qui permet d'en retenir quelque chose, puis ce que l'on en retient.
+
+Une décision est « réglée » quand elle est tranchée et qu'il ne reste rien à demander à son sujet, sans autre confirmation de l'humain.
+
+Une décision est « abandonnée » quand elle devient sans objet, ou quand l'humain arrête le grilling avant de la trancher ; son texte dit alors pourquoi. Une décision sur laquelle porte une question de la série en cours n'est abandonnée qu'après la réponse à cette question.
+
+Un nouvel avis remet « en discussion » la décision réglée ou abandonnée qu'il vise, quand l'agent pose la question qu'il amène. Elle garde son texte jusqu'à la réponse, puis il est réécrit.
+
+L'agent juge du statut des décisions et de la fin du grilling, qu'il ne signale qu'une fois qu'aucune décision n'est « en discussion ». Le plugin les montre tels que le fichier d'état les donne.
+
 ### Onglet Grilling
 
-L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les sections Réglé, Série en cours, En attente, Termes et ADR, et masque une section vide.
+L'onglet « Grilling » du panneau du thread apparaît avec la première série. Il montre, à jour à chaque message, les questions, les décisions, les termes et les ADR du grilling.
 
 L'onglet est en lecture seule, sauf pour répondre à la série en cours quand le panneau couvre le thread.
 
@@ -60,7 +72,7 @@ Les questions y sont en cours, celles de la série en cours, à venir, avec ce q
 
 Une réponse passée se comprend seule : quand elle n'est que « oui » ou l'étiquette d'un choix, elle est suivie de la recommandation acceptée ou du texte du choix.
 
-Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
+Chaque décision y a son sujet, son texte et son statut ; les décisions abandonnées viennent après les autres. Une décision mène à ses questions et à leurs réponses, dans l'ordre, et une question passée à ses décisions.
 
 Quand le panneau couvre le thread, l'onglet montre aussi le texte que l'agent a écrit avant et après les questions de la série en cours.
 
@@ -70,6 +82,6 @@ Chaque terme y a sa définition, son statut, réglé ou en discussion, et ses mo
 
 ### Fichier d'état
 
-Le plugin demande à l'agent de tout thread claude-code de tenir, quand il mène un grilling, un fichier d'état dans le stockage du thread : les questions en attente et ce que chacune attend, les termes réglés ou en discussion, les ADR proposées, et les sous-questions suggérées de chaque question de la série en cours.
+Le plugin demande à l'agent de tenir, quand il mène un grilling, un fichier d'état dans le stockage du thread : les décisions, chacune avec son sujet, son texte, son statut et les numéros de ses questions, les questions en attente et ce que chacune attend, les termes réglés ou en discussion, les ADR proposées, et la fin du grilling.
 
 Le fichier d'état ne reprend ni les questions posées ni leurs réponses : le transcript seul en fait foi. Seul le plugin le lit : ni le framework ni `/to-spec` n'en dépendent.
