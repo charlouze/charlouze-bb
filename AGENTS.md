@@ -12,6 +12,10 @@ The five default labels are used as-is: needs-triage, needs-info, ready-for-agen
 
 Multi-context: `GLOSSARY-MAP.md` at the repo root from the first context, each context's `SPEC.md` and `GLOSSARY.md` in `docs/contexts/<context>/`, one `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Trying the plugin
+
+Before pushing a change that shows on screen, try it yourself in a throwaway bb, never in the running one. See `docs/agents/bb-jetable.md`.
+
 ## charlouze-skills
 
 Language of produced documents: French
