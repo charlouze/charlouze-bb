@@ -8,6 +8,7 @@ import { useSeriesSending, whileSavingAnswer } from "./series-sending";
 import type { rpcContract } from "./server";
 import { Button } from "@/components/ui/button";
 import { COARSE_POINTER_TEXT_BASE_CLASS } from "@/components/ui/coarse-pointer-sizing";
+import { Tag } from "@/components/ui/tag";
 import { cn } from "@/lib/utils";
 
 const unsentAnswerOf = (answerState: AnswerState) => (answerState.kind === "unsent" ? answerState.unsentAnswer : null);
@@ -274,9 +275,7 @@ function AnswerCard({
         </span>{" "}
         <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
           {recommendationReason !== undefined && (
-            <span className="rounded-full bg-surface-attention px-2 py-px text-xs font-medium text-warning-text">
-              Recommandé
-            </span>
+            <Tag tone="attention">Recommandé</Tag>
           )}{" "}
           <Markdown content={text} className="w-full text-sm leading-(--text-sm--line-height) [&_p]:!m-0" />{" "}
           {recommendationReason && (

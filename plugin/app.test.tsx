@@ -77,7 +77,7 @@ const yes: Answer = { kind: "yes" };
 type ThreadActivity = { agentWorking?: boolean; queuedMessages?: string[] };
 
 /** Un serveur en mémoire : les métadonnées du thread, où `set` fusionne et `remove` efface, et la vue relue à chaque appel. */
-function fakeServer({ messages = thread, patches = [] as MetadataPatch[], activity = {} as ThreadActivity } = {}) {
+function fakeServer({ messages = thread, patches = [] as MetadataPatch[], activity = {} as ThreadActivity, stateFile = {} } = {}) {
   const metadata: Record<string, unknown> = {};
   const patch = ({ set = {}, remove = [] }: MetadataPatch) => {
     Object.assign(metadata, set);
@@ -87,7 +87,7 @@ function fakeServer({ messages = thread, patches = [] as MetadataPatch[], activi
   patches.forEach(patch);
   type Target = { seriesId: string; number: number };
   return {
-    getView: () => readGrilling({ messages, metadata, ...activity }),
+    getView: () => readGrilling({ messages, metadata, stateFileContent: JSON.stringify({ version: 1, ...stateFile }), ...activity }),
     saveAnswer: ({ seriesId, number, answer }: Target & { answer: Answer }) => patch(unsentAnswerPatch(seriesId, number, answer)),
     saveUnvalidatedText: ({ seriesId, number, text }: Target & { text: string }) => patch(unvalidatedTextPatch(seriesId, number, text)),
   };
@@ -109,12 +109,13 @@ const renderBanner = (server: Server, composer?: ComposerOptions) =>
     experimental_panel: { openTab: () => true },
   });
 
-const renderTab = (server: Server, composer?: ComposerOptions) =>
+const renderTab = (server: Server, composer?: ComposerOptions, target?: string) =>
   renderSlot(tab, { threadId, environment: null }, {
     rpc: server as never,
     composer,
     context: { threadId },
     experimental_panel: { openTab: () => true, close: () => true },
+    experimental_fixedTabTarget: target === undefined ? undefined : { tabId: "grilling", target },
   });
 
 type Slot = ReturnType<typeof renderBanner>;
@@ -607,7 +608,7 @@ describe("bannière", () => {
     setWidth("phone");
     const slot = await renderList(fakeServer());
 
-    expect(slot.inspection.experimental_panelCalls).toMatchObject([{ method: "openTab", options: { tab: { id: "grilling" } } }]);
+    expect(slot.inspection.experimental_panelCalls).toMatchObject([{ method: "openTab", options: { tab: { id: "grilling" }, target: "questions" } }]);
     expect(slot.queryByRole("list")).toBeNull();
   });
 
@@ -647,7 +648,7 @@ describe("onglet Grilling", () => {
   it("se lit seulement quand le thread reste visible", async () => {
     const slot = renderTab(answered({ 17: yes }));
 
-    const section = await slot.findByRole("region", { name: "Série en cours" });
+    const section = await slot.findByRole("region", { name: "En cours" });
     expect(within(section).getAllByRole("listitem")).toHaveLength(3);
     expect(slot.queryByRole("button")).toBeNull();
     expect(slot.queryByRole("textbox")).toBeNull();
@@ -687,10 +688,10 @@ describe("onglet Grilling", () => {
 
   it("passe de la lecture à la réponse quand la largeur franchit le seuil", async () => {
     const slot = renderTab(fakeServer());
-    await slot.findByRole("region", { name: "Série en cours" });
+    await slot.findByRole("region", { name: "En cours" });
 
     setWidth("phone");
-    expect(slot.getAllByRole("region", { name: "Série en cours" })).toHaveLength(1);
+    expect(slot.getAllByRole("region", { name: "En cours" })).toHaveLength(1);
     expect(sendButton(slot)).toBeTruthy();
     setWidth("desktop");
     expect(slot.queryByRole("button")).toBeNull();
@@ -754,6 +755,19 @@ describe("message de l'agent autour de la série", () => {
     expect(foldButtons(slot)).toEqual(["Réduire", "Lire la suite"]);
   });
 
+  it("garde son état quand l'humain consulte une autre vue", async () => {
+    setLineCount(4);
+    const slot = await renderOverThread();
+    fireEvent.click(slot.getAllByRole("button", { name: "Lire la suite" })[0]!);
+
+    fireEvent.click(slot.getByRole("tab", { name: /^Termes/ }));
+    // Un élément caché n'a pas de hauteur.
+    setLineCount(0);
+    fireEvent.click(slot.getByRole("tab", { name: /^Questions/ }));
+
+    expect(foldButtons(slot)).toEqual(["Réduire", "Lire la suite"]);
+  });
+
   it("se réduit quand la largeur ne lui laisse plus que trois lignes sur quatre", async () => {
     const slot = await renderOverThread();
     expect(foldButtons(slot)).toEqual([]);
@@ -765,12 +779,157 @@ describe("message de l'agent autour de la série", () => {
 
   it("ne se montre sur desktop ni dans la bannière ni dans l'onglet", async () => {
     const tabSlot = renderTab(fakeServer());
-    await tabSlot.findByRole("region", { name: "Série en cours" });
+    await tabSlot.findByRole("region", { name: "En cours" });
     expect(tabSlot.queryByText(before)).toBeNull();
     tabSlot.unmount();
 
     const bannerSlot = await renderList(fakeServer());
     expect(bannerSlot.queryByText(before)).toBeNull();
     expect(bannerSlot.queryByText(after)).toBeNull();
+  });
+});
+
+describe("vues de l'onglet Grilling", () => {
+  const stateFile = {
+    pending: [{ title: "Le nom de l'onglet", waitsFor: "la réponse à Q18" }],
+    terms: [
+      { name: "Série", definition: "Les questions posées en un message.", avoid: ["round", "lot"], status: "agreed" },
+      { name: "Palier", definition: "Une étape du branchement.", status: "discussed" },
+    ],
+    adrs: [{ title: "Un fichier d'état", summary: "Le framework ne change pas." }],
+  };
+  const past = [
+    agent("1", "❓ **Q1** - **Le fichier** : Combien de fichiers ?\n\nA. Un seul\n\nB. Un par surface\n\n➡️ A. Plus simple."),
+    human("2", "Q1 : B"),
+    agent("3", "❓ **Q2** - **Le nom** : Quel nom ?\n➡️ Oui : Flux."),
+    ...thread,
+  ];
+  const viewTab = (slot: Slot, name: string) => slot.getByRole("tab", { name: new RegExp(`^${name}`) });
+  const open = (slot: Slot, name: string) => fireEvent.click(viewTab(slot, name));
+
+  it("s'ouvre sur Questions, et compte ce que chaque vue contient", async () => {
+    const slot = renderTab(fakeServer({ messages: past, stateFile }));
+    await slot.findByRole("tablist");
+
+    expect(slot.getAllByRole("tab").map((tab) => [tab.textContent, tab.getAttribute("aria-selected")])).toEqual([
+      ["Questions 6", "true"],
+      ["Termes 2", "false"],
+      ["ADR 1", "false"],
+    ]);
+    expect(slot.getByRole("tabpanel", { name: /^Questions/ })).toBeTruthy();
+    expect(within(slot.getByRole("region", { name: "À venir" })).getByRole("listitem").textContent).toBe(
+      "Le nom de l'ongletAttend la réponse à Q18",
+    );
+  });
+
+  it("s'ouvre sur la vue que cible son ouverture, puis laisse en changer", async () => {
+    const slot = renderTab(fakeServer(), undefined, "terms");
+    await slot.findByRole("tablist");
+    expect(viewTab(slot, "Termes").getAttribute("aria-selected")).toBe("true");
+
+    open(slot, "ADR");
+    expect(viewTab(slot, "ADR").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("déplie sur place une question passée, avec son énoncé et sa réponse", async () => {
+    const slot = renderTab(fakeServer({ messages: past }));
+    const section = within(await slot.findByRole("region", { name: "Passées" }));
+    expect(section.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      expect.stringMatching(/^Q2 · Le nom.*Sans réponse/),
+      expect.stringMatching(/^Q1 · Le fichier.*B · Un par surface/),
+    ]);
+
+    const q1 = section.getByRole("button", { name: "Q1 · Le fichier" });
+    fireEvent.click(q1);
+    expect(q1.getAttribute("aria-expanded")).toBe("true");
+    expect(section.getByText(/^Combien de fichiers \?\s+A\. Un seul\s+B\. Un par surface$/)).toBeTruthy();
+    expect(section.getByText("Ta réponse")).toBeTruthy();
+    expect(section.getByText("B · Un par surface")).toBeTruthy();
+
+    fireEvent.click(q1);
+    expect(section.queryByText(/Combien de fichiers/)).toBeNull();
+  });
+
+  it("montre de chaque terme sa définition, son statut et ses mots à éviter, et de chaque ADR son résumé", async () => {
+    const slot = renderTab(fakeServer({ stateFile }));
+    await slot.findByRole("tablist");
+
+    open(slot, "Termes");
+    const [agreedTerm, discussedTerm] = within(slot.getByRole("tabpanel")).getAllByRole("listitem");
+    for (const text of ["Série", "réglé", "Les questions posées en un message.", "À éviter", "round", "lot"])
+      expect(within(agreedTerm!).getByText(text)).toBeTruthy();
+    expect(within(discussedTerm!).getByText("en discussion")).toBeTruthy();
+    expect(within(discussedTerm!).queryByText("À éviter")).toBeNull();
+
+    open(slot, "ADR");
+    const adr = within(slot.getByRole("tabpanel"));
+    expect(adr.getByText("Un fichier d'état")).toBeTruthy();
+    expect(adr.getByText("Le framework ne change pas.")).toBeTruthy();
+  });
+
+  it.each([["Termes", "Pas encore de terme"], ["ADR", "Pas encore d'ADR"]])("dit que la vue %s est vide", async (name, text) => {
+    const slot = renderTab(fakeServer());
+    await slot.findByRole("tablist");
+
+    open(slot, name);
+    expect(within(slot.getByRole("tabpanel")).getByText(text)).toBeTruthy();
+  });
+
+  it("passe d'une vue à l'autre avec les flèches", async () => {
+    const slot = renderTab(fakeServer());
+    await slot.findByRole("tablist");
+
+    fireEvent.keyDown(viewTab(slot, "Questions"), { key: "ArrowLeft" });
+    expect(viewTab(slot, "ADR").getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(viewTab(slot, "ADR"));
+    fireEvent.keyDown(viewTab(slot, "ADR"), { key: "ArrowRight" });
+    expect(viewTab(slot, "Questions").getAttribute("aria-selected")).toBe("true");
+    expect(slot.getAllByRole("tab").map((tab) => tab.tabIndex)).toEqual([0, -1, -1]);
+  });
+
+  it("ramène à la série depuis une autre vue, sans perdre ni réponse ni texte en cours, quand le panneau couvre le thread", async () => {
+    setWidth("phone");
+    const slot = renderTab(answered({ 17: yes }));
+    await slot.findByRole("list", { name: "Questions de la série" });
+    fireEvent.click(toggle(slot, "Q19"));
+    type(slot, "Q19", "Fl");
+
+    open(slot, "Termes");
+    expect(slot.queryByRole("button", { name: "Envoyer la série" })).toBeNull();
+    expect(slot.getByText("Série en cours · 1 réponse sur 3")).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", { name: "Répondre" }));
+
+    expect(states(slot)).toEqual(["repliée", "repliée", "ouverte"]);
+    expect(field(slot, "Q19").value).toBe("Fl");
+    expect(sendButton(slot)).toBeTruthy();
+    expect(slot.queryByRole("button", { name: "Répondre" })).toBeNull();
+  });
+
+  it("retrouve la place où l'on lisait Questions, sauf quand une nouvelle série est arrivée entre-temps", async () => {
+    setWidth("phone");
+    const messages = [...thread];
+    const slot = renderTab(fakeServer({ messages }));
+    const scroller = (await slot.findByRole("tablist")).parentElement!;
+    scroller.scrollTop = 250;
+
+    open(slot, "Termes");
+    expect(scroller.scrollTop).toBe(0);
+    open(slot, "Questions");
+    expect(scroller.scrollTop).toBe(250);
+
+    open(slot, "Termes");
+    messages.push(agent("900", "❓ **Q20** - **Suite** : Laquelle ?\n➡️ La première."));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await slot.findByText("Série en cours · 0 réponse sur 1");
+    open(slot, "Questions");
+    expect(scroller.scrollTop).toBe(0);
+  });
+
+  it("n'offre pas de répondre depuis une autre vue quand le thread reste visible", async () => {
+    const slot = renderTab(fakeServer());
+    await slot.findByRole("tablist");
+
+    open(slot, "Termes");
+    expect(slot.queryByRole("button")).toBeNull();
   });
 });

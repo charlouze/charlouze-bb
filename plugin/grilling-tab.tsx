@@ -1,137 +1,127 @@
-// L'onglet Grilling : le suivi, en lecture seule, et, quand le panneau couvre le thread, la série en cours, où l'on répond.
+// L'onglet Grilling : le suivi par vues, en lecture seule, et, quand le panneau couvre le thread, la série en cours, où l'on répond.
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentMessage } from "./agent-message";
+import { Adrs, PastQuestions, PendingQuestions, QuestionsSection, Terms } from "./follow-up";
 import { useGrillingView } from "./grilling-view";
-import { questionKey, type Adr, type CurrentSeriesQuestion, type PendingQuestion, type SettledDecision, type Term } from "./grilling/reader";
-import { useClosePanelOverThread, usePanelOverThread } from "./panel";
+import { useClosePanelOverThread, usePanelOverThread, useTargetTabView, type TabViewId } from "./panel";
 import { FoldedQuestion, QuestionList } from "./question-list";
+import { CurrentSeriesStatus } from "./series-banner";
 import { SeriesSubmit } from "./series-submit";
+import { viewPanelElementId, tabElementId, TabViewBar, type TabView } from "./tab-view-bar";
+import { Button } from "@/components/ui/button";
+
+/** Les vues d'un thread. La clé ramène à Questions, et oublie ce qui est déplié, à chaque thread. */
+export function GrillingTab({ threadId }: { threadId: string }) {
+  return <GrillingTabContent key={threadId} threadId={threadId} />;
+}
+
+/** Une vue sans rien à activer reçoit elle-même le focus : le clavier y mène, et la fait défiler. */
+const READ_ONLY_VIEW_CLASS = "rounded-lg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 /**
- * Une section par entrée de `view.tab`, dans son ordre, le lecteur ayant déjà retiré les vides. Quand le panneau couvre le
- * thread, la série en cours passe en tête, avec sa liste, et son envoi reste visible sous ce qui défile.
+ * Une vue à la fois. Les autres restent montées, cachées : consulter les termes ne perd ni la question ouverte, ni le texte
+ * en cours, ni le message de l'agent déplié. Quand le panneau couvre le thread, l'envoi de la série reste visible sous ce
+ * qui défile, et les autres vues ramènent à la série.
  */
-export function GrillingTab({ threadId }: { threadId: string }) {
+function GrillingTabContent({ threadId }: { threadId: string }) {
   const { view, refetch } = useGrillingView(threadId);
   const overThread = usePanelOverThread();
   const closePanelOverThread = useClosePanelOverThread();
-  const answerable = overThread ? (view?.currentSeries ?? null) : null;
+  const [selected, setSelected] = useState<TabViewId>("questions");
+  useTargetTabView(setSelected);
+  const prefix = useId();
+  const scroller = useRef<HTMLDivElement>(null);
+  const questionsScrollTop = useRef(0);
+  // Les vues défilent dans la même zone : Questions retrouve sa place, une autre s'ouvre en haut.
+  useLayoutEffect(() => {
+    if (scroller.current !== null) scroller.current.scrollTop = selected === "questions" ? questionsScrollTop.current : 0;
+  }, [selected]);
+  // Une nouvelle série s'ouvre en haut : la place retenue était celle d'une autre liste.
+  useEffect(() => {
+    questionsScrollTop.current = 0;
+  }, [view?.currentSeries?.seriesId]);
+  if (view === null) return null;
+
+  const { currentSeries, pending, past, terms, adrs } = view;
+  const answerable = overThread ? currentSeries : null;
+  const select = (id: TabViewId) => {
+    if (selected === "questions") questionsScrollTop.current = scroller.current?.scrollTop ?? 0;
+    setSelected(id);
+  };
+  const returnToSeries = () => {
+    select("questions");
+    // Le bouton touché disparaît : le focus passe à l'onglet de la vue.
+    document.getElementById(tabElementId(prefix, "questions"))?.focus();
+  };
+  const tabs: TabView<TabViewId>[] = [
+    { id: "questions", label: "Questions", count: (currentSeries?.questions.length ?? 0) + pending.length + past.length },
+    { id: "terms", label: "Termes", count: terms.length },
+    { id: "adrs", label: "ADR", count: adrs.length },
+  ];
+  const viewPanel = (id: TabViewId) =>
+    ({ role: "tabpanel", id: viewPanelElementId(prefix, id), "aria-labelledby": tabElementId(prefix, id), hidden: selected !== id }) as const;
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col text-sm">
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 pb-3">
-        {answerable && (
-          <section key={`${threadId}/${answerable.seriesId}`} aria-label="Série en cours" className="flex flex-col gap-2">
-            <h3 className="py-1 leading-(--text-sm--line-height) font-semibold">
-              En cours <span className="font-normal text-muted-foreground">{answerable.questions.length}</span>
-            </h3>
-            <AgentMessage label="Message de l'agent" text={answerable.textBefore} />
-            <QuestionList threadId={threadId} series={answerable} refetch={refetch} />
-            <AgentMessage label="Suite du message de l'agent" text={answerable.textAfter} />
-          </section>
+      <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 pb-3">
+        {answerable && selected !== "questions" && (
+          <div className="mb-1 flex shrink-0 items-center gap-2 rounded-lg border border-border bg-surface-raised-solid py-[9px] pr-[9px] pl-[13px]">
+            <CurrentSeriesStatus series={answerable} />
+            <Button type="button" size="sm" onClick={returnToSeries}>
+              Répondre
+            </Button>
+          </div>
         )}
-        {view?.tab.map((section) => {
-          switch (section.kind) {
-            case "settled":
-              return <SettledSection key={section.kind} decisions={section.decisions} />;
-            case "currentSeries":
-              return answerable === null && <CurrentSeriesSection key={section.kind} questions={section.questions} />;
-            case "pending":
-              return <PendingSection key={section.kind} questions={section.questions} />;
-            case "terms":
-              return <TermsSection key={section.kind} terms={section.terms} />;
-            case "adrs":
-              return <AdrsSection key={section.kind} adrs={section.adrs} />;
-          }
-        })}
+        <TabViewBar prefix={prefix} tabs={tabs} selected={selected} onSelect={select} />
+        <div {...viewPanel("questions")}>
+          <div className="flex flex-col gap-3">
+            {currentSeries && (
+              <QuestionsSection
+                key={currentSeries.seriesId}
+                title="En cours"
+                count={currentSeries.questions.length}
+                className={answerable ? "my-1" : undefined}
+              >
+                {answerable ? (
+                  <>
+                    <AgentMessage label="Message de l'agent" text={answerable.textBefore} />
+                    <QuestionList threadId={threadId} series={answerable} refetch={refetch} />
+                    <AgentMessage label="Suite du message de l'agent" text={answerable.textAfter} />
+                  </>
+                ) : (
+                  <ul className="flex flex-col gap-2">
+                    {currentSeries.questions.map((question, index) => (
+                      <li key={index}>
+                        <FoldedQuestion question={question} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </QuestionsSection>
+            )}
+            {pending.length > 0 && (
+              <QuestionsSection title="À venir" count={pending.length}>
+                <PendingQuestions questions={pending} />
+              </QuestionsSection>
+            )}
+            {past.length > 0 && (
+              <QuestionsSection title="Passées" count={past.length}>
+                <PastQuestions questions={past} />
+              </QuestionsSection>
+            )}
+          </div>
+        </div>
+        <div {...viewPanel("terms")} tabIndex={0} className={READ_ONLY_VIEW_CLASS}>
+          <Terms terms={terms} />
+        </div>
+        <div {...viewPanel("adrs")} tabIndex={0} className={READ_ONLY_VIEW_CLASS}>
+          <Adrs adrs={adrs} />
+        </div>
       </div>
       {answerable && (
-        <div className="shrink-0 border-t border-border-hairline bg-sidebar px-4 py-3">
+        <div hidden={selected !== "questions"} className="shrink-0 border-t border-border-hairline bg-sidebar px-4 py-3">
           <SeriesSubmit threadId={threadId} series={answerable} onSent={closePanelOverThread} />
         </div>
       )}
     </div>
-  );
-}
-
-/** Réglé : chaque décision réglée et sa réponse. */
-function SettledSection({ decisions }: { decisions: SettledDecision[] }) {
-  return (
-    <TabSectionList title="Réglé">
-      {decisions.map((decision) => (
-        <li key={`${decision.seriesId}/${decision.number}`} className="px-2 py-1">
-          <span className="font-medium">
-            {questionKey(decision.number)} · {decision.title}
-          </span>
-          <span className="block whitespace-pre-line text-muted-foreground">{decision.answer}</span>
-        </li>
-      ))}
-    </TabSectionList>
-  );
-}
-
-/** Série en cours, en lecture seule : chaque question, avec sa réponse, envoyée ou non, quand elle en a une. */
-function CurrentSeriesSection({ questions }: { questions: CurrentSeriesQuestion[] }) {
-  return (
-    <TabSectionList title="Série en cours">
-      {questions.map((question, index) => (
-        <li key={index} className="py-[3px]">
-          <FoldedQuestion question={question} />
-        </li>
-      ))}
-    </TabSectionList>
-  );
-}
-
-/** En attente : chaque question en attente et ce qu'elle attend (D21). */
-function PendingSection({ questions }: { questions: PendingQuestion[] }) {
-  return (
-    <TabSectionList title="En attente">
-      {questions.map((question, index) => (
-        <li key={index} className="px-2 py-1">
-          <span className="font-medium">{question.title}</span>
-          <span className="block text-muted-foreground">attend {question.waitsFor}</span>
-        </li>
-      ))}
-    </TabSectionList>
-  );
-}
-
-/** Termes : chaque terme avec sa définition, réglé ou en discussion (D21). */
-function TermsSection({ terms }: { terms: Term[] }) {
-  return (
-    <TabSectionList title="Termes">
-      {terms.map((term, index) => (
-        <li key={index} className="px-2 py-1">
-          <span className="font-medium">{term.name}</span>{" "}
-          <span className="text-xs text-muted-foreground">{term.status === "agreed" ? "réglé" : "en discussion"}</span>
-          <span className="block">{term.definition}</span>
-          {term.avoid.length === 0 ? null : (
-            <span className="block text-muted-foreground">À éviter : {term.avoid.join(", ")}</span>
-          )}
-        </li>
-      ))}
-    </TabSectionList>
-  );
-}
-
-/** ADR : chaque ADR proposée (D21). */
-function AdrsSection({ adrs }: { adrs: Adr[] }) {
-  return (
-    <TabSectionList title="ADR">
-      {adrs.map((adr, index) => (
-        <li key={index} className="px-2 py-1">
-          <span className="font-medium">{adr.title}</span>
-          <span className="block text-muted-foreground">{adr.summary}</span>
-        </li>
-      ))}
-    </TabSectionList>
-  );
-}
-
-function TabSectionList({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <section aria-label={title} className="flex flex-col gap-1">
-      <h3 className="font-semibold">{title}</h3>
-      <ul className="flex flex-col">{children}</ul>
-    </section>
   );
 }

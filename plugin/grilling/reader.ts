@@ -105,7 +105,7 @@ const stateFileSchema = z.object({
     .array(
       z.object({
         title: z.string().describe("Le titre de la question, tel qu'elle sera posée."),
-        waitsFor: z.string().describe("Ce qu'elle attend : « Q3 », « exploration : … »."),
+        waitsFor: z.string().describe("Ce qu'elle attend : « la réponse à Q3 », « la fin de l'exploration »."),
       }),
     )
     .default([])
@@ -157,35 +157,33 @@ export type PendingQuestion = StateFile["pending"][number];
 export type Term = StateFile["terms"][number];
 export type Adr = StateFile["adrs"][number];
 
-/** Une décision réglée : une question qui a une réponse envoyée, hors de la série en cours, qui montre les siennes. */
-export interface SettledDecision {
-  seriesId: string;
-  number: number;
-  title: string;
+/**
+ * Une question passée : posée, et hors de la série en cours. Sa réponse est `null` quand sa série a été dépassée sans que
+ * l'humain y réponde.
+ */
+export interface PastQuestion extends Question {
+  sentAnswer: PastAnswer | null;
+}
+
+export interface PastAnswer {
   /** La réponse envoyée, telle que l'humain l'a écrite. */
-  answer: string;
+  text: string;
+  /** La réponse qui se comprend sans la question : « Oui » suivi de la recommandation acceptée, une étiquette du texte de son choix (D35 de #69). */
+  selfContained: string;
 }
 
 /**
- * Une section de l'onglet Grilling, dans l'ordre de l'onglet (D18). Une section vide n'est jamais rendue.
- * En attente, Termes et ADR viennent du fichier d'état seul (D21).
- */
-export type TabSection =
-  | { kind: "settled"; decisions: SettledDecision[] }
-  /** Toutes les questions de la série en cours, répondues ou non (D11). */
-  | { kind: "currentSeries"; questions: CurrentSeriesQuestion[] }
-  | { kind: "pending"; questions: PendingQuestion[] }
-  | { kind: "terms"; terms: Term[] }
-  | { kind: "adrs"; adrs: Adr[] };
-
-/**
- * La vue du grilling d'un thread : ses séries, dans l'ordre, la série en cours et les sections de l'onglet.
- * La série en cours est la dernière, tant que l'une de ses questions n'a pas de réponse envoyée ; sinon `null`.
+ * La vue du grilling d'un thread. La série en cours est la dernière, tant que l'une de ses questions n'a pas de réponse
+ * envoyée ; sinon `null`. Les questions en attente, les termes et les ADR viennent du fichier d'état seul.
  */
 export interface GrillingView {
   series: Series[];
   currentSeries: CurrentSeries | null;
-  tab: TabSection[];
+  pending: PendingQuestion[];
+  /** Les questions passées, la plus récente d'abord. */
+  past: PastQuestion[];
+  terms: Term[];
+  adrs: Adr[];
   /** Vrai tant que l'agent ou l'un de ses sous-agents travaille, comme `GrillingInput.agentWorking` le dit. */
   agentWorking: boolean;
   /** Vrai quand un message qui répond à une question de la série en cours attend dans la file de bb. */
@@ -225,7 +223,7 @@ export function readGrilling({
   agentWorking = false,
   queuedMessages = [],
 }: GrillingInput): GrillingView {
-  const stateFile = parseStateFile(stateFileContent);
+  const { pending, terms, adrs } = parseStateFile(stateFileContent);
   const { series, sentAnswers } = readSeries(messages);
   const last = series.at(-1);
   const current = last?.questions.some((q) => !sentAnswers.has(q)) ? currentSeries(last, sentAnswers, metadata) : null;
@@ -233,24 +231,29 @@ export function readGrilling({
     const answers = answersByNumber(text);
     return current?.questions.some((q) => q.answerState.kind !== "sent" && answers.has(q.number)) ?? false;
   });
-  const settled = (current === null ? series : series.slice(0, -1)).flatMap(({ id, questions }) =>
-    questions.flatMap((question) => {
-      const answer = sentAnswers.get(question);
-      return answer === undefined ? [] : [{ seriesId: id, number: question.number, title: question.title, answer }];
-    }),
-  );
-  return { series, currentSeries: current, tab: tabSections(settled, current, stateFile), agentWorking, answerMessageQueued };
+  const past = (current === null ? series : series.slice(0, -1))
+    .flatMap(({ questions }) =>
+      questions.map((question): PastQuestion => {
+        const text = sentAnswers.get(question);
+        return { ...question, sentAnswer: text === undefined ? null : { text, selfContained: selfContainedAnswer(question, text) } };
+      }),
+    )
+    .reverse();
+  return { series, currentSeries: current, pending, past, terms, adrs, agentWorking, answerMessageQueued };
 }
 
-/** Les sections de l'onglet, dans son ordre ; chacune n'y entre que si elle a du contenu (D18, D21). */
-function tabSections(settled: SettledDecision[], currentSeries: CurrentSeries | null, stateFile: StateFile): TabSection[] {
-  return [
-    ...(settled.length > 0 ? [{ kind: "settled" as const, decisions: settled }] : []),
-    ...(currentSeries === null ? [] : [{ kind: "currentSeries" as const, questions: currentSeries.questions }]),
-    ...(stateFile.pending.length > 0 ? [{ kind: "pending" as const, questions: stateFile.pending }] : []),
-    ...(stateFile.terms.length > 0 ? [{ kind: "terms" as const, terms: stateFile.terms }] : []),
-    ...(stateFile.adrs.length > 0 ? [{ kind: "adrs" as const, adrs: stateFile.adrs }] : []),
-  ];
+/** La réponse envoyée, complétée quand elle n'est que « oui » ou l'étiquette d'un choix, gras et ponctuation mis à part. */
+function selfContainedAnswer({ choices, recommendation, recommendedChoiceLabel }: Question, sentAnswer: string): string {
+  const bare = sentAnswer.replace(/^[\s*_(]+|[\s*_).,:;!…]+$/g, "").toLowerCase();
+  const choice = choices.find(({ label }) => label.toLowerCase() === bare);
+  if (choice !== undefined) return `${choice.label} · ${choice.text}`;
+  if (bare !== "oui") return sentAnswer;
+  const recommendedChoice = choices.find(({ label }) => label === recommendedChoiceLabel);
+  if (recommendedChoice !== undefined) return `Oui · ${recommendedChoice.label}. ${recommendedChoice.text}`;
+  const lead = splitRecommendationLead(recommendation);
+  if (lead?.label === "Oui") return lead.rest === "" ? "Oui" : `Oui · ${lead.rest}`;
+  // « Oui pour le moment » se lit déjà comme la réponse.
+  return /^(\*\*)?oui(?!\p{L})/iu.test(recommendation) ? recommendation : `Oui · ${recommendation}`;
 }
 
 /** Les débuts de ligne `Qn` suivis d'un non-chiffre, après `>`, espaces et `**` (D8 de #69). */
@@ -460,15 +463,22 @@ function splitChoices(lines: string[]): Pick<Question, "bodyBeforeChoices" | "ch
   return { bodyBeforeChoices: lines.join("\n").trim(), choices: [] };
 }
 
+/** L'étiquette ou le « Oui » qui ouvre la recommandation, et ce qui le suit ; `null` quand elle ne s'ouvre pas ainsi. */
+function splitRecommendationLead(recommendation: string): { label: string; rest: string } | null {
+  const match = RECOMMENDATION_LEAD.exec(recommendation);
+  if (match === null) return null;
+  const [lead, opened, label, closedBefore, closedAfter] = match;
+  const reopened = opened !== undefined && (closedBefore ?? closedAfter) === undefined ? "**" : "";
+  return { label: label!, rest: reopened + recommendation.slice(lead.length) };
+}
+
 /** Le choix que désigne la recommandation, s'il y en a un, et sa raison (D3 de #69). */
 function readRecommendation(recommendation: string, choices: Choice[]): Pick<Question, "recommendedChoiceLabel" | "recommendationReason"> {
-  const [lead, opened, label, closedBefore, closedAfter] = RECOMMENDATION_LEAD.exec(recommendation) ?? [];
-  const recommendedChoiceLabel = choices.find((choice) => choice.label === label)?.label ?? null;
-  if (lead === undefined || (recommendedChoiceLabel === null && !(choices.length === 0 && label === "Oui")))
+  const lead = splitRecommendationLead(recommendation);
+  const recommendedChoiceLabel = choices.find((choice) => choice.label === lead?.label)?.label ?? null;
+  if (lead === null || (recommendedChoiceLabel === null && !(choices.length === 0 && lead.label === "Oui")))
     return { recommendedChoiceLabel, recommendationReason: recommendation };
-  const reason = recommendation.slice(lead.length);
-  const reopened = opened !== undefined && (closedBefore ?? closedAfter) === undefined ? "**" : "";
-  return { recommendedChoiceLabel, recommendationReason: reopened + reason.charAt(0).toUpperCase() + reason.slice(1) };
+  return { recommendedChoiceLabel, recommendationReason: lead.rest.replace(/^(\*\*)?./, (start) => start.toUpperCase()) };
 }
 
 /** La question et, pour la dernière, le texte qui suit sa recommandation. */

@@ -56,9 +56,9 @@ L'onglet « Grilling » du panneau du thread apparaît avec la première série.
 
 L'onglet est en lecture seule, sauf pour répondre à la série en cours quand le panneau couvre le thread.
 
-L'écran d'une question montre une puce par question de la série en cours, dans son ordre, qui dit si elle a une réponse non envoyée ; la puce de la question de l'écran se distingue des autres. Choisir une puce ouvre l'écran de sa question.
+Les questions y sont en cours, celles de la série en cours, à venir, avec ce que chacune attend, ou passées, avec leur réponse.
 
-Une réponse donnée sur l'écran d'une question ouvre l'écran de la première question sans réponse qui la suit dans la série en cours ; quand aucune ne la suit, l'écran reste sur la question répondue.
+Une réponse passée se comprend seule : quand elle n'est que « oui » ou l'étiquette d'un choix, elle est suivie de la recommandation acceptée ou du texte du choix.
 
 Réglé montre chaque décision réglée et sa réponse. Choisir une décision réglée ouvre sous elle un champ, dont l'envoi part comme le message ordinaire « Je reviens sur Qn : » suivi du texte, sans toucher au brouillon du composer.
 
@@ -66,7 +66,7 @@ Quand le panneau couvre le thread, l'onglet montre aussi le texte que l'agent a 
 
 Quand le panneau couvre le thread, il se ferme une fois la série envoyée depuis l'onglet.
 
-En attente montre chaque question en attente et ce qu'elle attend, Termes chaque terme avec sa définition, réglé ou en discussion, et ADR chaque ADR proposée. Ces trois sections viennent du fichier d'état seul.
+Chaque terme y a sa définition, son statut, réglé ou en discussion, et ses mots à éviter ; chaque ADR proposée, son résumé.
 
 ### Fichier d'état
 

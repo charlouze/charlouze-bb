@@ -1,15 +1,35 @@
-// Le seul module de l'app qui parle aux API expérimentales du panneau de bb : il ouvre l'onglet Grilling, dit si le panneau
-// couvre le thread et le ferme alors. Si ces API changent, la parade vit ici seule.
-import { useSyncExternalStore } from "react";
-import { experimental_useAppPanel } from "@get-bb/plugin-sdk/app";
+// Le seul module de l'app qui parle aux API expérimentales du panneau de bb : il ouvre l'onglet Grilling sur une vue, dit si le
+// panneau couvre le thread et le ferme alors. Si ces API changent, la parade vit ici seule.
+import { useEffect, useSyncExternalStore } from "react";
+import { experimental_useAppPanel, experimental_useFixedTabTarget, type JsonValue } from "@get-bb/plugin-sdk/app";
 
-/** L'onglet Grilling, à enregistrer tel quel. */
-export const grillingTab = { id: "grilling", context: { kind: "thread" }, availability: "fixed" } as const;
+const TAB_VIEW_IDS = ["questions", "terms", "adrs"] as const;
+/** Une vue de l'onglet Grilling. */
+export type TabViewId = (typeof TAB_VIEW_IDS)[number];
+const isTabViewId = (value: JsonValue): value is TabViewId => TAB_VIEW_IDS.some((id) => id === value);
 
-/** Ouvre l'onglet Grilling. */
-export function useOpenGrillingTab(): () => void {
+/** L'onglet Grilling, à enregistrer tel quel : il accepte pour cible une vue. */
+export const grillingTab = {
+  id: "grilling",
+  context: { kind: "thread" },
+  availability: "fixed",
+  experimental_target: { validate: isTabViewId },
+} as const;
+
+/** Ouvre l'onglet Grilling sur une vue : bb le garde monté, et le rouvrirait sinon sur la dernière consultée. */
+export function useOpenGrillingTab(): (view: TabViewId) => void {
   const panel = experimental_useAppPanel();
-  return () => void panel.openTab({ tab: grillingTab });
+  return (view) => void panel.openTab({ tab: grillingTab, target: view });
+}
+
+/** Donne à `show` la vue sur laquelle l'onglet est ouvert, une fois par ouverture. */
+export function useTargetTabView(show: (view: TabViewId) => void) {
+  const state = experimental_useFixedTabTarget(grillingTab);
+  useEffect(() => {
+    if (state === null) return;
+    show(state.target);
+    state.clear();
+  }, [state?.sequence]);
 }
 
 /** Sous ce seuil, celui de max-md, le panneau couvre le thread. */

@@ -63,7 +63,7 @@ _Code_: `newOpinion`
 
 **Question en attente** :
 Une question que l'agent ne peut pas encore poser, avec ce qu'elle attend.
-_Code_: `pending`, « En attente » dans l'interface
+_Code_: `pending`, « À venir » dans l'interface
 
 **Fichier d'état** :
 Ce que l'agent tient pour le plugin, sur une consigne du plugin.
