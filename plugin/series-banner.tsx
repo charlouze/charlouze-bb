@@ -1,8 +1,6 @@
-// La bannière au-dessus du composer : où en est la série en cours, et « Répondre », qui la déplie sur la liste des questions
-// ou, quand le panneau couvre le thread, ouvre l'onglet Grilling.
+// La ligne du grilling pendant une série en cours : où en est la série, et « Répondre », qui déplie la bannière sur la liste
+// des questions ou, quand le panneau couvre le thread, ouvre l'onglet Grilling.
 import { useLayoutEffect, useRef, useState } from "react";
-import { useBbContext } from "@get-bb/plugin-sdk/app";
-import { useGrillingView } from "./grilling-view";
 import type { CurrentSeries } from "./grilling/reader";
 import { useOpenGrillingTab, usePanelOverThread } from "./panel";
 import { QuestionList } from "./question-list";
@@ -10,16 +8,7 @@ import { SeriesSubmit } from "./series-submit";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-export function SeriesBanner() {
-  const { threadId } = useBbContext();
-  const { view, refetch } = useGrillingView(threadId ?? null);
-  const series = view?.currentSeries ?? null;
-  if (threadId == null || series === null) return null;
-  // La clé replie la bannière à chaque thread et à chaque série.
-  return <CurrentSeriesBanner key={`${threadId}/${series.seriesId}`} threadId={threadId} series={series} refetch={refetch} />;
-}
-
-function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; series: CurrentSeries; refetch: () => Promise<void> }) {
+export function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; series: CurrentSeries; refetch: () => Promise<void> }) {
   const overThread = usePanelOverThread();
   const openGrillingTab = useOpenGrillingTab();
   const [unfolded, setUnfolded] = useState(false);

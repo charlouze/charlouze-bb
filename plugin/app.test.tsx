@@ -625,6 +625,57 @@ describe("bannière", () => {
   });
 });
 
+describe("ligne du grilling", () => {
+  const finished = {
+    decisions: [
+      { subject: "Le nom", text: "On dit Flux.", status: "settled", questions: [19] },
+      { subject: "Le suivi", text: "Sans objet.", status: "abandoned", questions: [18] },
+    ],
+    finishedAfter: 19,
+  };
+  const answers = human("817", "Q17 : oui\nQ18 : oui\nQ19 : oui");
+
+  it("n'existe pas avant la première série", async () => {
+    const slot = renderBanner(fakeServer({ messages: [agent("1", "Bonjour.")] }));
+    await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(1));
+
+    expect(slot.queryByRole("button")).toBeNull();
+  });
+
+  it.each(["desktop", "phone"] as const)("dit les réponses envoyées et mène au suivi, sur %s", async (device) => {
+    setWidth(device);
+    const slot = renderBanner(fakeServer({ messages: [...thread, answers] }));
+    await slot.findByText("3 réponses envoyées");
+
+    fireEvent.click(slot.getByRole("button", { name: "Voir le suivi" }));
+
+    expect(slot.inspection.experimental_panelCalls).toMatchObject([{ method: "openTab", options: { tab: { id: "grilling" }, target: "decisions" } }]);
+  });
+
+  it("dit le grilling terminé et ses décisions réglées, sans leur compte sur téléphone", async () => {
+    const slot = renderBanner(fakeServer({ messages: [...thread, answers], stateFile: finished }));
+    await slot.findByText("Grilling terminé · 1 décision réglée");
+
+    setWidth("phone");
+
+    expect(slot.getByText("Grilling terminé")).toBeTruthy();
+    expect(slot.getByRole("button", { name: "Voir le suivi" })).toBeTruthy();
+  });
+
+  it("montre repliée la série qui arrive, sans rien ouvrir", async () => {
+    const messages = [...thread];
+    const slot = await renderList(fakeServer({ messages }));
+    expect(states(slot)).toHaveLength(3);
+
+    messages.push(answers, agent("818", "❓ **Q20** - **La suite** : Laquelle ?\n➡️ Oui."));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+
+    await slot.findByText("Série en cours · 0 réponse sur 1");
+    expect(slot.queryByRole("list")).toBeNull();
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
+  });
+});
+
 describe("onglet Grilling", () => {
   it("ne montre pas la série du thread qu'on vient de quitter, même lue en retard", async () => {
     const other = fakeServer({ messages: [agent("5", "❓ **Q1** - **Ailleurs** : Le corps.\n➡️ Oui.")] });

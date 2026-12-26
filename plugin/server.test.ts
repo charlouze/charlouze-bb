@@ -1,5 +1,5 @@
 import { createFakePluginHost, makePluginAgentConfigurationContext, makeQueueEntry, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import type { GrillingView } from "./grilling/reader";
 import plugin, { finishedMessages } from "./server";
@@ -9,6 +9,28 @@ const human = (seq: number, text: string) => ({ kind: "conversation", role: "use
 const agent = (seq: number, text: string) => ({ kind: "conversation", role: "assistant", messageSeq: seq, sourceSeqStart: seq, text });
 const tool = (seq: number) => ({ kind: "work", workKind: "tool", sourceSeqStart: seq });
 const delegation = (seq: number, childRows: Parameters<typeof finishedMessages>[0]) => ({ kind: "work", workKind: "delegation", sourceSeqStart: seq, childRows });
+
+/**
+ * Un plugin chargé sur un hôte factice, et son thread `t` : claude-code et arrêté, sauf ce que dit `thread`, avec `rows` pour
+ * timeline, sans métadonnées ni fichier d'état. `threads` et `files` remplacent ou ajoutent des appels du SDK.
+ */
+async function load({ thread = {}, rows = [], threads = {}, files = {} }: { thread?: object; rows?: unknown[]; threads?: object; files?: object }) {
+  const { bb, harness } = createFakePluginHost({
+    sdk: {
+      threads: {
+        get: async () => ({ id: "t", providerId: "claude-code", status: "idle", ...thread }),
+        timeline: async () => ({ rows, timelinePage: { olderCursor: null } }),
+        getPluginMetadata: async () => null,
+        ...threads,
+      },
+      files,
+    },
+  });
+  await plugin(bb);
+  return harness;
+}
+type Harness = Awaited<ReturnType<typeof load>>;
+const viewIn = async (harness: Harness) => (await harness.callRpc("getView", { threadId: "t" })) as GrillingView;
 
 describe("message terminé", () => {
   it("ne lit pas le message de l'agent en cours d'écriture, dernier élément du thread pendant que l'agent travaille", () => {
@@ -52,27 +74,23 @@ describe("message terminé", () => {
 describe("réponses non envoyées", () => {
   const series = "❓ **Q1** - **Ordre** : on grille avant #12 ?\n➡️ Oui.\n\n---\n\n❓ **Q2** - **Nom** : lequel ?\n➡️ Oui.";
 
-  /** Un plugin chargé sur un hôte factice, dont les métadonnées vivent en mémoire comme chez bb (`set` fusionne, `remove` efface), chaque appel rendant la main avant d'agir. */
+  /** Le plugin d'un thread dont les métadonnées vivent en mémoire comme chez bb (`set` fusionne, `remove` efface), chaque appel rendant la main avant d'agir. */
   async function loaded() {
     const metadata: Record<string, unknown> = {};
-    const { bb, harness } = createFakePluginHost({
-      sdk: {
-        threads: {
-          get: async () => ({ providerId: "claude-code", status: "idle" }),
-          timeline: async () => ({ rows: [agent(10, series)], timelinePage: { olderCursor: null } }),
-          getPluginMetadata: async () => ({ ...metadata }),
-          updatePluginMetadata: async ({ set = {}, remove = [] }: { set?: Record<string, unknown>; remove?: string[] }) => {
-            await Promise.resolve();
-            Object.assign(metadata, set);
-            for (const key of remove) delete metadata[key];
-            return metadata;
-          },
+    const harness = await load({
+      rows: [agent(10, series)],
+      threads: {
+        getPluginMetadata: async () => ({ ...metadata }),
+        updatePluginMetadata: async ({ set = {}, remove = [] }: { set?: Record<string, unknown>; remove?: string[] }) => {
+          await Promise.resolve();
+          Object.assign(metadata, set);
+          for (const key of remove) delete metadata[key];
+          return metadata;
         },
       },
     });
-    await plugin(bb);
     const question = (number: number) => ({ threadId: "t", seriesId: "10", number });
-    const questions = async () => ((await harness.callRpc("getView", { threadId: "t" })) as GrillingView).currentSeries!.questions;
+    const questions = async () => (await viewIn(harness)).currentSeries!.questions;
     return { harness, question, questions };
   }
 
@@ -99,50 +117,86 @@ describe("réponses non envoyées", () => {
   });
 });
 
-describe("la vue dit si l'agent travaille", () => {
-  /** Un plugin chargé sur un hôte factice, dont le thread claude-code a ce statut et ces lignes du timeline. */
-  async function viewOf(status: string) {
-    const { bb, harness } = createFakePluginHost({
-      sdk: {
-        threads: {
-          get: async () => ({ providerId: "claude-code", status }),
-          timeline: async () => ({ rows: [agent(1, "Bonjour.")], timelinePage: { olderCursor: null } }),
-          getPluginMetadata: async () => null,
+describe("fin du grilling", () => {
+  /** Le plugin d'un thread qui a posé Q1 et dont le fichier d'état porte ce `finishedAfter`, avec les écritures de métadonnées reçues et les lectures du timeline. */
+  async function loaded(finishedAfter: number | null = 1) {
+    const rows = [human(1, "/grilling"), agent(2, "❓ **Q1** - **Ordre** : on grille ?\n➡️ Oui."), human(3, "Q1 : oui"), agent(4, "C'est tout.")];
+    const metadata: Record<string, unknown> = {};
+    const writes: unknown[] = [];
+    const timeline = vi.fn(async () => ({ rows, timelinePage: { olderCursor: null } }));
+    const harness = await load({
+      threads: {
+        timeline,
+        getPluginMetadata: async () => ({ ...metadata }),
+        updatePluginMetadata: async ({ set = {} }: { set?: Record<string, unknown> }) => {
+          writes.push(set);
+          return Object.assign(metadata, set);
         },
+        storageLocation: async () => ({ hostId: "h", storageRootPath: "/s" }),
       },
+      files: { read: async () => ({ contentEncoding: "utf8", content: JSON.stringify({ version: 1, finishedAfter }) }) },
     });
-    await plugin(bb);
-    return (await harness.callRpc("getView", { threadId: "t" })) as { agentWorking: boolean };
+    const stop = (event: "thread.idle" | "thread.failed" = "thread.idle") =>
+      harness.emitThreadEvent(event, { thread: { id: "t", providerId: "claude-code" } } as never);
+    const line = async () => (await viewIn(harness)).grillingLine;
+    return { rows, writes, timeline, stop, line };
   }
+
+  it("est notée une seule fois, quand l'agent s'arrête, et la ligne disparaît au message suivant de l'humain", async () => {
+    const { rows, writes, stop, line } = await loaded();
+    expect(writes).toEqual([]);
+
+    await stop();
+    expect(writes).toHaveLength(1);
+    expect(await line()).toMatchObject({ kind: "finished" });
+
+    rows.push(human(5, "Merci !"), agent(6, "De rien."));
+    await stop();
+    expect(writes).toHaveLength(1);
+    expect(await line()).toBeNull();
+  });
+
+  it("est notée aussi quand l'agent s'arrête sur une erreur", async () => {
+    const { writes, stop } = await loaded();
+
+    await stop("thread.failed");
+
+    expect(writes).toHaveLength(1);
+  });
+
+  it("ne fait pas lire le thread quand l'agent s'arrête sans l'avoir signalée", async () => {
+    const { writes, timeline, stop } = await loaded(null);
+
+    await stop();
+
+    expect(timeline).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+});
+
+describe("la vue dit si l'agent travaille", () => {
+  const agentWorking = async (status: string) => (await viewIn(await load({ thread: { status }, rows: [agent(1, "Bonjour.")] }))).agentWorking;
 
   // Un sous-agent en arrière-plan tient le thread dans un statut de travail : le statut seul en décide.
   it("selon le statut du thread, sous-agents en arrière-plan compris", async () => {
-    for (const status of ["active", "starting", "stopping"]) expect((await viewOf(status)).agentWorking).toBe(true);
-    for (const status of ["idle", "failed"]) expect((await viewOf(status)).agentWorking).toBe(false);
+    for (const status of ["active", "starting", "stopping"]) expect(await agentWorking(status)).toBe(true);
+    for (const status of ["idle", "failed"]) expect(await agentWorking(status)).toBe(false);
   });
 });
 
 describe("file des messages du thread", () => {
-  /** Un plugin chargé sur un hôte factice, dont le thread arrêté pose Q1 et a ces messages en file. */
+  /** Le plugin d'un thread arrêté qui pose Q1 et a ces messages en file. */
   async function loaded(...texts: string[]) {
     const queued = texts.map((text) => makeQueueEntry({ threadId: "t", content: [{ type: "text", text, mentions: [] }] }));
-    const { bb, harness } = createFakePluginHost({
-      sdk: {
-        threads: {
-          get: async () => ({ id: "t", providerId: "claude-code", status: "idle", queuedMessageCount: queued.length }),
-          timeline: async () => ({ rows: [agent(1, "❓ **Q1** - **Ordre** : on grille ?\n➡️ Oui.")], timelinePage: { olderCursor: null } }),
-          getPluginMetadata: async () => null,
-          queuedMessages: { list: async () => queued },
-        },
-      },
+    return load({
+      thread: { queuedMessageCount: queued.length },
+      rows: [agent(1, "❓ **Q1** - **Ordre** : on grille ?\n➡️ Oui.")],
+      threads: { queuedMessages: { list: async () => queued } },
     });
-    await plugin(bb);
-    return harness;
   }
 
   it("la vue dit si un message qui répond à la série y attend", async () => {
-    const answerMessageQueued = async (...texts: string[]) =>
-      ((await (await loaded(...texts)).callRpc("getView", { threadId: "t" })) as GrillingView).answerMessageQueued;
+    const answerMessageQueued = async (...texts: string[]) => (await viewIn(await loaded(...texts))).answerMessageQueued;
 
     expect(await answerMessageQueued()).toBe(false);
     expect(await answerMessageQueued("Pense aussi au README.")).toBe(false);
@@ -163,16 +217,12 @@ describe("série en cours pendant le travail d'un sous-agent", () => {
   type TurnEvent = { type: string; data?: { state: string } };
 
   /** La vue d'un thread claude-code au statut `status`, dont le timeline est `rows` et le dernier événement de tour `lastTurnEvent`. */
-  async function viewOf(status: string, rows: unknown[], lastTurnEvent: TurnEvent | null | "échec") {
-    const { bb, harness } = createFakePluginHost({
-      sdk: {
+  const viewOf = async (status: string, rows: unknown[], lastTurnEvent: TurnEvent | null | "échec") =>
+    viewIn(
+      await load({
+        thread: { status },
+        rows,
         threads: {
-          get: async () => ({ providerId: "claude-code", status }),
-          timeline: async () => ({ rows, timelinePage: { olderCursor: null } }),
-          getPluginMetadata: async () => ({}),
-          storageLocation: async () => {
-            throw new Error("sans fichier d'état");
-          },
           events: {
             list: async () => {
               if (lastTurnEvent === "échec") throw new Error("journal illisible");
@@ -180,11 +230,8 @@ describe("série en cours pendant le travail d'un sous-agent", () => {
             },
           },
         },
-      },
-    });
-    await plugin(bb);
-    return (await harness.callRpc("getView", { threadId: "t" })) as GrillingView;
-  }
+      }),
+    );
   const seriesShown = async (status: string, lastTurnEvent: TurnEvent | null | "échec") =>
     (await viewOf(status, [human(1, "/grill-with-docs"), delegation(5, [tool(8)]), agent(10, series)], lastTurnEvent)).currentSeries?.seriesId;
   const mainRun = (state: string) => ({ type: "turn/mainRun/updated", data: { state } });
@@ -220,23 +267,14 @@ describe("série en cours pendant le travail d'un sous-agent", () => {
 describe("thread d'un autre provider que claude-code", () => {
   const series = "❓ **Q1** - **Ordre** : on grille avant #12 ?\n➡️ Oui.";
 
-  /** Un plugin chargé sur un hôte factice, dont le thread codex a ce statut et pose Q1, sans événement de tour qui en dise la fin d'écriture. */
-  async function loaded(status: string) {
-    const { bb, harness } = createFakePluginHost({
-      sdk: {
-        threads: {
-          get: async () => ({ providerId: "codex", status }),
-          timeline: async () => ({ rows: [human(1, "/grill-with-docs"), agent(10, series)], timelinePage: { olderCursor: null } }),
-          getPluginMetadata: async () => null,
-          events: { list: async () => [{ type: "turn/started" }] },
-        },
-      },
+  /** Le plugin d'un thread codex qui a ce statut et pose Q1, sans événement de tour qui en dise la fin d'écriture. */
+  const loaded = (status: string) =>
+    load({
+      thread: { providerId: "codex", status },
+      rows: [human(1, "/grill-with-docs"), agent(10, series)],
+      threads: { events: { list: async () => [{ type: "turn/started" }] } },
     });
-    await plugin(bb);
-    return harness;
-  }
-  const seriesShown = async (status: string) =>
-    ((await (await loaded(status)).callRpc("getView", { threadId: "t" })) as GrillingView).currentSeries?.seriesId;
+  const seriesShown = async (status: string) => (await viewIn(await loaded(status))).currentSeries?.seriesId;
 
   it("lit la série à la fin du travail du thread quand le provider ne signale pas la fin d'écriture", async () => {
     expect(await seriesShown("active")).toBeUndefined();

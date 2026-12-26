@@ -1,4 +1,4 @@
-// La vue du grilling d'un thread, telle que la bannière et l'onglet la lisent, chacun pour lui.
+// La vue du grilling d'un thread, telle que la ligne du grilling et l'onglet la lisent, chacun pour lui.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
