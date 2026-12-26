@@ -22,47 +22,29 @@ Le choix recommandé est celui dont l'étiquette ouvre la recommandation ; le re
 
 Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'un élément le suit dans le thread : un autre message, un appel d'outil, une délégation à un sous-agent. Ce que fait un sous-agent sous sa délégation n'est pas un élément du thread. Le dernier élément du thread, quand il est un message de l'agent, est terminé dès que l'agent a fini de l'écrire et s'est arrêté, même si un sous-agent en arrière-plan travaille encore ; tant que l'agent l'écrit, il n'ouvre pas de série.
 
-Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement s'affiche en texte brut, sans écran de question.
+Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement n'est pas une série : il reste un message ordinaire du fil.
 
-Une question d'une série suivante qui porte le même titre qu'une question d'une série déjà répondue la remplace, que celle-ci soit une décision réglée ou non : une décision réglée ainsi remplacée cesse de l'être. Dans la série en cours, c'est la règle de remplacement des Réponses qui vaut.
-
-Le plugin demande à l'agent de tout thread claude-code, quand il mène un grilling, de tenir ce format à la lettre, plus strict que ce que le plugin accepte : un en-tête sans annotation, ni dans le gras ni hors du gras, une recommandation en un paragraphe, une question reposée sous son titre exact, une série posée avant la réponse de l'humain numérotée à la suite de la série en cours, et, après un message de discussion, une réponse en texte, la question discutée n'étant reposée au format des séries que si la discussion la change.
+Le plugin demande à l'agent, quand il mène un grilling, de tenir ce format à la lettre, plus strict que ce que le plugin accepte : un en-tête sans annotation, ni dans le gras ni hors du gras, des choix écrits `A. …`, un par ligne, à la fin du corps, une recommandation en un paragraphe, qui s'ouvre sur l'étiquette d'un seul choix quand la question en a, et une numérotation qui se poursuit dans tout le thread, sans jamais réemployer un numéro.
 
 ### Réponses
 
-Le message de réponse de la série en cours est le premier message de l'humain qui suit l'une de ses séries, hors message de discussion, et dont une ligne commence par le numéro de l'une de ses questions. Un autre message de l'humain ne la ferme pas.
+Un message de réponse est un message de l'humain dont une ligne commence par le numéro d'une question qui n'a pas encore de réponse envoyée. Il répond aux questions qu'il numérote ainsi, et à elles seules. Tout autre message de l'humain ne répond à aucune question, même s'il cite un numéro au milieu d'une ligne.
 
-Une question a pour réponse, dans le message de réponse de sa série, le texte qui suit son numéro en début de ligne : le reste de cette ligne, ou les lignes suivantes jusqu'au prochain numéro. Le numéro peut s'écrire seul, `Q4`, en gras ou en citation.
+Une question a pour réponse, dans le message de réponse qui la numérote, le texte qui suit son numéro en début de ligne : le reste de cette ligne, ou les lignes suivantes jusqu'au prochain numéro. Le numéro peut s'écrire seul, `Q4`, en gras ou en citation. Un numéro que ne suit aucun texte ne répond pas à sa question.
 
-Une question est une décision réglée quand elle a une réponse qui n'est pas « en suspens », tant qu'aucune question reposée ne la remplace. Un message de l'humain dont une ligne commence par « Je reviens sur Qn » remplace la réponse de cette décision réglée.
+Une réponse envoyée règle sa question, quel que soit son texte, et ne change plus, même après un nouvel avis.
 
-Les séries de l'agent qui se suivent sans message de réponse entre elles forment la série en cours, jusqu'à son message de réponse. Les questions d'une série s'ajoutent à celles des séries précédentes ; une question qui porte le numéro ou le titre d'une question d'une série précédente la remplace, à sa place.
+La série en cours est la dernière série du thread, tant que l'une de ses questions n'a pas de réponse envoyée. Ses réponses peuvent partir en plusieurs messages de réponse.
 
 La série en cours se montre dans une bannière d'une ligne au-dessus du composer, qui montre combien de ses questions ont une réponse et permet d'envoyer la série. La bannière ouvre dans l'onglet Grilling l'écran de la première question sans réponse de la série en cours, ou de sa première question quand toutes en ont une.
 
 L'humain répond à une question par l'un de ses choix, par « Oui », qui accepte la recommandation d'une question sans choix, ou par une réponse libre. Une question n'a qu'une réponse non envoyée : la dernière donnée remplace la précédente, jusqu'à l'envoi.
 
-« Envoyer la série » envoie un seul message ordinaire, une ligne par question de la série dans son ordre, au format `Qn : <réponse>`, « Oui » s'écrivant `oui`. Une question sans réponse y part « en suspens ». L'envoi est possible dès qu'une question a une réponse, et le bouton indique combien en ont une.
+La série part en un seul message ordinaire, une ligne par question sans réponse envoyée, dans l'ordre, au format `Qn : <réponse>` : `oui` pour la recommandation d'une question sans choix, l'étiquette pour un choix, le texte ramené sur une ligne pour une réponse libre. Elle ne peut partir qu'une fois que toutes ces questions ont une réponse.
 
 Les réponses non envoyées sont conservées pour le thread, rechargement, changement de thread, message de l'humain qui n'est pas un message de réponse et arrivée d'une série suivante compris, jusqu'à l'envoi de la série. Une question qui en remplace une garde sa réponse non envoyée quand son titre, son corps et sa recommandation sont ceux de la question remplacée ; sinon, cette réponse est perdue.
 
 Le composer reste disponible pendant toute la série en cours.
-
-### Discussion d'une question
-
-L'écran d'une question a un champ de discussion. Son envoi part comme un message ordinaire du thread, « Sur Qn, pas encore une réponse : » suivi du texte, sans toucher au brouillon du composer, et ce message est un message de discussion.
-
-Les messages de l'agent qui suivent un message de discussion, jusqu'au prochain message de l'humain ou à la prochaine série qui ne repose pas la question discutée, appartiennent à la question discutée. L'écran de la question montre sa discussion, dans l'ordre, chaque fois qu'on y revient.
-
-Une série repose la question discutée quand l'une de ses questions la remplace dans la série en cours. Elle appartient alors à la discussion de cette seule question ; ses autres questions rejoignent la série en cours sans entrer dans aucune discussion.
-
-Dans la discussion, une série qui repose la question discutée montre son texte avant la première question et après la dernière recommandation, et, à la place de ses questions, « Qn reposée » suivi du titre, du corps et de la recommandation de la version qu'elle pose : chacun tel quel s'il n'a pas changé, sinon en entier, en diff avec la version qu'elle remplace, les mots changés surlignés à l'intérieur des lignes. Chaque série qui repose la question garde son propre diff, avec la version qu'elle remplace.
-
-Tant que le dernier message d'une discussion est un message de discussion et que l'agent travaille, la discussion se termine par « L'agent répond… ».
-
-Un message de discussion ne ferme pas la série en cours, même quand sa question n'y figure pas : une série qui le suit la rejoint. Quand sa question n'y figure pas, ni lui ni les messages de l'agent qui le suivent n'appartiennent à une question. La discussion d'une question dure jusqu'au message de réponse, et la question qui la remplace la garde.
-
-L'écran d'une question montre ses sous-questions suggérées, quand le fichier d'état en donne, sauf celles dont le texte est déjà parti dans sa discussion. En choisir une envoie un message de discussion de cette question qui la reprend, sans toucher au brouillon du composer.
 
 ### Onglet Grilling
 
