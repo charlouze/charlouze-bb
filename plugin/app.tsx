@@ -2,7 +2,7 @@
 // du thread, où s'ouvre l'écran de la question.
 // Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer. Elle ne fait
 // que les mettre en forme, jusqu'au diff des deux versions d'une question reposée.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { createTwoFilesPatch } from "diff";
 import {
@@ -64,7 +64,17 @@ function useGrillingView(threadId: string | null) {
   return { view, refetch };
 }
 
-const answerText = (answer: Answer) => (answer.kind === "yes" ? "Oui" : answer.text);
+/** Une réponse à `question`, en clair : un choix y a son étiquette et son texte. */
+function answerText(question: CurrentSeriesQuestion, answer: Answer): string {
+  switch (answer.kind) {
+    case "yes":
+      return "Oui";
+    case "choice":
+      return `${answer.label} · ${question.choices.find((choice) => choice.label === answer.label)?.text}`;
+    case "free":
+      return answer.text;
+  }
+}
 
 /** Envoie `text` tel quel par le composer, puis `after` une fois le message parti ; `sending` dure jusque-là. */
 function useSubmit() {
@@ -175,7 +185,7 @@ function SeriesNav({
   );
 }
 
-/** L'encadré d'une recommandation, ou de son diff dans une question reposée. */
+/** L'encadré de la recommandation d'une question reposée, ou de son diff. */
 function RecommendationBox({ children }: { children: ReactNode }) {
   return (
     <blockquote className="rounded-r-md border-l-2 border-primary bg-primary/10 py-1.5 pr-2 pl-3">{children}</blockquote>
@@ -205,20 +215,23 @@ function FieldDiff({
   return <Diff patch={patch} path={path} overflow="wrap" showLineNumbers={false} />;
 }
 
-/** Le titre, le corps, la recommandation et la réponse non envoyée de la question. */
+/**
+ * Le titre et le corps de la question, sa recommandation quand aucune card ne la porte, et sa réponse non envoyée quand
+ * elle est libre : les cards montrent les autres.
+ */
 function QuestionCard({ question }: { question: CurrentSeriesQuestion }) {
   return (
     <section aria-label={questionKey(question.number)} className="flex flex-col gap-2">
       <h3 className="font-semibold">
         {questionKey(question.number)} · {question.title}
       </h3>
-      <Markdown content={question.body} />
-      <RecommendationBox>
+      {question.bodyBeforeChoices !== "" && <Markdown content={question.bodyBeforeChoices} />}
+      {question.choices.length > 0 && question.recommendedChoiceLabel === null && (
         <Markdown content={`➡️ ${question.recommendation}`} />
-      </RecommendationBox>
-      {question.unsentAnswer === null ? null : (
+      )}
+      {question.unsentAnswer?.kind === "free" && (
         <p className="text-muted-foreground">
-          Ta réponse : <span className="text-foreground">{answerText(question.unsentAnswer)}</span>
+          Ta réponse : <span className="text-foreground">{question.unsentAnswer.text}</span>
         </p>
       )}
     </section>
@@ -323,8 +336,106 @@ function SuggestedSubQuestions({
   );
 }
 
-/** « Oui » ou une réponse libre. */
-function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; onAnswer: (answer: Answer) => void }) {
+/**
+ * Une réponse proposée, en card : la toucher répond à la question. Le bouton couvre la card au lieu d'entourer son texte,
+ * dont le Markdown peut porter des liens, qui restent cliquables.
+ */
+function AnswerCard({
+  label,
+  text,
+  recommendationReason,
+  chosen,
+  onChoose,
+}: {
+  /** L'étiquette d'un choix ; « Oui » n'en a pas. */
+  label?: string;
+  text: string;
+  /** Pour la réponse recommandée seule : la raison de la recommandation, vide quand l'agent n'en donne pas. */
+  recommendationReason?: string;
+  chosen: boolean;
+  onChoose: () => void;
+}) {
+  const contentId = useId();
+  return (
+    <div
+      className={cn(
+        "relative rounded-md",
+        chosen ? "border-2 border-timeline-accent bg-timeline-accent/10" : "border border-input bg-card",
+      )}
+    >
+      <button
+        type="button"
+        role="radio"
+        aria-checked={chosen}
+        aria-labelledby={contentId}
+        onClick={onChoose}
+        className="absolute inset-0 cursor-pointer rounded-md hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      />
+      <div
+        id={contentId}
+        className="pointer-events-none relative flex items-start gap-2.5 py-[9px] pr-3 pl-2.5 [&_a]:pointer-events-auto"
+      >
+        <span
+          className={cn(
+            "flex size-5 shrink-0 items-center justify-center rounded-full border text-xs font-medium",
+            chosen ? "border-timeline-accent bg-timeline-accent text-primary-foreground" : "border-input text-foreground",
+          )}
+        >
+          {label}
+        </span>{" "}
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+          {recommendationReason !== undefined && (
+            <span className="rounded-full bg-surface-attention px-2 py-px text-xs font-medium text-warning-text">
+              Recommandé
+            </span>
+          )}{" "}
+          <Markdown content={text} className="w-full text-sm leading-(--text-sm--line-height) [&_p]:!m-0" />{" "}
+          {recommendationReason && (
+            <Markdown
+              content={recommendationReason}
+              className="w-full text-xs leading-(--text-xs--line-height) text-muted-foreground [&_p]:!m-0"
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Les réponses proposées à la question : une card par choix, ou « Oui », qui accepte la recommandation d'une question sans choix. */
+function AnswerCards({ question, onAnswer }: { question: CurrentSeriesQuestion; onAnswer: (answer: Answer) => void }) {
+  const { choices, recommendedChoiceLabel, recommendationReason, unsentAnswer } = question;
+  return (
+    <div
+      role="radiogroup"
+      aria-label={`Réponses proposées à ${questionKey(question.number)}`}
+      className="flex flex-col gap-1.5"
+    >
+      {choices.length === 0 ? (
+        <AnswerCard
+          text="Oui"
+          recommendationReason={recommendationReason}
+          chosen={unsentAnswer?.kind === "yes"}
+          onChoose={() => onAnswer({ kind: "yes" })}
+        />
+      ) : (
+        choices.map(({ label, text }) => (
+          <AnswerCard
+            key={label}
+            label={label}
+            text={text}
+            recommendationReason={label === recommendedChoiceLabel ? recommendationReason : undefined}
+            chosen={unsentAnswer?.kind === "choice" && unsentAnswer.label === label}
+            onChoose={() => onAnswer({ kind: "choice", label })}
+          />
+        ))
+      )}
+    </div>
+  );
+}
+
+/** Une réponse libre. */
+function FreeAnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; onAnswer: (answer: Answer) => void }) {
   const [freeText, setFreeText] = useState("");
   return (
     <form
@@ -334,13 +445,6 @@ function AnswerForm({ question, onAnswer }: { question: CurrentSeriesQuestion; o
         if (freeText.trim() !== "") onAnswer({ kind: "free", text: freeText });
       }}
     >
-      <Button
-        type="button"
-        variant={question.unsentAnswer?.kind === "yes" ? "default" : "outline"}
-        onClick={() => onAnswer({ kind: "yes" })}
-      >
-        Oui
-      </Button>
       <Input
         value={freeText}
         onChange={(event) => setFreeText(event.target.value)}
@@ -483,6 +587,8 @@ function QuestionScreen({
     onAnswered();
   });
 
+  const giveAnswer = (answer: Answer) => void saveAnswer(threadId, question, answer);
+
   // Une fois la série envoyée, la question n'est plus dans la série en cours : retour aux sections, et au thread quand
   // le panneau le couvre (D9, D10).
   const send = () =>
@@ -534,7 +640,8 @@ function QuestionScreen({
       </div>
       <SeriesNav series={series} current={question.number} onSelect={open} />
       <QuestionCard question={question} />
-      <AnswerForm question={question} onAnswer={(value) => void saveAnswer(threadId, question, value)} />
+      <AnswerCards question={question} onAnswer={giveAnswer} />
+      <FreeAnswerForm question={question} onAnswer={giveAnswer} />
       <Discussion question={question} />
       <SuggestedSubQuestions
         question={question}
@@ -679,7 +786,7 @@ function CurrentSeriesSection({ questions }: { questions: CurrentSeriesQuestion[
               <TabEntry
                 number={question.number}
                 title={question.title}
-                answer={question.unsentAnswer === null ? "sans réponse" : answerText(question.unsentAnswer)}
+                answer={question.unsentAnswer === null ? "sans réponse" : answerText(question, question.unsentAnswer)}
               />
             </span>
             <span aria-hidden="true" className="text-muted-foreground">

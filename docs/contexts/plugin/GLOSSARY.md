@@ -25,13 +25,18 @@ _Avoid_: round, lot
 _Code_: `series`, « Série » dans l'interface
 
 **Question** :
-Une décision que l'agent soumet à l'humain, posée dans une série avec sa recommandation, ou en attente de l'être.
-_Avoid_: élément
+Ce que l'agent demande à l'humain pour trancher une ou plusieurs décisions, posé dans une série avec sa recommandation, ou en attente de l'être.
+_Avoid_: élément, décision
 _Code_: `question`, « Question » dans l'interface
 
+**Choix** :
+Une réponse que l'agent propose à une question parmi d'autres.
+_Avoid_: option
+_Code_: `choice`
+
 **Recommandation** :
-La réponse que l'agent propose à une question, que « Oui » accepte.
-_Code_: `recommendation`
+La réponse que l'agent conseille à une question. Elle peut désigner l'un de ses choix ; sans choix, « Oui » l'accepte.
+_Code_: `recommendation`, « Recommandé » dans l'interface
 
 **Réponse** :
 Ce que l'humain donne à une question : « Oui », une réponse libre, ou « en suspens », que l'envoi donne aussi à une question restée sans réponse.

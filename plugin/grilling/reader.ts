@@ -12,9 +12,30 @@ export interface ThreadMessage {
 export interface Question {
   number: number;
   title: string;
+  /** Le corps entier, choix compris. */
   body: string;
+  /** Le corps sans la liste de choix qui le clôt ; le corps entier quand la question est sans choix. */
+  bodyBeforeChoices: string;
+  /** Les choix, dans leur ordre ; aucun, ou au moins deux. */
+  choices: Choice[];
   recommendation: string;
+  /** L'étiquette du choix recommandé, ou `null` quand la recommandation n'en désigne aucun. */
+  recommendedChoiceLabel: string | null;
+  /**
+   * La raison de la recommandation : ce qui suit l'étiquette du choix recommandé, ou le « Oui » d'une question sans
+   * choix ; la recommandation entière quand elle ne s'ouvre sur aucun des deux.
+   */
+  recommendationReason: string;
 }
+
+/** Un choix : son étiquette, `A` ou `1`, et son texte. */
+export interface Choice {
+  label: string;
+  text: string;
+}
+
+/** Une version d'une question, telle que l'agent l'a écrite. */
+type QuestionVersion = Pick<Question, "title" | "body" | "recommendation">;
 
 /**
  * Deux questions sont la même quand leur titre, leur corps et leur recommandation le sont, aux blancs des extrémités
@@ -44,16 +65,17 @@ export type DiscussionEntry =
       /** Le numéro sous lequel la question est reposée. */
       number: number;
       /** La version de la question juste avant cette série. */
-      replaced: Omit<Question, "number">;
+      replaced: QuestionVersion;
       /** La version que cette série pose : la suivante la remplacera, chaque entrée gardant son propre diff. */
-      askedAgain: Omit<Question, "number">;
+      askedAgain: QuestionVersion;
       /** Le texte de la série après sa dernière recommandation. */
       textAfter: string;
     };
 
-/** Une réponse donnée dans la bannière : « Oui », qui accepte la recommandation, ou une réponse libre. */
+/** Une réponse : « Oui », qui accepte la recommandation d'une question sans choix, un choix par son étiquette, ou une réponse libre. */
 export const answerSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("yes") }).strict(),
+  z.object({ kind: z.literal("choice"), label: z.string().min(1) }).strict(),
   z.object({ kind: z.literal("free"), text: z.string().refine((text) => text.trim() !== "") }).strict(),
 ]);
 export type Answer = z.infer<typeof answerSchema>;
@@ -283,7 +305,7 @@ export function readGrilling({ messages, metadata, stateFileContent, agentWorkin
       questions = addQuestion(questions, {
         ...question,
         seriesId: added.id,
-        unsentAnswer: stored[questionKey(question.number)] ?? null,
+        unsentAnswer: answerTo(question, stored[questionKey(question.number)]),
         discussion: [],
         replaced: [],
       });
@@ -446,6 +468,14 @@ function storedAnswers(stored: unknown, seriesId: string): Record<string, Answer
   );
 }
 
+/** La réponse stockée `answer` si la question la propose : l'un de ses choix, « Oui » sans choix, ou une réponse libre ; sinon `null`. */
+function answerTo({ choices }: Question, answer: Answer | undefined): Answer | null {
+  if (answer === undefined) return null;
+  if (answer.kind === "yes") return choices.length === 0 ? answer : null;
+  if (answer.kind === "choice") return choices.some((choice) => choice.label === answer.label) ? answer : null;
+  return answer;
+}
+
 /** Les sous-questions suggérées de `question`, sous son numéro dans le fichier d'état, sauf celles déjà parties dans sa discussion (D17). */
 function suggestedSubQuestions(question: QuestionBeingRead, stateFile: StateFile): SuggestedSubQuestion[] {
   const key = questionKey(question.number);
@@ -508,6 +538,7 @@ const deferred = "en suspens";
 function composeAnswer(answer: Answer | null): string {
   if (answer === null) return deferred;
   if (answer.kind === "yes") return "oui";
+  if (answer.kind === "choice") return answer.label;
   return answer.text.trim().replace(/\s*\n\s*/g, " ");
 }
 
@@ -519,6 +550,11 @@ const QUESTION_START = /❓️?\s*\*\*Q/;
 const QUESTION_HEADER = /^❓️?\s*\*\*Q(\d+)([^*]*)\*\*\s*((?:\*[^*]+\*|_[^_]+_)\s*)?[-–—]\s*\*\*(.+?)\*\*\s*:?\s*(.*)$/;
 const RECOMMENDATION = /^➡️?\s*/;
 const SEPARATOR = /^\s*---\s*$/;
+// <retrait><puce> A. texte : l'étiquette, son point ou sa parenthèse, et un gras qui les entoure ou s'ouvre avant elle.
+const CHOICE = /^(\s*)([-*+]\s+)?(\*\*)?([A-Z]|\d+)(?:[.)](\*\*)?|(\*\*)[.)])\s+(\S.*)$/;
+const BULLET = /^\s*[-*+]\s/;
+// L'étiquette qui ouvre une recommandation est suivie d'une ponctuation ou de rien : « A priori » n'en est pas une.
+const RECOMMENDATION_LEAD = /^(\*\*)?([A-Z]|\d+|Oui)(\*\*)?\s*(?:[.):,;–—-](\*\*)?(?:\s+|$)|$)/;
 
 /**
  * Les questions du message s'il se découpe entièrement au format des séries, avec son texte avant la première question
@@ -540,13 +576,85 @@ function splitSeries(text: string): { textBefore: string; questions: Question[];
   return { textBefore: lines.slice(0, starts[0]).join("\n").trim(), questions, textAfter };
 }
 
+/** L'étiquette, le texte et la forme d'une ligne qui ouvre un choix, ou `null`. */
+function parseChoiceLine(line: string) {
+  const match = CHOICE.exec(line);
+  if (match === null) return null;
+  const [, indent, bullet, opened, label, closedAfter, closedBefore, text] = match;
+  const closed = (closedAfter ?? closedBefore) !== undefined;
+  if (closed && opened === undefined) return null;
+  // « **A. Titre** suite » : le gras se rouvre après l'étiquette.
+  return { indent: indent!.length, bulleted: bullet !== undefined, label: label!, text: opened && !closed ? `**${text}` : text! };
+}
+
+const indentOf = (line: string) => line.length - line.trimStart().length;
+
+/**
+ * Vrai quand `first`, que précèdent les lignes `before`, continue une liste déjà ouverte ou la détaille : un élément de la
+ * même forme le précède, ou un élément moins en retrait le contient.
+ */
+function continuesList(before: string[], first: NonNullable<ReturnType<typeof parseChoiceLine>>): boolean {
+  const isNumber = (label: string) => /\d/.test(label);
+  let indent = first.indent;
+  for (const line of [...before].reverse()) {
+    if (line.trim() === "" || indentOf(line) > indent) continue;
+    indent = indentOf(line);
+    const choice = parseChoiceLine(line);
+    if (choice !== null || BULLET.test(line))
+      return indent < first.indent || (choice === null ? first.bulleted : isNumber(choice.label) === isNumber(first.label));
+    // Un paragraphe sans retrait clôt toute liste qui le précède.
+    if (indent === 0) return false;
+  }
+  return false;
+}
+
+/** La liste de choix dont `lines[start]` est le premier, si elle va jusqu'à la dernière ligne ; sinon `null`. */
+function choicesFrom(lines: string[], start: number): Choice[] | null {
+  const first = parseChoiceLine(lines[start]!);
+  if (first === null || (first.label !== "A" && first.label !== "1")) return null;
+  if (continuesList(lines.slice(0, start), first)) return null;
+  const choices: Choice[] = [];
+  for (const line of lines.slice(start)) {
+    if (line.trim() === "" || indentOf(line) > first.indent) {
+      choices.at(-1)!.text += `\n${line}`;
+      continue;
+    }
+    const choice = parseChoiceLine(line);
+    const expected = first.label === "1" ? String(choices.length + 1) : String.fromCharCode("A".charCodeAt(0) + choices.length);
+    if (choice?.label !== expected) return null;
+    choices.push({ label: choice.label, text: choice.text });
+  }
+  return choices.length < 2 ? null : choices.map(({ label, text }) => ({ label, text: text.trim() }));
+}
+
+/** Sépare d'un corps la liste de choix qui le clôt (D2 de #69) ; une liste qui ne se lit pas ainsi y reste. */
+function splitChoices(lines: string[]): Pick<Question, "bodyBeforeChoices" | "choices"> {
+  for (const start of lines.keys()) {
+    const choices = choicesFrom(lines, start);
+    if (choices !== null) return { bodyBeforeChoices: lines.slice(0, start).join("\n").trim(), choices };
+  }
+  return { bodyBeforeChoices: lines.join("\n").trim(), choices: [] };
+}
+
+/** Le choix que désigne la recommandation, s'il y en a un, et sa raison (D3 de #69). */
+function readRecommendation(recommendation: string, choices: Choice[]): Pick<Question, "recommendedChoiceLabel" | "recommendationReason"> {
+  const [lead, opened, label, closedBefore, closedAfter] = RECOMMENDATION_LEAD.exec(recommendation) ?? [];
+  const recommendedChoiceLabel = choices.find((choice) => choice.label === label)?.label ?? null;
+  if (lead === undefined || (recommendedChoiceLabel === null && !(choices.length === 0 && label === "Oui")))
+    return { recommendedChoiceLabel, recommendationReason: recommendation };
+  const reason = recommendation.slice(lead.length);
+  const reopened = opened !== undefined && (closedBefore ?? closedAfter) === undefined ? "**" : "";
+  return { recommendedChoiceLabel, recommendationReason: reopened + reason.charAt(0).toUpperCase() + reason.slice(1) };
+}
+
 /** La question et, pour la dernière, le texte qui suit sa recommandation, sans le --- qui l'en sépare. */
 function parseQuestion(lines: string[], isLast: boolean): { question: Question; textAfter: string } | null {
   const header = QUESTION_HEADER.exec(lines[0]!);
   const recommendationAt = lines.findIndex((line) => RECOMMENDATION.test(line));
   if (header === null || recommendationAt < 1) return null;
   const [, number, boldAnnotation, italicAnnotation, title, bodyStart] = header;
-  const body = [bodyStart!, ...lines.slice(1, recommendationAt)].join("\n").trim();
+  const bodyLines = [bodyStart!, ...lines.slice(1, recommendationAt)];
+  const body = bodyLines.join("\n").trim();
   const fromRecommendation = [lines[recommendationAt]!.replace(RECOMMENDATION, ""), ...lines.slice(recommendationAt + 1)];
   // La dernière recommandation s'arrête à son paragraphe : la suite est le texte final du message.
   const recommendationEnd = fromRecommendation.findIndex(
@@ -561,8 +669,17 @@ function parseQuestion(lines: string[], isLast: boolean): { question: Question; 
   const bodyLead = annotation === "" ? "" : annotation + (bodyStart!.trim() === "" ? "\n\n" : " ");
   const following = recommendationEnd === -1 ? [] : fromRecommendation.slice(recommendationEnd);
   const textAt = following.findIndex((line) => line.trim() !== "");
+  const { bodyBeforeChoices, choices } = splitChoices(bodyLines);
   return {
-    question: { number: Number(number), title: title!.trim(), body: bodyLead + body, recommendation },
+    question: {
+      number: Number(number),
+      title: title!.trim(),
+      body: bodyLead + body,
+      bodyBeforeChoices: (bodyLead + bodyBeforeChoices).trim(),
+      choices,
+      recommendation,
+      ...readRecommendation(recommendation, choices),
+    },
     textAfter: following.slice(SEPARATOR.test(following[textAt] ?? "") ? textAt + 1 : 0).join("\n").trim(),
   };
 }
