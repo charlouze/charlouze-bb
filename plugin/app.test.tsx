@@ -708,7 +708,8 @@ describe("ligne du grilling", () => {
 
     setWidth("phone");
 
-    expect(slot.getByText("Grilling terminé")).toBeTruthy();
+    // La ligne peut n'écouter la largeur qu'après s'être montrée : elle se corrige alors au rendu suivant.
+    await slot.findByText("Grilling terminé");
     expect(slot.getByRole("button", { name: "Voir le suivi" })).toBeTruthy();
   });
 
