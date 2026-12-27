@@ -7,7 +7,7 @@ import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import { readGrilling, unsentAnswerPatch } from "./grilling/reader";
-import { readGuidedReview, changeRequestTextPatch, unsentVerdictsPatch } from "./guided-review/reader";
+import { readGuidedReview, unsentVerdictsPatch, verdictTextPatch, type VerdictTextKind } from "./guided-review/reader";
 import { OVER_THREAD_QUERY } from "./panel";
 import type { MetadataPatch, ThreadMessage } from "./thread";
 
@@ -71,7 +71,8 @@ function serverOf(messages: ThreadMessage[], activity: Activity = {}) {
     getView: () => readGrilling({ messages, metadata, ...activity }),
     getGuidedReview: () => readGuidedReview({ messages, metadata, ...activity }),
     saveVerdicts: ({ verdicts }: { verdicts: Parameters<typeof unsentVerdictsPatch>[0] }) => patch(unsentVerdictsPatch(verdicts)),
-    saveChangeRequestText: ({ key, messageId, text }: Record<"key" | "messageId" | "text", string>) => patch(changeRequestTextPatch(key, messageId, text)),
+    saveVerdictText: ({ key, kind, messageId, text }: Record<"key" | "messageId" | "text", string> & { kind: VerdictTextKind }) =>
+      patch(verdictTextPatch(key, kind, messageId, text)),
   };
 }
 type Server = ReturnType<typeof serverOf>;
@@ -112,7 +113,7 @@ const gestures = (slot: Slot) => {
   return group === null ? [] : within(group).getAllByRole("button").map((button) => button.textContent);
 };
 const gesture = async (slot: Slot, name: string) => fireEvent.click(await slot.findByRole("button", { name }));
-const field = (slot: Slot) => slot.getByRole("textbox", { name: /^Ta demande/ }) as HTMLTextAreaElement;
+const field = (slot: Slot) => slot.getByRole("textbox", { name: /^(Ta demande|Ce que tu as vu|Pourquoi reporter)/ }) as HTMLTextAreaElement;
 // L'hôte de test ne garde pas le texte envoyé : les tests du lecteur vérifient le message, ceux du composer son envoi.
 const sendButton = (slot: Slot) => slot.getByRole("button", { name: "Envoyer les verdicts" }) as HTMLButtonElement;
 
@@ -262,6 +263,20 @@ describe.each([
     await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
   });
 
+  it("envoie les verdicts des autres vérifications sans attendre celle en suspens, qui se juge encore", async () => {
+    const slot = await open([agent("1", `${proposedOk("V1")}\n\n${proposedOk("V2")}`), human("2", "V1 : en suspens")]);
+    expect(openCards(slot)).toEqual(["V2"]);
+    await gesture(slot, "OK");
+    await slot.findByText("1 verdict");
+    expect(sendButton(slot).disabled).toBe(false);
+
+    fireEvent.click(card(slot, "V1"));
+    await gesture(slot, "OK");
+    await slot.findByText("2 verdicts");
+    fireEvent.click(sendButton(slot));
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+  });
+
   it("offre sous l'élément ouvert les gestes qui le jugent, selon ce que l'agent propose", async () => {
     const slot = await open([agent("1", `${request("E1")}\n\n${proposedOk("E2")}\n\n🔎 **E3** illisible\n\n${trivial("E4")}`), checks]);
     const gesturesOn = (key: string) => {
@@ -274,7 +289,8 @@ describe.each([
     expect(gesturesOn("E3")).toEqual(["ok", "Autre demande…"]);
     fireEvent.click(slot.getByRole("button", { name: /^Triviaux/ }));
     expect(gesturesOn("E4")).toEqual([]);
-    expect(gesturesOn("V1")).toEqual([]);
+    expect(gesturesOn("V1")).toEqual(["OK", "Échec…", "Reporter…"]);
+    fireEvent.click(card(slot, "V1"));
     expect(slot.getByText("Il manque 6 verdicts")).toBeTruthy();
   });
 
@@ -323,6 +339,58 @@ describe.each([
     await gesture(again, "Autre demande…");
     expect(field(again).value).toBe("Fais y");
     expect(again.getByRole("button", { name: "Valider" })).toBeTruthy();
+  });
+
+  it("juge les vérifications l'une après l'autre : OK, échec avec son texte, report sans raison", async () => {
+    const check = (key: string) => proposedOk(key).replace("➡️ ok", "➡️ ok si ça marche");
+    const slot = await open([agent("1", `${check("V1")}\n\n${check("V2")}\n\n${check("V3")}`)]);
+    const validate = () => slot.getByRole("button", { name: "Valider" }) as HTMLButtonElement;
+
+    await gesture(slot, "OK");
+    await waitFor(() => expect(openCards(slot)).toEqual(["V2"]));
+
+    await gesture(slot, "Échec…");
+    expect(document.activeElement).toBe(field(slot));
+    expect(validate().disabled).toBe(true);
+    fireEvent.change(field(slot), { target: { value: "Rien ne se passe" } });
+    fireEvent.click(validate());
+    await waitFor(() => expect(openCards(slot)).toEqual(["V3"]));
+
+    await gesture(slot, "Reporter…");
+    expect(field(slot).value).toBe("");
+    fireEvent.click(validate());
+    await slot.findByText("3 verdicts");
+    expect(["V1", "V2", "V3"].map((key) => card(slot, key).textContent!.match(/(ok|échec|reportée)$/)![0])).toEqual(["ok", "échec", "reportée"]);
+    fireEvent.click(card(slot, "V3"));
+    expect(contentOf(slot, "V3").textContent).toContain("Ton verdictreportée : sans raison donnée");
+  });
+
+  it("montre la raison de l'agent quand il propose de reporter, et fait confirmer l'échec qu'il propose", async () => {
+    const check = (key: string, verdict: string) => proposedOk(key).replace("➡️ ok", `➡️ ${verdict}`);
+    const slot = await open([agent("1", `${check("V1", "reportée : E3 y touche")}\n\n${check("V2", "Le bouton reste gris.")}`)]);
+    await gesture(slot, "Reporter…");
+    expect(slot.getByText("L'agent proposait").parentElement!.textContent).toContain("E3 y touche");
+    fireEvent.click(slot.getByRole("button", { name: "Valider" }));
+    await waitFor(() => expect(openCards(slot)).toEqual(["V2"]));
+
+    expect(contentOf(slot, "V2").textContent).toContain("Échec proposéLe bouton reste gris.");
+    expect(gestures(slot)).toEqual(["Confirmer l'échec", "OK", "Échec…", "Reporter…"]);
+    await gesture(slot, "Confirmer l'échec");
+    await slot.findByText("2 verdicts");
+    expect(["V1", "V2"].map((key) => card(slot, key).textContent!.match(/(échec|reportée)$/)![0])).toEqual(["reportée", "échec"]);
+  });
+
+  it.each(["Échec…", "Reporter…"])("retrouve le texte pas encore validé sous « %s »", async (name) => {
+    const server = serverOf([checks]);
+    const slot = await open(server);
+    await gesture(slot, name);
+    fireEvent.change(field(slot), { target: { value: "Pas en" } });
+    cleanup();
+    await act(async () => {});
+
+    const again = await open(server);
+    await gesture(again, name);
+    expect(field(again).value).toBe("Pas en");
   });
 
   it("garde la frappe pas encore enregistrée quand l'agent propose un autre verdict", async () => {

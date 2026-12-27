@@ -1,8 +1,8 @@
 // La revue guidée, où l'humain juge : ses éléments, qui défilent, et sous eux, toujours à l'écran, les gestes de l'élément
 // ouvert ou l'envoi des verdicts. La bannière dépliée et l'onglet Revue montrent la même.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
-import type { GuidedReviewView, ReviewItem, UnsentVerdict, VerdictSending } from "./guided-review/reader";
+import { isManualCheck, type GuidedReviewView, type ReviewItem, type UnsentVerdict, type VerdictSending, type VerdictTextKind } from "./guided-review/reader";
 import { MessageSending } from "./message-sending";
 import { LabelledTextBlock, ReviewItems } from "./review-items";
 import { useSaves } from "./saves";
@@ -38,9 +38,9 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
   const frozen = useSending(threadId, sendingId) === "inProgress";
   const saving = useSaving(threadId, sendingId);
   const [opened, setOpened] = useState(view.firstOpened);
-  /** Vrai quand l'humain écrit sa propre demande sur l'élément ouvert. */
-  const [writing, setWriting] = useState(false);
-  // Ce que l'humain tape, par élément et par message auquel il répond : la vue relue peut être en retard sur sa frappe.
+  /** Le verdict que l'humain écrit sur l'élément ouvert, ou `null`. */
+  const [writing, setWriting] = useState<VerdictTextKind | null>(null);
+  // Ce que l'humain tape, par élément, par message auquel il répond et par sorte de verdict : la vue relue peut être en retard sur sa frappe.
   const [typedTexts, setTypedTexts] = useState<Record<string, string>>({});
   const items = useRef<HTMLDivElement>(null);
   /** L'élément à qui donner le focus, quand ce que l'humain vient de toucher disparaît. Un état : il s'applique au rendu qui le fait disparaître. */
@@ -50,7 +50,7 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
 
   const open = (key: string | null) => {
     setOpened(key);
-    setWriting(false);
+    setWriting(null);
   };
   useEffect(() => {
     // Un focus déjà ailleurs, dans le composer par exemple, y reste.
@@ -84,27 +84,32 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
 
   const openedItem = frozen
     ? undefined
-    : [...view.proposedChangeRequests, ...view.proposedOks].find(({ key, judging }) => key === opened && judging !== null);
+    : [...view.proposedChangeRequests, ...view.proposedOks, ...view.manualChecks].find(({ key, judging }) => key === opened && judging !== null);
   const footer = () => {
     if (openedItem === undefined) return <SendVerdicts threadId={threadId} sending={view.sending} onSent={onSent} />;
     // Les clés remontent le pied à chaque élément : le focus ne reste pas sur un bouton qui jugerait le suivant.
-    if (!writing) return <Gestures key={openedItem.key} item={openedItem} onJudge={(verdict) => void judgeOpened(openedItem, verdict)} onWrite={() => setWriting(true)} />;
+    if (writing === null) {
+      const ItemGestures = isManualCheck(openedItem) ? ManualCheckGestures : DiffGestures;
+      return <ItemGestures key={openedItem.key} item={openedItem} onJudge={(verdict) => void judgeOpened(openedItem, verdict)} onWrite={setWriting} />;
+    }
     const { key } = openedItem;
-    const { changeRequestTextMessageId, changeRequestText } = openedItem.judging!;
-    const text = typedTexts[`${key}/${changeRequestTextMessageId}`] ?? changeRequestText;
+    const { verdictTextMessageId, verdictTexts } = openedItem.judging!;
+    const typedKey = `${key}/${verdictTextMessageId}/${writing}`;
+    const text = typedTexts[typedKey] ?? verdictTexts[writing];
     return (
-      <ChangeRequestField
+      <VerdictTextField
         key={key}
         item={openedItem}
+        kind={writing}
         text={text}
         onType={(typed) => {
-          setTypedTexts((texts) => ({ ...texts, [`${key}/${changeRequestTextMessageId}`]: typed }));
-          saveText(key, () => rpc.call("saveChangeRequestText", { threadId, key, messageId: changeRequestTextMessageId, text: typed }));
+          setTypedTexts((texts) => ({ ...texts, [typedKey]: typed }));
+          saveText(typedKey, () => rpc.call("saveVerdictText", { threadId, key, messageId: verdictTextMessageId, kind: writing, text: typed }));
         }}
-        onValidate={() => void judgeOpened(openedItem, { kind: "changeRequest", text })}
+        onValidate={() => void judgeOpened(openedItem, { kind: writing, text })}
         onBack={() => {
           setFocusTarget({ key });
-          setWriting(false);
+          setWriting(null);
         }}
       />
     );
@@ -127,65 +132,97 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
   );
 }
 
-/** Les gestes qui jugent l'élément ouvert, selon ce que l'agent propose. */
-function Gestures({ item, onJudge, onWrite }: { item: ReviewItem; onJudge: (verdict: UnsentVerdict) => void; onWrite: () => void }) {
+interface GesturesProps {
+  item: ReviewItem;
+  onJudge: (verdict: UnsentVerdict) => void;
+  onWrite: (kind: VerdictTextKind) => void;
+}
+
+const GestureGroup = ({ item, children }: { item: ReviewItem; children: ReactNode }) => (
+  <div role="group" aria-label={`Juger ${item.key}`} className="flex flex-wrap gap-2 max-md:grid max-md:grid-cols-2">
+    {children}
+  </div>
+);
+
+const Gesture = (props: { variant: "default" | "outline" | "ghost"; onClick: () => void; children: string }) => <Button type="button" size="sm" {...props} />;
+
+/** Les gestes qui jugent sur le diff l'élément ouvert, selon ce que l'agent propose. */
+function DiffGestures({ item, onJudge, onWrite }: GesturesProps) {
   const proposed = item.kind === "full" ? item.proposedVerdict.kind : null;
-  const button = (label: string, variant: "default" | "outline" | "ghost", onClick: () => void) => (
-    <Button type="button" size="sm" variant={variant} onClick={onClick}>
-      {label}
-    </Button>
-  );
   const adopt = () => onJudge({ kind: "adopted" });
   const ok = () => onJudge({ kind: "ok" });
+  const write = () => onWrite("changeRequest");
   return (
-    <div role="group" aria-label={`Juger ${item.key}`} className="flex flex-wrap gap-2 max-md:grid max-md:grid-cols-2">
+    <GestureGroup item={item}>
       {proposed === "ok" ? (
         <>
-          {button("OK", "default", adopt)}
-          {button("Demander…", "outline", onWrite)}
+          <Gesture variant="default" onClick={adopt}>OK</Gesture>
+          <Gesture variant="outline" onClick={write}>Demander…</Gesture>
         </>
       ) : proposed === null ? (
         <>
-          {button("ok", "outline", ok)}
-          {button("Autre demande…", "outline", onWrite)}
+          <Gesture variant="outline" onClick={ok}>ok</Gesture>
+          <Gesture variant="outline" onClick={write}>Autre demande…</Gesture>
         </>
       ) : (
         <>
-          {button(proposed === "changeRequest" ? "Demander" : "Adopter", "default", adopt)}
-          {button("ok, ne rien demander", "outline", ok)}
-          {button("Autre demande…", "ghost", onWrite)}
+          <Gesture variant="default" onClick={adopt}>{proposed === "changeRequest" ? "Demander" : "Adopter"}</Gesture>
+          <Gesture variant="outline" onClick={ok}>ok, ne rien demander</Gesture>
+          <Gesture variant="ghost" onClick={write}>Autre demande…</Gesture>
         </>
       )}
-    </div>
+    </GestureGroup>
   );
 }
 
-/** La demande que l'humain écrit, sous celle que l'agent proposait. */
-function ChangeRequestField({
+/** Les gestes qui jugent la vérification manuelle ouverte ; un échec que l'agent propose se confirme d'abord. */
+function ManualCheckGestures({ item, onJudge, onWrite }: GesturesProps) {
+  const failureProposed = item.kind === "full" && item.proposedVerdict.kind === "failed";
+  return (
+    <GestureGroup item={item}>
+      {failureProposed && <Gesture variant="default" onClick={() => onJudge({ kind: "adopted" })}>Confirmer l'échec</Gesture>}
+      <Gesture variant={failureProposed ? "outline" : "default"} onClick={() => onJudge({ kind: "passed" })}>OK</Gesture>
+      <Gesture variant="outline" onClick={() => onWrite("failed")}>Échec…</Gesture>
+      <Gesture variant="ghost" onClick={() => onWrite("postponed")}>Reporter…</Gesture>
+    </GestureGroup>
+  );
+}
+
+const TEXT_FIELDS: Record<VerdictTextKind, { label: (key: string) => string; placeholder: string; optional?: boolean }> = {
+  changeRequest: { label: (key) => `Ta demande sur ${key}`, placeholder: "Ta demande…" },
+  failed: { label: (key) => `Ce que tu as vu sur ${key}`, placeholder: "Qu'as-tu vu ?" },
+  postponed: { label: (key) => `Pourquoi reporter ${key}`, placeholder: "Pourquoi reporter ? (facultatif)", optional: true },
+};
+
+/** Le texte que l'humain écrit pour un verdict, sous celui que l'agent proposait quand c'est le même verdict. */
+function VerdictTextField({
   item,
+  kind,
   text,
   onType,
   onValidate,
   onBack,
 }: {
   item: ReviewItem;
+  kind: VerdictTextKind;
   text: string;
   onType: (text: string) => void;
   onValidate: () => void;
   onBack: () => void;
 }) {
-  const proposedChangeRequest = item.kind === "full" && item.proposedVerdict.kind === "changeRequest" ? item.proposedVerdict.text : null;
+  const proposedText = item.kind === "full" && item.proposedVerdict.kind === kind ? item.proposedVerdict.text : null;
+  const { label, ...field } = TEXT_FIELDS[kind];
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-start gap-2">
         <div className="max-h-32 min-w-0 flex-1 overflow-y-auto">
-          {proposedChangeRequest !== null && <LabelledTextBlock label="L'agent proposait" text={proposedChangeRequest} />}
+          {proposedText !== null && <LabelledTextBlock label="L'agent proposait" text={proposedText} />}
         </div>
         <Button type="button" size="sm" variant="ghost" onClick={onBack}>
           Retour
         </Button>
       </div>
-      <ValidatedTextField label={`Ta demande sur ${item.key}`} placeholder="Ta demande…" autoFocus text={text} onType={onType} onValidate={onValidate} />
+      <ValidatedTextField label={label(item.key)} {...field} autoFocus text={text} onType={onType} onValidate={onValidate} />
     </div>
   );
 }
