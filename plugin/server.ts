@@ -1,6 +1,6 @@
-// Le serveur du plugin Charlouze : un adaptateur mince entre bb et le lecteur du grilling.
-// Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne au lecteur, et stocke, sous
-// la forme que le lecteur lui rend, ce que l'app lui confie et la note de la fin du grilling.
+// Le serveur du plugin Charlouze : un adaptateur mince entre bb et ses deux lecteurs, celui du grilling et celui de la revue guidée.
+// Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne aux lecteurs, et stocke, sous
+// la forme que le lecteur du grilling lui rend, ce que l'app lui confie et la note de la fin du grilling.
 // Il sert tout thread, quel que soit son provider, y injecte la consigne du grilling, et ne tient qu'une règle,
 // parce qu'elle lit le timeline et les événements de bb : quel message de l'agent est terminé.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
@@ -19,6 +19,7 @@ import {
   type GrillingInput,
   type GrillingView,
 } from "./grilling/reader";
+import { readGuidedReview, type GuidedReviewView } from "./guided-review/reader";
 import type { MetadataPatch, ThreadMessage } from "./thread";
 
 const STATE_FILE = "grilling.json";
@@ -53,11 +54,13 @@ ${stateFileSchemaText}
 const threadInput = z.object({ threadId: z.string().min(1) }).strict();
 const questionInput = threadInput.extend({ seriesId: z.string().min(1), number: z.number().int().positive() }).strict();
 
-// La vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
+// Une vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
 const viewOutput = z.custom<GrillingView>(() => true);
+const guidedReviewOutput = z.custom<GuidedReviewView>(() => true);
 
 export const rpcContract = defineRpcContract({
   getView: { input: threadInput, output: viewOutput },
+  getGuidedReview: { input: threadInput, output: guidedReviewOutput },
   saveAnswer: { input: questionInput.extend({ answer: answerSchema }).strict(), output: z.null() },
   saveUnvalidatedText: { input: questionInput.extend({ text: z.string() }).strict(), output: z.null() },
 });
@@ -75,7 +78,7 @@ interface ConversationRow {
 
 /**
  * Les messages de l'humain et de l'agent principal, dans l'ordre du thread.
- * Les lignes des sous-agents (sous une délégation) ne sont pas des messages du grilling.
+ * Les lignes des sous-agents (sous une délégation) n'en sont pas.
  */
 function toMessages(rows: ConversationRow[]): ThreadMessage[] {
   return rows.flatMap((row): ThreadMessage[] => {
@@ -174,19 +177,25 @@ async function readQueuedMessages(bb: BbPluginApi, threadId: string): Promise<st
   return queued.map(({ content }) => content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"));
 }
 
-/** Ce que le lecteur lit du thread. */
+/** Les messages terminés d'un thread dont le statut est `status`. */
+async function readMessages(bb: BbPluginApi, threadId: string, status: ThreadStatus): Promise<ThreadMessage[]> {
+  const [rows, lastTurnEvent] = await Promise.all([
+    readTimeline(bb, threadId),
+    AGENT_WORKING.includes(status) ? readLastTurnEvent(bb, threadId) : null,
+  ]);
+  return finishedMessages(rows, agentWriting(status, lastTurnEvent));
+}
+
+/** Ce que le lecteur du grilling lit du thread. */
 async function readInput(bb: BbPluginApi, threadId: string): Promise<GrillingInput> {
   const thread = await bb.sdk.threads.get({ threadId });
-  const agentWorking = AGENT_WORKING.includes(thread.status);
-  const [rows, metadata, stateFileContent, lastTurnEvent, queuedMessages] = await Promise.all([
-    readTimeline(bb, threadId),
+  const [messages, metadata, stateFileContent, queuedMessages] = await Promise.all([
+    readMessages(bb, threadId, thread.status),
     bb.sdk.threads.getPluginMetadata({ threadId }),
     readStateFileContent(bb, threadId),
-    agentWorking ? readLastTurnEvent(bb, threadId) : null,
     thread.queuedMessageCount > 0 ? readQueuedMessages(bb, threadId) : [],
   ]);
-  const messages = finishedMessages(rows, agentWriting(thread.status, lastTurnEvent));
-  return { messages, metadata, stateFileContent, agentWorking, queuedMessages };
+  return { messages, metadata, stateFileContent, agentWorking: AGENT_WORKING.includes(thread.status), queuedMessages };
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -201,6 +210,10 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     getView: async ({ threadId }) => readGrilling(await readInput(bb, threadId)),
+    getGuidedReview: async ({ threadId }) => {
+      const { status } = await bb.sdk.threads.get({ threadId });
+      return readGuidedReview({ messages: await readMessages(bb, threadId, status) });
+    },
     saveAnswer: ({ threadId, seriesId, number, answer }) => patchMetadata(threadId, unsentAnswerPatch(seriesId, number, answer)),
     saveUnvalidatedText: ({ threadId, seriesId, number, text }) => patchMetadata(threadId, unvalidatedTextPatch(seriesId, number, text)),
   });

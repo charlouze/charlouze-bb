@@ -2,6 +2,7 @@ import { createFakePluginHost, makePluginAgentConfigurationContext, makeQueueEnt
 import { describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import type { GrillingView } from "./grilling/reader";
+import type { GuidedReviewView } from "./guided-review/reader";
 import plugin, { finishedMessages } from "./server";
 
 // Des lignes du timeline de bb réduites à ce que le serveur en lit ; `sourceSeqStart` dit quand chacune commence.
@@ -114,6 +115,27 @@ describe("réponses non envoyées", () => {
 
     await harness.callRpc("saveAnswer", { ...question(1), answer: { kind: "yes" } });
     expect((await questions()).map((q) => q.freeAnswerText)).toEqual(["", "Fl"]);
+  });
+});
+
+describe("revue guidée", () => {
+  const item = (key: string) => `🔎 **${key}** - **Titre** : point libre · #1\n\n**Enjeu** : x\n\n➡️ ok`;
+  const guidedReviewIn = async (harness: Harness) => (await harness.callRpc("getGuidedReview", { threadId: "t" })) as GuidedReviewView;
+
+  it("se lit dans le transcript du thread", async () => {
+    const harness = await load({ rows: [human(1, "/guided-review 1"), agent(10, item("E1")), human(20, "E1 : oui")] });
+
+    expect((await guidedReviewIn(harness)).reviewLine).toEqual({ verdictCount: 1, expectedCount: 1, trivialCount: 0, onHoldCount: 0 });
+  });
+
+  it("ne montre pas l'élément que l'agent écrit encore", async () => {
+    const harness = await load({
+      thread: { status: "active" },
+      rows: [human(1, "/guided-review 1"), agent(10, item("E1")), tool(20), agent(30, item("E2"))],
+      threads: { events: { list: async () => [] } },
+    });
+
+    expect((await guidedReviewIn(harness)).itemCount).toBe(1);
   });
 });
 
