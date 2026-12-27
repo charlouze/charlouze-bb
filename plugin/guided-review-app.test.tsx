@@ -4,12 +4,12 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ComponentType } from "react";
 import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
-import { readGrilling } from "./grilling/reader";
-import { readGuidedReview } from "./guided-review/reader";
+import { readGrilling, unsentAnswerPatch } from "./grilling/reader";
+import { readGuidedReview, changeRequestTextPatch, unsentVerdictsPatch } from "./guided-review/reader";
 import { OVER_THREAD_QUERY } from "./panel";
-import type { ThreadMessage } from "./thread";
+import type { MetadataPatch, ThreadMessage } from "./thread";
 
 const app = await loadPluginApp(() => import("./app"));
 type Tab = { id: string; component: ComponentType<ExperimentalThreadTabProps>; useVisible: (props: { threadId: string }) => boolean };
@@ -28,9 +28,13 @@ function setWidth(device: "phone" | "desktop") {
   Object.defineProperty(window, "matchMedia", { configurable: true, value: matchMedia });
   act(() => mediaListeners.forEach((listener) => listener()));
 }
+// Un thread par test : l'app garde l'envoi de chaque thread hors de ses composants.
+let threadId: string;
+let threadCount = 0;
 /** Les éléments amenés à l'écran, que jsdom ne fait pas défiler. */
 let scrolledTo: string[] = [];
 beforeEach(() => {
+  threadId = `thr_review_${++threadCount}`;
   globalThis.ResizeObserver = class {
     observe() {}
     disconnect() {}
@@ -46,7 +50,6 @@ afterEach(() => {
   mediaListeners = [];
 });
 
-const threadId = "thr_test";
 const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
 const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
 const fixture = (path: string) => readFileSync(`${import.meta.dirname}/${path}`, "utf8");
@@ -54,24 +57,41 @@ const presentation = agent("666", fixture("guided-review/fixtures/review-thr_qnt
 const checks = agent("700", fixture("guided-review/fixtures/review-synthetique-verifications.assistant.txt"));
 const submission = agent("900", "📤 **#222** - **Commenter**\n\n**Message** : Relu.");
 
-/** Un serveur en mémoire, qui relit `messages` à chaque appel. */
-const serverOf = (messages: ThreadMessage[]) => ({
-  getView: () => readGrilling({ messages }),
-  getGuidedReview: () => readGuidedReview({ messages }),
-});
-const render = (component: unknown, messages: ThreadMessage[], props = {}) =>
-  renderSlot(component as never, props as never, {
-    rpc: serverOf(messages) as never,
+type Activity = { agentWorking?: boolean; queuedMessages?: string[] };
+/** Un serveur en mémoire : les métadonnées du thread, où `set` fusionne et `remove` efface, et la vue relue à chaque appel. */
+function serverOf(messages: ThreadMessage[], activity: Activity = {}) {
+  const metadata: Record<string, unknown> = {};
+  const patch = ({ set = {}, remove = [] }: MetadataPatch) => {
+    Object.assign(metadata, set);
+    for (const key of remove) delete metadata[key];
+    return null;
+  };
+  return {
+    metadata,
+    getView: () => readGrilling({ messages, metadata, ...activity }),
+    getGuidedReview: () => readGuidedReview({ messages, metadata, ...activity }),
+    saveVerdicts: ({ verdicts }: { verdicts: Parameters<typeof unsentVerdictsPatch>[0] }) => patch(unsentVerdictsPatch(verdicts)),
+    saveChangeRequestText: ({ key, messageId, text }: Record<"key" | "messageId" | "text", string>) => patch(changeRequestTextPatch(key, messageId, text)),
+  };
+}
+type Server = ReturnType<typeof serverOf>;
+type ComposerOptions = NonNullable<Parameters<typeof renderSlot>[2]>["composer"];
+const render = (component: unknown, source: ThreadMessage[] | Server, props = {}, composer?: ComposerOptions) => {
+  const { metadata: _, ...rpc } = Array.isArray(source) ? serverOf(source) : source;
+  return renderSlot(component as never, props as never, {
+    rpc: rpc as never,
+    composer,
     context: { threadId },
     experimental_panel: { openTab: () => true, close: () => true },
   });
-const renderLine = (messages: ThreadMessage[]) => render(reviewLine, messages);
-const renderTab = (messages: ThreadMessage[]) => render(tab, messages, { threadId, environment: null });
+};
+const renderLine = (source: ThreadMessage[] | Server, composer?: ComposerOptions) => render(reviewLine, source, {}, composer);
+const renderTab = (source: ThreadMessage[] | Server, composer?: ComposerOptions) => render(tab, source, { threadId, environment: null }, composer);
 type Slot = ReturnType<typeof renderLine>;
 
 /** La bannière dépliée. */
-async function renderUnfolded(messages: ThreadMessage[]): Promise<Slot> {
-  const slot = renderLine(messages);
+async function renderUnfolded(source: ThreadMessage[] | Server, composer?: ComposerOptions): Promise<Slot> {
+  const slot = renderLine(source, composer);
   fireEvent.click(await slot.findByRole("button", { name: "Reprendre" }));
   return slot;
 }
@@ -83,6 +103,18 @@ const openCards = (slot: Slot) =>
     .queryAllByRole("button", { expanded: true })
     .map((button) => /^([EV]\d+) · /.exec(button.textContent!)?.[1])
     .filter((key) => key !== undefined);
+
+const request = (key: string) => `🔎 **${key}** - **Titre** : point libre · #1\n\n**Enjeu** : x\n\n➡️ Demander : « Fais x »\n\n---`;
+const proposedOk = (key: string) => `🔎 **${key}** - **Titre** : point libre · #1\n\n**Enjeu** : x\n\n➡️ ok\n\n---`;
+const trivial = (key: string) => `- 🔎 **${key}** - **Titre** : point libre · #1 ➡️ ok : rien.`;
+const gestures = (slot: Slot) => {
+  const group = slot.queryByRole("group", { name: /^Juger/ });
+  return group === null ? [] : within(group).getAllByRole("button").map((button) => button.textContent);
+};
+const gesture = async (slot: Slot, name: string) => fireEvent.click(await slot.findByRole("button", { name }));
+const field = (slot: Slot) => slot.getByRole("textbox", { name: /^Ta demande/ }) as HTMLTextAreaElement;
+// L'hôte de test ne garde pas le texte envoyé : les tests du lecteur vérifient le message, ceux du composer son envoi.
+const sendButton = (slot: Slot) => slot.getByRole("button", { name: "Envoyer les verdicts" }) as HTMLButtonElement;
 
 describe("ligne de la revue", () => {
   it("n'existe pas avant le premier élément, arrive avec lui sans rien ouvrir, et part avec la soumission", async () => {
@@ -138,9 +170,9 @@ describe.each([
   ["bannière", renderUnfolded, "desktop"],
   ["onglet Revue", renderTab, "phone"],
 ] as const)("éléments, dans %s", (_, renderItems, device) => {
-  const open = async (messages: ThreadMessage[]) => {
+  const open = async (source: ThreadMessage[] | Server, composer?: ComposerOptions) => {
     setWidth(device);
-    const slot = await renderItems(messages);
+    const slot = await renderItems(source, composer);
     await waitFor(() => expect(slot.queryAllByRole("list")).not.toEqual([]));
     return slot;
   };
@@ -149,6 +181,7 @@ describe.each([
     const slot = await open([presentation, checks]);
 
     expect(openCards(slot)).toEqual(["E1"]);
+    expect(slot.getByRole("heading", { name: /^Triviaux/ }).textContent).toContain("15 · acceptés à l'envoi");
     fireEvent.click(slot.getByRole("button", { name: /^Triviaux/ }));
     expect(listNames(slot)).toEqual(["Demandes proposées", "Proposés ok", "Triviaux", "Vérifications manuelles"]);
     expect(within(slot.getByRole("list", { name: "Triviaux" })).getAllByRole("button")).toHaveLength(15);
@@ -204,12 +237,176 @@ describe.each([
     expect(contentOf(slot, "E1").textContent).not.toContain("Ton verdict");
   });
 
-  it("n'offre aucun geste qui ne sert à rien", async () => {
-    const slot = await open([presentation]);
+  it("laisse juger un élément en suspens, même quand il n'y a rien à envoyer", async () => {
+    const slot = await open([agent("1", request("E1")), human("2", "E1 : en suspens")]);
+    expect(openCards(slot)).toEqual([]);
+    expect(slot.queryByRole("button", { name: "Envoyer les verdicts" })).toBeNull();
 
-    const others = slot.getAllByRole("button").filter((button) => !button.hasAttribute("aria-expanded"));
-    expect(others).toEqual([]);
-    expect(slot.queryByRole("textbox")).toBeNull();
+    fireEvent.click(card(slot, "E1"));
+    await gesture(slot, "ok, ne rien demander");
+
+    await slot.findByText("1 verdict");
+    expect(sendButton(slot).disabled).toBe(false);
+    expect(card(slot, "E1").textContent).toMatch(/ok$/);
+    fireEvent.click(card(slot, "E1"));
+    expect(contentOf(slot, "E1").textContent).toMatch(/Ton verdictok$/);
+  });
+
+  it("envoie les autres verdicts sans attendre celui d'un élément en suspens, dont la liste garde son nom", async () => {
+    const slot = await open([agent("1", `${request("E1")}\n\n${proposedOk("E2")}`), human("2", "E1 : en suspens")]);
+    fireEvent.click(slot.getByRole("button", { name: "Adopter l'ok" }));
+
+    await slot.findByText("1 verdict");
+    expect(listNames(slot)).toEqual(["Demandes proposées", "ok"]);
+    fireEvent.click(sendButton(slot));
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+  });
+
+  it("offre sous l'élément ouvert les gestes qui le jugent, selon ce que l'agent propose", async () => {
+    const slot = await open([agent("1", `${request("E1")}\n\n${proposedOk("E2")}\n\n🔎 **E3** illisible\n\n${trivial("E4")}`), checks]);
+    const gesturesOn = (key: string) => {
+      if (!openCards(slot).includes(key)) fireEvent.click(card(slot, key));
+      return gestures(slot);
+    };
+
+    expect(gesturesOn("E1")).toEqual(["Demander", "ok, ne rien demander", "Autre demande…"]);
+    expect(gesturesOn("E2")).toEqual(["OK", "Demander…"]);
+    expect(gesturesOn("E3")).toEqual(["ok", "Autre demande…"]);
+    fireEvent.click(slot.getByRole("button", { name: /^Triviaux/ }));
+    expect(gesturesOn("E4")).toEqual([]);
+    expect(gesturesOn("V1")).toEqual([]);
+    expect(slot.getByText("Il manque 6 verdicts")).toBeTruthy();
+  });
+
+  it("ouvre la demande suivante dès qu'une est jugée, puis rend l'envoi quand il n'en reste plus", async () => {
+    const slot = await open([agent("1", `${request("E1")}\n\n${request("E2")}\n\n${proposedOk("E3")}`)]);
+
+    await gesture(slot, "Demander");
+    await waitFor(() => expect(openCards(slot)).toEqual(["E2"]));
+    await waitFor(() => expect(document.activeElement).toBe(card(slot, "E2")));
+    expect(card(slot, "E1").textContent).toMatch(/demande$/);
+
+    await gesture(slot, "ok, ne rien demander");
+    await waitFor(() => expect(openCards(slot)).toEqual([]));
+    expect(card(slot, "E2").textContent).toMatch(/ok$/);
+    expect(slot.getByText("Il manque 1 verdict")).toBeTruthy();
+    expect(sendButton(slot).disabled).toBe(true);
+  });
+
+  it("garde sous les yeux la demande de l'agent pendant que l'humain écrit la sienne, et la retrouve à la réouverture", async () => {
+    const slot = await open([agent("1", request("E1"))]);
+    await gesture(slot, "Autre demande…");
+    expect(slot.getByText("L'agent proposait").parentElement!.textContent).toContain("« Fais x »");
+    expect(document.activeElement).toBe(field(slot));
+
+    fireEvent.change(field(slot), { target: { value: "Fais y\net z" } });
+    fireEvent.click(slot.getByRole("button", { name: "Retour" }));
+    await gesture(slot, "Autre demande…");
+    fireEvent.click(slot.getByRole("button", { name: "Valider" }));
+
+    await slot.findByText("1 verdict");
+    fireEvent.click(card(slot, "E1"));
+    expect(contentOf(slot, "E1").textContent).toContain("Ton verdictFais y et z");
+    await gesture(slot, "Autre demande…");
+    expect(field(slot).value).toBe("Fais y\net z");
+  });
+
+  it("retrouve le texte pas encore validé quand la revue se referme et se rouvre", async () => {
+    const server = serverOf([agent("1", request("E1"))]);
+    const slot = await open(server);
+    await gesture(slot, "Autre demande…");
+    fireEvent.change(field(slot), { target: { value: "Fais y" } });
+    cleanup();
+    await act(async () => {});
+
+    const again = await open(server);
+    await gesture(again, "Autre demande…");
+    expect(field(again).value).toBe("Fais y");
+    expect(again.getByRole("button", { name: "Valider" })).toBeTruthy();
+  });
+
+  it("garde la frappe pas encore enregistrée quand l'agent propose un autre verdict", async () => {
+    const messages = [agent("1", request("E1"))];
+    const slot = await open(serverOf(messages));
+    await gesture(slot, "Autre demande…");
+    fireEvent.change(field(slot), { target: { value: "Fais y" } });
+
+    messages.push(agent("2", request("E1").replace("Fais x", "Fais z")));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+
+    await waitFor(() => expect(slot.getByText("L'agent proposait").parentElement!.textContent).toContain("« Fais z »"));
+    expect(field(slot).value).toBe("Fais y");
+  });
+
+  it("adopte d'un geste les ok proposés, sans changer un verdict déjà donné", async () => {
+    const slot = await open([agent("1", [request("E1"), proposedOk("E2"), proposedOk("E3"), proposedOk("E4")].join("\n\n"))]);
+    fireEvent.click(card(slot, "E3"));
+    await gesture(slot, "Demander…");
+    fireEvent.change(field(slot), { target: { value: "Renomme-le" } });
+    fireEvent.click(slot.getByRole("button", { name: "Valider" }));
+    // Le verdict s'enregistre encore : l'adoption l'écraserait.
+    expect((slot.getByRole("button", { name: "Adopter les 3 ok" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(await slot.findByRole("button", { name: "Adopter les 2 ok" }));
+
+    await slot.findByText("Il manque 1 verdict");
+    expect(["E2", "E3", "E4"].map((key) => card(slot, key).textContent!.match(/(ok|demande)$/)![0])).toEqual(["ok", "demande", "ok"]);
+    expect(slot.queryByRole("button", { name: /^Adopter/ })).toBeNull();
+  });
+
+  it("n'envoie pas un verdict remplacé tant que la vue n'a pas été relue avec le nouveau", async () => {
+    const server = serverOf([agent("1", request("E1"))]);
+    let readable = true;
+    const getGuidedReview = () => {
+      if (!readable) throw new Error("Hors ligne");
+      return server.getGuidedReview();
+    };
+    const slot = await open({ ...server, getGuidedReview });
+    await gesture(slot, "Demander");
+    await waitFor(() => expect(sendButton(slot).disabled).toBe(false));
+    fireEvent.click(card(slot, "E1"));
+
+    readable = false;
+    await gesture(slot, "ok, ne rien demander");
+    await waitFor(() => expect(server.getGuidedReview().sending.message).toBe("E1 : ok"));
+    expect(sendButton(slot).disabled).toBe(true);
+
+    readable = true;
+    await waitFor(() => expect(sendButton(slot).disabled).toBe(false), { timeout: 4000 });
+    expect(card(slot, "E1").textContent).toMatch(/ok$/);
+  });
+
+  it("envoie tous les verdicts en un message, et dit d'abord combien de triviaux il accepte", async () => {
+    const slot = await open([agent("1", `${trivial("E1")}\n${trivial("E2")}\n\n${request("E3")}\n\n${proposedOk("E4")}`)], { text: "mon brouillon" });
+    await gesture(slot, "Demander");
+    fireEvent.click(await slot.findByRole("button", { name: "Adopter l'ok" }));
+    await slot.findByText("2 verdicts, 2 triviaux acceptés");
+    expect(listNames(slot)).toEqual(["Demandes", "ok"]);
+
+    fireEvent.click(sendButton(slot));
+
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    expect(slot.inspection.composer.text).toBe("mon brouillon");
+    const closed = device === "phone" ? [{ method: "close" }] : [];
+    await waitFor(() => expect(slot.inspection.experimental_panelCalls).toMatchObject(closed));
+  });
+
+  it("annonce un envoi refusé, garde les verdicts, que l'humain peut changer, et le panneau ouvert, puis réessaie", async () => {
+    const composer: NonNullable<ComposerOptions> = { text: "mon brouillon", submittingBlockedReason: "Hors ligne" };
+    const slot = await open([agent("1", request("E1"))], composer);
+    await gesture(slot, "Demander");
+    await slot.findByText("1 verdict");
+
+    fireEvent.click(sendButton(slot));
+    expect((await slot.findByRole("alert")).textContent).toBe("L'envoi a échoué. Les verdicts sont gardés.");
+    expect(slot.inspection.composer.text).toBe("mon brouillon");
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
+
+    fireEvent.click(card(slot, "E1"));
+    await gesture(slot, "ok, ne rien demander");
+    delete composer.submittingBlockedReason;
+    fireEvent.click(await slot.findByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
   });
 
   it("n'ouvre pas l'élément qui arrive", async () => {
@@ -222,6 +419,72 @@ describe.each([
 
     await waitFor(() => expect(card(slot, "V1")).toBeTruthy());
     expect(openCards(slot)).toEqual([]);
+  });
+});
+
+describe("envoi en cours", () => {
+  const viewChanged = (slot: Slot) => slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+
+  it("ne laisse changer aucun verdict, et finit quand le message arrive", async () => {
+    const messages = [agent("1", `${request("E1")}\n\n${proposedOk("E2")}`)];
+    const activity: Activity = { agentWorking: true };
+    const slot = await renderUnfolded(serverOf(messages, activity));
+    await gesture(slot, "Demander");
+    await gesture(slot, "Adopter l'ok");
+    await slot.findByText("2 verdicts");
+    fireEvent.click(sendButton(slot));
+    await slot.findByRole("button", { name: "Envoi en cours…" });
+
+    messages.push(agent("2", proposedOk("E3")));
+    await viewChanged(slot);
+    await waitFor(() => expect(card(slot, "E3")).toBeTruthy());
+    fireEvent.click(card(slot, "E1"));
+    expect(openCards(slot)).toEqual(["E1"]);
+    expect(gestures(slot)).toEqual([]);
+    expect(slot.queryByRole("button", { name: /^Adopter/ })).toBeNull();
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+    expect(slot.getByText("Envoi en cours…")).toBeTruthy();
+
+    messages.push(human("3", "E1 : oui\nE2 : oui"));
+    await viewChanged(slot);
+    await slot.findByText("Revue · 2 verdicts sur 3");
+  });
+
+  it("dure quand un autre message de verdicts arrive avant lui, ou que la page se recharge, et finit s'il quitte la file", async () => {
+    const messages = [agent("1", `${proposedOk("E1")}\n\n${proposedOk("E2")}`), human("2", "E1 : ok")];
+    const activity: Activity = { queuedMessages: ["E2 : oui"] };
+    const server = serverOf(messages, activity);
+    Object.assign(server.metadata, unsentVerdictsPatch([{ key: "E2", messageId: "1", verdict: { kind: "adopted" } }]).set);
+    const slot = await renderUnfolded(server);
+    expect(((await slot.findByRole("button", { name: "Envoi en cours…" })) as HTMLButtonElement).disabled).toBe(true);
+
+    vi.useFakeTimers();
+    activity.queuedMessages = [];
+    await viewChanged(slot);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    vi.useRealTimers();
+    expect(sendButton(slot).disabled).toBe(false);
+  });
+
+  it("ne se mêle pas à celui de la série, dans le même thread : chacun part et échoue pour lui", async () => {
+    // Le même message pose la question et présente l'élément : leurs identifiants d'envoi restent distincts.
+    const server = serverOf([agent("1", `❓ **Q1** - **Nom** : lequel ?\n➡️ Oui.\n\n---\n\n${proposedOk("E1")}`)], { agentWorking: true });
+    Object.assign(server.metadata, unsentAnswerPatch("1", 1, { kind: "yes" }).set, unsentVerdictsPatch([{ key: "E1", messageId: "1", verdict: { kind: "adopted" } }]).set);
+    const series = render(grillingLine, server);
+    fireEvent.click(await series.findByRole("button", { name: "Répondre" }));
+    const review = renderLine(server, { submittingBlockedReason: "Hors ligne" });
+    const inReview = within(review.container);
+    const inSeries = within(series.container);
+    fireEvent.click(await inReview.findByRole("button", { name: "Reprendre" }));
+
+    fireEvent.click(await inSeries.findByRole("button", { name: "Envoyer la série" }));
+    fireEvent.click(await inReview.findByRole("button", { name: "Envoyer les verdicts" }));
+
+    await inReview.findByRole("alert");
+    expect(inSeries.queryByRole("alert")).toBeNull();
+    expect(inSeries.getByRole("button", { name: "Envoi en cours…" })).toBeTruthy();
+    expect(series.inspection.composer.submits).toHaveLength(1);
+    expect(review.inspection.composer.submits).toEqual([]);
   });
 });
 

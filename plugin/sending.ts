@@ -94,16 +94,18 @@ const DISPATCH_MARGIN_MS = 2000;
 
 /**
  * Suit un envoi dont le message n'est pas encore dans le transcript, à chaque vue lue, demandée à `requestedAt`.
+ * `queued` : le message est dans la file, et l'envoi est donc en cours même si rien n'en est retenu, après un rechargement par exemple.
  * `canArrive` : l'agent travaille, ou le message est en file. Sinon, le message a été retiré de la file : une fois que
  * `refetch` le confirme, l'envoi est oublié, et peut repartir.
  */
 export function followSending(
   threadId: string,
   sendingId: string,
-  { canArrive, requestedAt, refetch }: { canArrive: boolean; requestedAt: number; refetch: () => void },
+  { canArrive, queued = false, requestedAt, refetch }: { canArrive: boolean; queued?: boolean; requestedAt: number; refetch: () => void },
 ) {
   const key = sendingKey(threadId, sendingId);
   const sending = sendings.get(key);
+  if (queued && sending === undefined) setSending(key, { phase: "accepted", strandedSince: null });
   if (sending?.phase !== "accepted") return;
   if (canArrive) {
     sending.strandedSince = null;

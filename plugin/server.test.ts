@@ -72,24 +72,25 @@ describe("message terminé", () => {
   });
 });
 
+/** Des métadonnées en mémoire comme chez bb (`set` fusionne, `remove` efface), chaque écriture rendant la main avant d'agir. */
+function inMemoryMetadata() {
+  const metadata: Record<string, unknown> = {};
+  return {
+    getPluginMetadata: async () => ({ ...metadata }),
+    updatePluginMetadata: async ({ set = {}, remove = [] }: { set?: Record<string, unknown>; remove?: string[] }) => {
+      await Promise.resolve();
+      Object.assign(metadata, set);
+      for (const key of remove) delete metadata[key];
+      return metadata;
+    },
+  };
+}
+
 describe("réponses non envoyées", () => {
   const series = "❓ **Q1** - **Ordre** : on grille avant #12 ?\n➡️ Oui.\n\n---\n\n❓ **Q2** - **Nom** : lequel ?\n➡️ Oui.";
 
-  /** Le plugin d'un thread dont les métadonnées vivent en mémoire comme chez bb (`set` fusionne, `remove` efface), chaque appel rendant la main avant d'agir. */
   async function loaded() {
-    const metadata: Record<string, unknown> = {};
-    const harness = await load({
-      rows: [agent(10, series)],
-      threads: {
-        getPluginMetadata: async () => ({ ...metadata }),
-        updatePluginMetadata: async ({ set = {}, remove = [] }: { set?: Record<string, unknown>; remove?: string[] }) => {
-          await Promise.resolve();
-          Object.assign(metadata, set);
-          for (const key of remove) delete metadata[key];
-          return metadata;
-        },
-      },
-    });
+    const harness = await load({ rows: [agent(10, series)], threads: inMemoryMetadata() });
     const question = (number: number) => ({ threadId: "t", seriesId: "10", number });
     const questions = async () => (await viewIn(harness)).currentSeries!.questions;
     return { harness, question, questions };
@@ -136,6 +137,31 @@ describe("revue guidée", () => {
     });
 
     expect((await guidedReviewIn(harness)).itemCount).toBe(1);
+  });
+
+  it("garde les verdicts et le texte enregistrés en même temps, et prévient l'app", async () => {
+    const harness = await load({ rows: [agent(10, `${item("E1")}\n\n${item("E2")}`)], threads: inMemoryMetadata() });
+
+    await Promise.all([
+      harness.callRpc("saveVerdicts", { threadId: "t", verdicts: [{ key: "E1", messageId: "10", verdict: { kind: "adopted" } }] }),
+      harness.callRpc("saveVerdicts", { threadId: "t", verdicts: [{ key: "E2", messageId: "10", verdict: { kind: "changeRequest", text: "Non" } }] }),
+      harness.callRpc("saveChangeRequestText", { threadId: "t", key: "E1", messageId: "10", text: "Et si" }),
+    ]);
+
+    const view = await guidedReviewIn(harness);
+    expect(view.sending.message).toBe("E1 : oui\nE2 : Non");
+    expect(view.proposedOks[0]!.judging!.changeRequestText).toBe("Et si");
+    expect(harness.realtimeSignals).toContainEqual({ channel: VIEW_CHANGED, payload: { threadId: "t" } });
+  });
+
+  it("dit si un message de verdicts attend dans la file", async () => {
+    const harness = await load({
+      thread: { queuedMessageCount: 1 },
+      rows: [agent(10, item("E1"))],
+      threads: { queuedMessages: { list: async () => [{ content: [{ type: "text", text: "E1 : oui" }] }] } },
+    });
+
+    expect((await guidedReviewIn(harness)).sending.canArrive).toBe(true);
   });
 });
 

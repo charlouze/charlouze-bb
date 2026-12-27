@@ -33,6 +33,8 @@ export function MessageSending({
   const composer = useComposer();
   const sending = useSending(threadId, sendingId);
   const saving = useSaving(threadId, sendingId);
+  // Un message redevenu incomplet ne se réessaie pas : ce qui manque se dit de nouveau.
+  const failed = sending === "failed" && message !== null;
   const send = async (text: string) => {
     try {
       await startSending(threadId, sendingId, () => sendText(composer, text));
@@ -43,12 +45,12 @@ export function MessageSending({
   };
   return (
     <div className="flex shrink-0 items-center gap-2">
-      {sending === "failed" ? (
+      {failed ? (
         <span role="alert" className="min-w-0 flex-1 text-xs text-destructive-text">
           {failure}
         </span>
       ) : (
-        <span className="min-w-0 flex-1 text-xs text-muted-foreground">{sending === null && status}</span>
+        <span className="min-w-0 flex-1 text-xs text-muted-foreground">{sending !== "inProgress" && status}</span>
       )}
       <Button
         type="button"
@@ -56,7 +58,7 @@ export function MessageSending({
         disabled={message === null || saving || sending === "inProgress"}
         onClick={() => message !== null && void send(message)}
       >
-        {sending === "inProgress" ? "Envoi en cours…" : sending === "failed" ? "Réessayer" : label}
+        {sending === "inProgress" ? "Envoi en cours…" : failed ? "Réessayer" : label}
       </Button>
     </div>
   );

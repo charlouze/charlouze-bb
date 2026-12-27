@@ -2,11 +2,22 @@
 import { useCallback } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import type { GuidedReviewView } from "./guided-review/reader";
+import { followSending } from "./sending";
 import type { rpcContract } from "./server";
 import { useThreadView } from "./thread-view";
 
-export function useGuidedReviewView(threadId: string | null): GuidedReviewView | null {
+/** La vue de la revue guidée d'un thread, à jour. */
+export function useGuidedReviewView(threadId: string | null) {
   const rpc = useRpc<typeof rpcContract>();
   const read = useCallback((threadId: string): Promise<GuidedReviewView> => rpc.call("getGuidedReview", { threadId }), [rpc]);
-  return useThreadView(threadId, read).view;
+  return useThreadView(threadId, read, followVerdicts);
+}
+
+/** L'envoi change d'identifiant quand son message arrive : le précédent ne se montre plus, il n'est plus suivi. */
+function followVerdicts(
+  threadId: string,
+  { sending: { sendingId, canArrive, queued } }: GuidedReviewView,
+  reading: { requestedAt: number; refetch: () => void },
+) {
+  followSending(threadId, sendingId, { canArrive, queued, ...reading });
 }
