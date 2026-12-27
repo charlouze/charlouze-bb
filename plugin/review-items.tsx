@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Excerpt } from "./excerpt";
-import type { FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, SentVerdict } from "./guided-review/reader";
+import type { FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, WrittenVerdict } from "./guided-review/reader";
 import { Tag } from "@/components/ui/tag";
 import { cn } from "@/lib/utils";
 
@@ -76,7 +76,7 @@ interface VerdictLook {
 
 const OK_LOOK = { mark: "✓", markClass: "text-success-foreground", barClass: "bg-success" };
 const CHANGE_LOOK = { mark: "↩", markClass: "text-warning-text", barClass: "bg-(--attention)" };
-const SENT_LOOKS: Record<SentVerdict["kind"], VerdictLook> = {
+const SENT_LOOKS: Record<WrittenVerdict["kind"], VerdictLook> = {
   ok: { ...OK_LOOK, tag: <Tag tone="success">ok</Tag> },
   changeRequest: { ...CHANGE_LOOK, tag: <Tag tone="attention">demande</Tag> },
   failed: { ...CHANGE_LOOK, tag: <Tag tone="attention">échec</Tag> },

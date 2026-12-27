@@ -141,6 +141,10 @@ Le verdict que l'agent propose pour un élément, et que l'humain adopte d'un «
 _Avoid_: recommandation
 _Code_: `proposedVerdict`
 
+**Verdict non envoyé** :
+Un verdict donné à un élément, pas encore parti dans un message.
+_Code_: `unsentVerdict`
+
 **Review** :
 Ce que GitHub reçoit de l'humain pour une couche : un message, des réponses et un événement. À ne pas confondre avec la revue guidée.
 _Avoid_: revue
