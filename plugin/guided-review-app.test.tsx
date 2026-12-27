@@ -305,12 +305,12 @@ describe.each([
       return gestures(slot);
     };
 
-    expect(gesturesOn("E1")).toEqual(["Demander", "ok, ne rien demander", "Autre demande…"]);
-    expect(gesturesOn("E2")).toEqual(["OK", "Demander…"]);
+    expect(gesturesOn("E1")).toEqual(["Demander", "ok, ne rien demander", "Autre demande…", "Détails"]);
+    expect(gesturesOn("E2")).toEqual(["OK", "Demander…", "Détails"]);
     expect(gesturesOn("E3")).toEqual(["ok", "Autre demande…"]);
     fireEvent.click(slot.getByRole("button", { name: /^Triviaux/ }));
     expect(gesturesOn("E4")).toEqual([]);
-    expect(gesturesOn("V1")).toEqual(["OK", "Échec…", "Reporter…"]);
+    expect(gesturesOn("V1")).toEqual(["OK", "Échec…", "Banc bloqué…", "Reporter…", "Détails"]);
     fireEvent.click(card(slot, "V1"));
     expect(slot.getByText("Il manque 6 verdicts")).toBeTruthy();
   });
@@ -395,7 +395,7 @@ describe.each([
     await waitFor(() => expect(openCards(slot)).toEqual(["V2"]));
 
     expect(contentOf(slot, "V2").textContent).toContain("Échec proposéLe bouton reste gris.");
-    expect(gestures(slot)).toEqual(["Confirmer l'échec", "OK", "Échec…", "Reporter…"]);
+    expect(gestures(slot)).toEqual(["Confirmer l'échec", "OK", "Échec…", "Banc bloqué…", "Reporter…", "Détails"]);
     await gesture(slot, "Confirmer l'échec");
     await slot.findByText("2 verdicts");
     expect(["V1", "V2"].map((key) => card(slot, key).textContent!.match(/(échec|reportée)$/)![0])).toEqual(["reportée", "échec"]);
@@ -496,6 +496,116 @@ describe.each([
     delete composer.submittingBlockedReason;
     fireEvent.click(await slot.findByRole("button", { name: "Réessayer" }));
     await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+  });
+
+  it("demande des détails d'un geste, garde le verdict, le texte et le panneau, puis montre la réponse sous l'élément", async () => {
+    const messages = [agent("1", `${request("E1")}\n\n${request("E2")}`)];
+    const slot = await open(serverOf(messages, { agentWorking: true }), { text: "mon brouillon" });
+    await gesture(slot, "Demander");
+    await waitFor(() => expect(openCards(slot)).toEqual(["E2"]));
+    await gesture(slot, "Autre demande…");
+    fireEvent.change(field(slot), { target: { value: "Fais y" } });
+    fireEvent.click(slot.getByRole("button", { name: "Retour" }));
+
+    await gesture(slot, "Détails");
+    // Le message attend que l'agent ait fini : le geste ne part pas deux fois, et l'élément se juge toujours.
+    expect(((await slot.findByRole("button", { name: "Envoi en cours…" })) as HTMLButtonElement).disabled).toBe(true);
+    expect(gestures(slot)).toEqual(["Demander", "ok, ne rien demander", "Autre demande…", "Envoi en cours…"]);
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    expect(slot.inspection.composer.text).toBe("mon brouillon");
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
+
+    messages.push(human("2", "Sur E2, pas encore un verdict : donne-moi plus de détails."), agent("3", "Parce que x."));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    expect((await slot.findByText("Réponse de l'agent")).parentElement!.textContent).toContain("Parce que x.");
+    expect(contentOf(slot, "E2").textContent).toContain("Parce que x.");
+    expect(gestures(slot)).toContain("Détails");
+    expect(card(slot, "E1").textContent).toMatch(/demande$/);
+    await gesture(slot, "Autre demande…");
+    expect(field(slot).value).toBe("Fais y");
+  });
+
+  it("annonce une question qui n'est pas partie, et la réessaie", async () => {
+    const composer: NonNullable<ComposerOptions> = { text: "", submittingBlockedReason: "Hors ligne" };
+    const slot = await open([agent("1", request("E1"))], composer);
+    await gesture(slot, "Détails");
+    expect((await slot.findByRole("alert")).textContent).toBe("Le message n'est pas parti.");
+
+    delete composer.submittingBlockedReason;
+    await gesture(slot, "Réessayer");
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    expect(slot.queryByRole("alert")).toBeNull();
+  });
+
+  it("signale un banc bloqué, sans précision ou avec celle qu'un envoi refusé a gardée", async () => {
+    const composer: NonNullable<ComposerOptions> = { text: "", submittingBlockedReason: "Hors ligne" };
+    const slot = await open([checks], composer);
+    const blocker = () => slot.getByRole("textbox", { name: "Ce qui bloque V1" }) as HTMLTextAreaElement;
+    await gesture(slot, "Banc bloqué…");
+    expect(document.activeElement).toBe(blocker());
+    fireEvent.change(blocker(), { target: { value: "Pas de réseau" } });
+    await gesture(slot, "Valider");
+    expect((await slot.findByRole("alert")).textContent).toBe("Le message n'est pas parti.");
+    expect(blocker().value).toBe("Pas de réseau");
+
+    delete composer.submittingBlockedReason;
+    fireEvent.change(blocker(), { target: { value: "" } });
+    await gesture(slot, "Valider");
+
+    await waitFor(() => expect(gestures(slot)).toContain("Détails"));
+    expect(slot.inspection.composer.submits).toHaveLength(1);
+    expect(openCards(slot)).toEqual(["V1"]);
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
+  });
+
+  it("ne ferme pas le texte d'un échec commencé pendant que le signalement part", async () => {
+    // Un composer encore bloqué retient l'envoi quelques images.
+    const frames: FrameRequestCallback[] = [];
+    const requestFrame = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => frames.push(callback));
+    const composer: NonNullable<ComposerOptions> = { text: "", submittingBlockedReason: "Pas encore rendu" };
+    const slot = await open([checks], composer);
+    await gesture(slot, "Banc bloqué…");
+    await gesture(slot, "Valider");
+    await gesture(slot, "Retour");
+    await gesture(slot, "Échec…");
+    delete composer.submittingBlockedReason;
+    requestFrame.mockRestore();
+    await act(async () => frames.forEach((callback) => callback(0)));
+
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    await act(async () => {});
+    expect(field(slot).getAttribute("aria-label")).toBe("Ce que tu as vu sur V1");
+  });
+
+  it("rouvre un trivial, et n'envoie plus rien tant que l'agent ne l'a pas présenté en entier", async () => {
+    const messages = [agent("1", `${trivial("E1")}\n${trivial("E2")}\n\n${proposedOk("E3")}`)];
+    const slot = await open(serverOf(messages, { agentWorking: true }));
+    await gesture(slot, "Adopter l'ok");
+    await slot.findByText("1 verdict, 2 triviaux acceptés");
+    fireEvent.click(slot.getByRole("button", { name: /^Triviaux/ }));
+    fireEvent.click(card(slot, "E2"));
+    expect(contentOf(slot, "E2").textContent).toContain("Raisonrien.");
+
+    await gesture(slot, "Rouvrir");
+    // Avant même que le message arrive : les verdicts accepteraient sinon le trivial.
+    await slot.findByText("1 trivial rouvert, pas encore présenté");
+    expect(sendButton(slot).disabled).toBe(true);
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
+
+    messages.push(human("2", "Je rouvre E2"));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await waitFor(() => expect(contentOf(slot, "E2").querySelectorAll("button")).toHaveLength(1));
+    expect(sendButton(slot).disabled).toBe(true);
+    expect(slot.getByRole("heading", { name: /^Triviaux/ }).textContent).toContain("2 · 1 accepté à l'envoi");
+    fireEvent.click(card(slot, "E2"));
+    expect(card(slot, "E2").textContent).toMatch(/rouvert$/);
+
+    messages.push(agent("3", proposedOk("E2")));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    fireEvent.click(await slot.findByRole("button", { name: "Adopter l'ok" }));
+    await slot.findByText("2 verdicts, 1 trivial accepté");
+    expect(sendButton(slot).disabled).toBe(false);
   });
 
   it("n'ouvre pas l'élément qui arrive", async () => {

@@ -136,6 +136,16 @@ Un verdict écrit par l'humain dans le composer compte comme un verdict envoyé 
 
 Pendant l'envoi, aucun verdict ne change. Un envoi qui échoue garde les verdicts, que l'humain peut changer avant de réessayer.
 
+### Échanges sur un élément
+
+L'humain demande des détails sur un élément présenté en entier, sans rien écrire. Le message part aussitôt, `Sur E<n>, pas encore un verdict : donne-moi plus de détails.`, avec `V<n>` pour une vérification manuelle, et l'élément attend toujours son verdict.
+
+L'humain signale que l'environnement ne permet pas une vérification manuelle, avec une précision facultative. Le message part aussitôt, `Sur V<n>, pas encore un verdict : l'environnement ne permet pas de la faire.`, suivi de la précision, et la vérification attend toujours son verdict.
+
+La dernière réponse de l'agent à un échange sur un élément, `Sur E<n>, pas encore un verdict : …` ou `Sur V<n>, …`, se montre sous cet élément. Elle est ce que l'agent écrit, hors éléments, avant le message suivant de l'humain. Une réouverture, `Je rouvre E<n>`, n'en montre pas.
+
+Un élément trivial ouvert montre son fichier, ses lignes et la raison de l'agent. L'humain peut le rouvrir tant que les triviaux ne sont pas acceptés : `Je rouvre E<n>` part aussitôt, et les verdicts ne partent plus avant que l'agent l'ait présenté en entier. Rouvrir un trivial en suspens lève la suspension.
+
 ### Soumission
 
 La soumission réunit les sections `📤 **#<PR>** - **<événement>**` que montre l'agent, une par couche. Une couche montrée de nouveau remplace sa section précédente.

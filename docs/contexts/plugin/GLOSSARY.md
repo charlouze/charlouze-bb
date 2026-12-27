@@ -145,6 +145,15 @@ _Code_: `proposedVerdict`
 Un verdict donné à un élément, pas encore parti dans un message.
 _Code_: `unsentVerdict`
 
+**Échange** :
+Un message de l'humain sur un élément, qui part aussitôt et ne le juge pas : par exemple demander des détails, signaler un environnement bloqué ou rouvrir un trivial.
+_Avoid_: question
+_Code_: `exchange`
+
+**Réponse de l'agent** :
+Ce que l'agent écrit après un échange autre qu'une réouverture, montré sous l'élément. À ne pas confondre avec la réponse, que l'humain donne à une question.
+_Code_: `agentReply`, « Réponse de l'agent » dans l'interface
+
 **Review** :
 Ce que GitHub reçoit de l'humain pour une couche : un message, des réponses et un événement. À ne pas confondre avec la revue guidée.
 _Avoid_: revue
