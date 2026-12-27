@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentMessage } from "./agent-message";
 import { Adrs, Decisions, PastQuestions, PendingQuestions, QuestionsSection, Terms } from "./follow-up";
 import { useGrillingView } from "./grilling-view";
-import { useClosePanelOverThread, usePanelOverThread, useTargetTabView, type TabViewId } from "./panel";
+import { grillingTab, useClosePanelOverThread, usePanelOverThread, useTabTarget, type TabViewId } from "./panel";
 import { FoldedQuestion, QuestionList } from "./question-list";
 import { CurrentSeriesStatus } from "./series-banner";
 import { SeriesSubmit } from "./series-submit";
@@ -28,7 +28,7 @@ function GrillingTabContent({ threadId }: { threadId: string }) {
   const overThread = usePanelOverThread();
   const closePanelOverThread = useClosePanelOverThread();
   const [selected, setSelected] = useState<TabViewId>("questions");
-  useTargetTabView(setSelected);
+  useTabTarget(grillingTab, setSelected);
   const [unfoldedSubjects, setUnfoldedSubjects] = useState<string[]>([]);
   const [targetDecision, setTargetDecision] = useState<{ subject: string } | null>(null);
   const prefix = useId();
