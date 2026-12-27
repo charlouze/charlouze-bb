@@ -2,9 +2,9 @@
 
 ## Boundary
 
-Le plugin met en lumière dans bb le flux que mène le framework : il le montre et facilite les réponses de l'humain, sans mener le flux lui-même. Il couvre le grilling.
+Le plugin met en lumière dans bb le flux que mène le framework : il le montre et facilite les réponses de l'humain, sans mener le flux lui-même. Il couvre le grilling et la revue guidée.
 
-Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR. Le framework fonctionne sans le plugin comme dans Claude Code.
+Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR, la lecture de la pile, la préparation des vérifications manuelles et l'envoi des reviews. Le framework fonctionne sans le plugin comme dans Claude Code.
 
 Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread et le fichier d'état, et ne parle à l'agent que par des messages ordinaires du thread.
 
@@ -93,3 +93,33 @@ Chaque terme y a sa définition, son statut, réglé ou en discussion, et ses mo
 Le plugin demande à l'agent de tenir, quand il mène un grilling, un fichier d'état dans le stockage du thread : les décisions, chacune avec son sujet, son texte, son statut et les numéros de ses questions, les questions en attente et ce que chacune attend, les termes réglés ou en discussion, les ADR proposées, et la fin du grilling.
 
 Le fichier d'état ne reprend ni les questions posées ni leurs réponses : le transcript seul en fait foi. Seul le plugin le lit : ni le framework ni `/to-spec` n'en dépendent.
+
+## Revue guidée
+
+### Éléments
+
+Un élément est ce que l'agent présente au format de la revue guidée. Présenté en entier, il va de son en-tête `🔎 **E<n>** - **titre** : …`, ou `🔎 **V<n>** - **titre** : …` pour une vérification manuelle, à la fin de son verdict proposé `➡️ …`. Un élément trivial tient sur une ligne de liste, du même en-tête à la raison qui suit `➡️ ok :`. Un en-tête cité dans un bloc de code ne présente aucun élément.
+
+Le premier élément d'un thread y ouvre la revue guidée, quelle que soit la façon dont elle a été lancée. Les messages de l'agent s'y lisent une fois terminés, comme ceux du grilling.
+
+Un élément se lit même quand le reste du message ne se lit pas. Une mise en forme à l'intérieur de son titre ne le rend pas illisible.
+
+Un élément dont seul le numéro se lit se montre en texte brut, sous ce numéro. Il est sans verdict proposé, et l'humain le juge comme les autres.
+
+La dernière présentation d'un élément remplace les précédentes. Un élément présenté en entier après son dernier verdict envoyé attend de nouveau un verdict. Un élément trivial présenté en entier n'est plus trivial.
+
+Une note se montre sous la dernière ligne qu'elle commente quand l'extrait donne les numéros de ses lignes, et sous l'extrait sinon.
+
+Les éléments jugés sur le diff forment trois paquets : les demandes proposées, les « ok » proposés et les triviaux. Un élément sans verdict proposé rejoint les demandes proposées. Les vérifications manuelles forment une liste à part.
+
+### Verdicts
+
+Un verdict écrit par l'humain dans le composer compte comme un verdict envoyé quand une ligne commence par le numéro de l'élément, `E<n> : …`, ou par `Je reviens sur E<n> : …`. Une soumission montrée par l'agent clôt tous les éléments présentés avant elle, quelle que soit la façon dont l'humain les a jugés.
+
+`en suspens`, écrit de même à la place du verdict, n'en est pas un. L'élément se montre « en suspens », sans le verdict envoyé avant, et n'attend plus de verdict jusqu'à ce que l'agent le présente de nouveau : il ne bloque pas l'envoi des autres verdicts, ceux des vérifications manuelles compris. L'humain peut tout de même le juger avant.
+
+### Emplacement et ligne de la revue
+
+Un nouvel élément ou une soumission n'ouvre rien de lui-même : l'humain choisit quand il y répond.
+
+Le composer reste disponible pendant toute la revue guidée.

@@ -1,0 +1,54 @@
+L'environnement est prêt : voici les trois vérifications manuelles.
+
+🔎 **V1** - **L'onglet se ferme après l'envoi** : vérification · #98
+
+**Environnement** : bb jetable, ouvert sur un téléphone.
+
+**À faire** : ouvre l'onglet Grilling, réponds aux deux questions, puis touche « Envoyer ».
+
+**À regarder** : l'onglet se ferme, et la ligne au-dessus du composer dit « 2 réponses envoyées ».
+
+**Enjeu** : si l'onglet reste ouvert, on croit que rien n'est parti et on répond deux fois.
+
+**Avis** : les tests simulent le panneau. Seul un vrai téléphone montre s'il se ferme.
+
+➡️ ok si l'onglet se ferme dès l'envoi.
+
+---
+
+🔎 **V2** - **Le texte en cours survit à un rechargement** : vérification · #99
+
+**Environnement** : bb jetable, sur un ordinateur.
+
+**À faire** :
+
+1. Tape une réponse sans la valider.
+2. Recharge la page.
+
+**À regarder** : le texte est toujours dans le champ.
+
+**Enjeu** : une réponse perdue se retape.
+
+**Avis** : la demande de E3 change ce champ.
+
+➡️ reportée : la demande sur E3 touche ce champ.
+
+---
+
+🔎 **V3** - **L'ancienne liste garde sa place** : vérification · #98
+
+**Environnement** : bb jetable, sur un ordinateur.
+
+**À faire** : ouvre l'ancienne liste.
+
+**À regarder** : elle s'ouvre en haut.
+
+**Enjeu** : aucun.
+
+**Avis** : cette liste n'existe plus au sommet de la pile.
+
+➡️ ok : sans objet, #101 remplace ce comportement
+
+---
+
+À vous : `V<n> : oui`, `reportée`, ou ce que vous avez vu.

@@ -1,0 +1,1 @@
+Vos verdicts sont notés. Je vérifie dans les traces de l'enchaînement si cette grille a bien jugé toute la pile.

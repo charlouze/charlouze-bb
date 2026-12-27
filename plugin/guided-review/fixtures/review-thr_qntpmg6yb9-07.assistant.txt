@@ -1,0 +1,26 @@
+Les huit reviews sont postées sous votre nom, sans aucun échec.
+
+| Couche | Événement | Review |
+|---|---|---|
+| #222 | Changements demandés | [review](https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6514484181) |
+| #223 | Approuvée | [review](https://github.com/charlouze/charlouze-skills/pull/223#pullrequestreview-6514484652) |
+| #225 | Approuvée | [review](https://github.com/charlouze/charlouze-skills/pull/225#pullrequestreview-6514485270) |
+| #226 | Approuvée | [review](https://github.com/charlouze/charlouze-skills/pull/226#pullrequestreview-6514485791) |
+| #227 | Approuvée | [review](https://github.com/charlouze/charlouze-skills/pull/227#pullrequestreview-6514486780) |
+| #228 | Approuvée | [review](https://github.com/charlouze/charlouze-skills/pull/228#pullrequestreview-6514487695) |
+| #229 | Changements demandés | [review](https://github.com/charlouze/charlouze-skills/pull/229#pullrequestreview-6514488938) |
+| #230 | Changements demandés | [review](https://github.com/charlouze/charlouze-skills/pull/230#pullrequestreview-6514490543) |
+
+**Je corrige ce que j'ai dit plus tôt :** la phrase demandée sur #222 ne remontera pas forcément dans toutes les couches. `/rework-stack` vérifie en local une couche sans tâche et ne la pousse pas si ses tests passent. Vos cinq approbations ne devraient donc pas bouger, et vous avez bien fait de ne pas attendre.
+
+- **Couches à approuver maintenant** : aucune autre ; #222, #229 et #230 attendent la reprise.
+- **Vérifications reportées** : aucune.
+- **Environnements de test** : aucun n'a été lancé.
+- **À faire à la main, couches restant à poster, couches ignorées** : rien.
+- **Nettoyage** : mes fichiers temporaires sont supprimés, et je n'ai créé ni branche ni worktree.
+
+La suite, que vous lancez dans cette session ou une autre :
+
+```text
+/rework-stack 230
+```
