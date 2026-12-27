@@ -1,11 +1,12 @@
 // Le serveur du plugin Charlouze : un adaptateur mince entre bb et ses deux lecteurs, celui du grilling et celui de la revue guidée.
 // Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne aux lecteurs, et stocke, sous
-// la forme que chaque lecteur lui rend, ce que l'app lui confie et la note de la fin du grilling.
-// Il sert tout thread, quel que soit son provider, y injecte la consigne du grilling, et ne tient qu'une règle,
-// parce qu'elle lit le timeline et les événements de bb : quel message de l'agent est terminé.
+// la forme que chaque lecteur lui rend, ce que l'app lui confie, la note de la fin du grilling et les reviews que l'entrée hôte lit.
+// Il sert tout thread, quel que soit son provider, y injecte la consigne du grilling, et ne tient que deux règles, parce qu'elles
+// lisent le timeline et les événements de bb : quel message de l'agent est terminé, et quand GitHub se lit.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { VIEW_CHANGED } from "./channel";
+import { hostContract } from "./host-contract";
 import {
   answerSchema,
   decisionRulesText,
@@ -20,6 +21,8 @@ import {
   type GrillingView,
 } from "./grilling/reader";
 import {
+  layersToRead,
+  postedReviewsPatch,
   readGuidedReview,
   reviewEventSchema,
   reviewEventsPatch,
@@ -27,6 +30,7 @@ import {
   unsentVerdictsPatch,
   verdictTextKindSchema,
   verdictTextPatch,
+  type GithubReading,
   type GuidedReviewInput,
   type GuidedReviewView,
 } from "./guided-review/reader";
@@ -90,6 +94,7 @@ interface ConversationRow {
   role?: string;
   initiator?: string;
   messageSeq?: number;
+  startedAt?: number;
   sourceSeqStart?: number;
   text?: string;
   workKind?: string;
@@ -102,9 +107,10 @@ interface ConversationRow {
  */
 function toMessages(rows: ConversationRow[]): ThreadMessage[] {
   return rows.flatMap((row): ThreadMessage[] => {
-    if (row.kind === "conversation" && typeof row.text === "string" && typeof row.messageSeq === "number") {
-      if (row.role === "assistant") return [{ id: String(row.messageSeq), author: "agent", text: row.text }];
-      if (row.role === "user" && row.initiator === "user") return [{ id: String(row.messageSeq), author: "human", text: row.text }];
+    if (row.kind === "conversation" && typeof row.text === "string" && typeof row.messageSeq === "number" && typeof row.startedAt === "number") {
+      const message = { id: String(row.messageSeq), text: row.text, startedAt: row.startedAt };
+      if (row.role === "assistant") return [{ ...message, author: "agent" }];
+      if (row.role === "user" && row.initiator === "user") return [{ ...message, author: "human" }];
       return [];
     }
     if (row.workKind === "delegation") return [];
@@ -224,6 +230,9 @@ async function readInput(bb: BbPluginApi, threadId: string): Promise<GrillingInp
 }
 
 export default async function plugin(bb: BbPluginApi) {
+  const host = bb.hosts.experimental_client({ contract: hostContract });
+  /** La lecture des reviews en cours, par thread : l'agent vient de s'y arrêter. */
+  const reviewReadings = new Map<string, Promise<void>>();
   const signal = (threadId: string) => bb.realtime.publish(VIEW_CHANGED, { threadId });
 
   /** Écrit sans rien relire : bb fusionne le changement avec ce qui est stocké. */
@@ -235,7 +244,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.rpc.register(rpcContract, {
     getView: async ({ threadId }) => readGrilling(await readInput(bb, threadId)),
-    getGuidedReview: async ({ threadId }) => readGuidedReview(await readThread(bb, threadId)),
+    getGuidedReview: async ({ threadId }) => readGuidedReview({ ...(await readThread(bb, threadId)), readingReviews: reviewReadings.has(threadId) }),
     saveAnswer: ({ threadId, seriesId, number, answer }) => patchMetadata(threadId, unsentAnswerPatch(seriesId, number, answer)),
     saveUnvalidatedText: ({ threadId, seriesId, number, text }) => patchMetadata(threadId, unvalidatedTextPatch(seriesId, number, text)),
     saveVerdicts: ({ threadId, verdicts }) => patchMetadata(threadId, unsentVerdictsPatch(verdicts)),
@@ -245,13 +254,46 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.configure(() => ({ tools: [], skills: [], instructions: GRILLING_INSTRUCTIONS }));
 
+  /** Les reviews de ces couches, lues par `gh` sur la machine du thread et dans son répertoire ; un échec, d'où qu'il vienne, se dit. */
+  const readReviews = async (threadId: string, layers: number[]): Promise<GithubReading> => {
+    try {
+      const { environmentId } = await bb.sdk.threads.get({ threadId });
+      if (environmentId === null) throw new Error("le thread n'a pas d'environnement");
+      const { hostId, path } = await bb.sdk.environments.get({ environmentId });
+      if (path === null) throw new Error("l'environnement du thread n'a pas de répertoire");
+      return await host.call("readReviews", { cwd: path, layers }, { hostId });
+    } catch (cause) {
+      bb.log.warn(`Reviews illisibles : ${cause instanceof Error ? cause.message : String(cause)}`);
+      return { kind: "failed", failure: "unknown" };
+    }
+  };
   const onThreadChange = ({ thread }: { thread: { id: string } }) => signal(thread.id);
-  bb.events.on("thread.idle", onThreadChange);
-  bb.events.on("thread.failed", onThreadChange);
+  /** Le lecteur dit quelles couches lire sur GitHub, et ce qu'il faut en garder. */
+  const notePostedReviews = async (threadId: string) => {
+    const input = await readThread(bb, threadId);
+    const layers = layersToRead(input);
+    if (layers !== null) await patchMetadata(threadId, postedReviewsPatch(input, await readReviews(threadId, layers)));
+  };
+  // Une lecture attend la précédente du même thread, dont le résultat arriverait sinon après le sien. L'app est prévenue une fois
+  // la lecture notée comme en cours, puis par ce qu'elle stocke ou par son échec.
+  const onStop = ({ thread: { id } }: { thread: { id: string } }) => {
+    const reading = (reviewReadings.get(id) ?? Promise.resolve()).then(async () => {
+      const failure = await notePostedReviews(id).then(() => null, String);
+      if (reviewReadings.get(id) === reading) reviewReadings.delete(id);
+      if (failure === null) return;
+      bb.log.warn(`Reviews postées non notées : ${failure}`);
+      signal(id);
+    });
+    reviewReadings.set(id, reading);
+    signal(id);
+    return reading;
+  };
+  bb.events.on("thread.idle", onStop);
+  bb.events.on("thread.failed", onStop);
   bb.events.on("experimental_thread.events", onThreadChange);
   // La fin du grilling se note quand l'agent s'arrête ; le lecteur dit s'il y a une note à écrire.
   const noteFinished = async ({ thread }: { thread: { id: string } }) => {
-    // Hors d'une fin signalée, un arrêt ne lit que le fichier d'état, pas tout le thread.
+    // Hors d'une fin signalée, pas de seconde lecture du thread entier, que `onStop` lit déjà.
     if (!signalsFinished(await readStateFileContent(bb, thread.id))) return;
     const patch = finishedPatch(await readInput(bb, thread.id));
     if (patch !== null) await patchMetadata(thread.id, patch);
