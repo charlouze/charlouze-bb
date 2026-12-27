@@ -18,9 +18,8 @@ import {
   unvalidatedTextPatch,
   type GrillingInput,
   type GrillingView,
-  type MetadataPatch,
-  type ThreadMessage,
 } from "./grilling/reader";
+import type { MetadataPatch, ThreadMessage } from "./thread";
 
 const STATE_FILE = "grilling.json";
 

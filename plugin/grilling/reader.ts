@@ -2,12 +2,7 @@
 // Il tient aussi la forme sous laquelle les réponses non envoyées et la note de la fin du grilling sont stockées, et le
 // schéma du fichier d'état : ils ne sont décrits qu'ici.
 import { z } from "zod";
-
-export interface ThreadMessage {
-  id: string;
-  author: "human" | "agent";
-  text: string;
-}
+import type { MetadataPatch, ThreadMessage } from "../thread";
 
 export interface Question {
   number: number;
@@ -405,12 +400,6 @@ function answersByNumber(text: string): Map<number, string> {
       .map(({ number, answer, following }) => [number, answer || following.join("\n").trim()] as const)
       .filter(([, answer]) => answer !== ""),
   );
-}
-
-/** Un changement des métadonnées du plugin pour un thread : `set` fusionne, `remove` efface. */
-export interface MetadataPatch {
-  set?: Record<string, Answer | string>;
-  remove?: string[];
 }
 
 // Une clé par question pour sa réponse, une autre pour son texte pas encore validé : deux écritures qui se croisent
