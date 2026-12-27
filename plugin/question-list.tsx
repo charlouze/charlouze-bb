@@ -2,7 +2,7 @@
 // la même. Elle tient la question ouverte et enregistre les réponses et le texte pas encore validé.
 import { useEffect, useId, useRef, useState } from "react";
 import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
-import { reportError } from "./grilling-view";
+import { reportError, type Refetch } from "./thread-view";
 import { questionKey, type Answer, type AnswerState, type CurrentSeries, type CurrentSeriesQuestion } from "./grilling/reader";
 import { useSending, whileSaving } from "./sending";
 import type { rpcContract } from "./server";
@@ -68,7 +68,7 @@ function useSaves(threadId: string, seriesId: string) {
 type QuestionListProps = {
   threadId: string;
   series: CurrentSeries;
-  refetch: () => Promise<void>;
+  refetch: Refetch;
 };
 
 /**
@@ -108,10 +108,7 @@ function SeriesQuestions({ threadId, series, refetch }: QuestionListProps) {
 
   const answer = async ({ number, openedByAnswer }: CurrentSeriesQuestion, given: Answer) => {
     try {
-      await whileSaving(threadId, series.seriesId, async () => {
-        await saveAnswer(number, given);
-        await refetch();
-      });
+      await whileSaving(threadId, series.seriesId, () => saveAnswer(number, given), refetch);
       setTypedTexts((texts) => ({ ...texts, [number]: undefined }));
       // L'humain a pu ouvrir une autre question entre-temps : il y reste.
       if (openedNow.current !== number) return;
