@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { CurrentSeries } from "./grilling/reader";
 import { grillingTab, useOpenTab, usePanelOverThread } from "./panel";
 import { QuestionList } from "./question-list";
-import { useSeriesSending } from "./series-sending";
+import { useSending } from "./sending";
 import { SeriesSubmit } from "./series-submit";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -57,7 +57,7 @@ export function CurrentSeriesStatus({
   series: CurrentSeries;
   submitShown?: boolean;
 }) {
-  const sending = useSeriesSending(threadId, seriesId);
+  const sending = useSending(threadId, seriesId);
   const className = "min-w-0 flex-1 truncate leading-(--text-sm--line-height)";
   if (!submitShown && sending === "inProgress") return <span className={className}>Envoi en cours…</span>;
   if (!submitShown && sending === "failed")

@@ -3,7 +3,7 @@ import { useComposer } from "@get-bb/plugin-sdk/app";
 import { sendText } from "./composer";
 import { reportError } from "./grilling-view";
 import type { CurrentSeries } from "./grilling/reader";
-import { sendSeries, useAnswerSaving, useSeriesSending } from "./series-sending";
+import { startSending, useSaving, useSending } from "./sending";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -21,11 +21,11 @@ export function SeriesSubmit({
 }) {
   const composer = useComposer();
   const { seriesId, answerMessage, unansweredCount } = series;
-  const sending = useSeriesSending(threadId, seriesId);
-  const saving = useAnswerSaving(threadId, seriesId);
+  const sending = useSending(threadId, seriesId);
+  const saving = useSaving(threadId, seriesId);
   const send = async (message: string) => {
     try {
-      await sendSeries(threadId, seriesId, () => sendText(composer, message));
+      await startSending(threadId, seriesId, () => sendText(composer, message));
       onSent?.();
     } catch (cause) {
       reportError(cause);

@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { VIEW_CHANGED } from "./channel";
 import type { GrillingView } from "./grilling/reader";
-import { followSending } from "./series-sending";
+import { followSending } from "./sending";
 import type { rpcContract } from "./server";
 
 export const reportError = (cause: unknown) => toast.error(cause instanceof Error ? cause.message : String(cause));
@@ -25,7 +25,13 @@ export function useGrillingView(threadId: string | null) {
       if (threadId !== currentThread.current || request < requests.current.applied) return;
       requests.current.applied = request;
       setView(read);
-      followSending(threadId, read, requestedAt, () => void refetch());
+      // Une série dont les réponses sont arrivées n'est plus la série en cours : son envoi ne se montre plus, il n'est plus suivi.
+      if (read.currentSeries !== null)
+        followSending(threadId, read.currentSeries.seriesId, {
+          canArrive: read.agentWorking || read.answerMessageQueued,
+          requestedAt,
+          refetch: () => void refetch(),
+        });
     } catch (cause) {
       reportError(cause);
     }

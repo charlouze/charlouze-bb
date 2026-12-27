@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
 import { reportError } from "./grilling-view";
 import { questionKey, type Answer, type AnswerState, type CurrentSeries, type CurrentSeriesQuestion } from "./grilling/reader";
-import { useSeriesSending, whileSavingAnswer } from "./series-sending";
+import { useSending, whileSaving } from "./sending";
 import type { rpcContract } from "./server";
 import { Button } from "@/components/ui/button";
 import { COARSE_POINTER_TEXT_BASE_CLASS } from "@/components/ui/coarse-pointer-sizing";
@@ -88,7 +88,7 @@ function SeriesQuestions({ threadId, series, refetch }: QuestionListProps) {
   const list = useRef<HTMLUListElement>(null);
   const justAnswered = useRef<number | null>(null);
 
-  const frozen = useSeriesSending(threadId, series.seriesId) === "inProgress";
+  const frozen = useSending(threadId, series.seriesId) === "inProgress";
   // Une question répondue entre-temps depuis le composer ne s'ouvre plus.
   const requestedIsSent = series.questions.some((q) => q.number === requested && q.answerState.kind === "sent");
   const opened = frozen ? null : requestedIsSent ? series.firstUnanswered : requested;
@@ -108,7 +108,7 @@ function SeriesQuestions({ threadId, series, refetch }: QuestionListProps) {
 
   const answer = async ({ number, openedByAnswer }: CurrentSeriesQuestion, given: Answer) => {
     try {
-      await whileSavingAnswer(threadId, series.seriesId, async () => {
+      await whileSaving(threadId, series.seriesId, async () => {
         await saveAnswer(number, given);
         await refetch();
       });
