@@ -76,4 +76,28 @@ describe("envoyer un message par le composer", () => {
     expect(sent).toEqual([]);
     expect(composer.draft).toEqual(empty);
   });
+
+  it("envoie deux messages demandés ensemble l'un après l'autre, puis remet le brouillon de l'humain", async () => {
+    const { composer, sent } = fakeComposer(humanDraft);
+
+    await Promise.all([sendText(composer, "Q1 : oui"), sendText(composer, "E1 : oui")]);
+
+    expect(sent.map(({ text }) => text)).toEqual(["Q1 : oui", "E1 : oui"]);
+    expect(composer.draft).toEqual(humanDraft);
+  });
+
+  it("envoie le second message même quand le premier échoue", async () => {
+    const { composer, sent } = fakeComposer(humanDraft);
+    const submit = composer.submit;
+    composer.submit = async () => {
+      composer.submit = submit;
+      throw new Error("Network error");
+    };
+
+    const [first, second] = await Promise.allSettled([sendText(composer, "Q1 : oui"), sendText(composer, "E1 : oui")]);
+
+    expect([first.status, second.status]).toEqual(["rejected", "fulfilled"]);
+    expect(sent.map(({ text }) => text)).toEqual(["E1 : oui"]);
+    expect(composer.draft).toEqual(humanDraft);
+  });
 });
