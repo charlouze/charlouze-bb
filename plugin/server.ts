@@ -1,4 +1,4 @@
-// Le serveur du plugin Grilling : un adaptateur mince entre bb et le lecteur du grilling.
+// Le serveur du plugin Charlouze : un adaptateur mince entre bb et le lecteur du grilling.
 // Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne au lecteur, et stocke, sous
 // la forme que le lecteur lui rend, ce que l'app lui confie et la note de la fin du grilling.
 // Il sert tout thread, quel que soit son provider, y injecte la consigne du grilling, et ne tient qu'une règle,
@@ -28,7 +28,7 @@ const STATE_FILE = "grilling.json";
  * La consigne du grilling (D22 et D23 de #13), injectée dans tout thread : le format des séries, le
  * schéma du fichier d'état et les règles des décisions viennent du lecteur.
  */
-const GRILLING_INSTRUCTIONS = `Quand tu mènes un grilling (les séries de questions des skills \`grilling\` ou \`domain-modeling\`), le plugin Grilling de bb lit tes séries dans le transcript. Tiens-en le format à la lettre, et tiens pour lui un fichier d'état.
+const GRILLING_INSTRUCTIONS = `Quand tu mènes un grilling (les séries de questions des skills \`grilling\` ou \`domain-modeling\`), le plugin Charlouze de bb lit tes séries dans le transcript. Tiens-en le format à la lettre, et tiens pour lui un fichier d'état.
 
 Le format des séries :
 
@@ -94,10 +94,10 @@ const startOf = (row: ConversationRow): number => row.sourceSeqStart ?? -Infinit
 
 /**
  * Les messages terminés du thread : tous, sauf celui que l'agent écrit encore.
- * Un message est terminé dès qu'un élément de premier niveau le suit dans le thread : message, appel d'outil, délégation.
- * Les lignes filles d'une délégation ne sont pas des éléments du thread.
- * Le dernier élément commencé du thread, s'il est un message de l'agent, est en cours d'écriture tant que l'agent l'écrit ;
- * il est terminé dès que l'agent a fini de l'écrire et s'est arrêté, même si un sous-agent en arrière-plan travaille encore.
+ * Un message est terminé dès qu'une entrée de premier niveau le suit dans le thread : message, appel d'outil, délégation.
+ * Les lignes filles d'une délégation ne sont pas des entrées du thread.
+ * La dernière entrée commencée du thread, si elle est un message de l'agent, est en cours d'écriture tant que l'agent l'écrit ;
+ * elle est terminée dès que l'agent a fini de l'écrire et s'est arrêté, même si un sous-agent en arrière-plan travaille encore.
  */
 export function finishedMessages(rows: ConversationRow[], agentWriting: boolean): ThreadMessage[] {
   // À égalité, la dernière ligne l'emporte : sans début connu, c'est la dernière du timeline.

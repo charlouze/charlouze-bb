@@ -12,7 +12,7 @@
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
-    "name": "Grilling",
+    "name": "Charlouze",
     "description": "Met en lumière dans bb le grilling du framework : la série en cours, une question à la fois.",
     "branding": {
       "icon": "ListTodo"

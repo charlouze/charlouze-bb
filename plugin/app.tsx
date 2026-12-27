@@ -1,4 +1,4 @@
-// L'app du plugin Grilling : la ligne du grilling, au-dessus du composer, et l'onglet Grilling du panneau du
+// L'app du plugin Charlouze : la ligne du grilling, au-dessus du composer, et l'onglet Grilling du panneau du
 // thread. Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { GrillingTab } from "./grilling-tab";
