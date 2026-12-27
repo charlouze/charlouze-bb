@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 import {
+  composeExchange,
   readGuidedReview,
   reviewEventsPatch,
   unsentVerdictsPatch,
@@ -530,7 +531,7 @@ describe("triviaux acceptés par l'envoi", () => {
 
   it("ne comptent pas un trivial que l'humain a rouvert", () => {
     const review = reviewOf(["agent", trivials], ["human", "Je rouvre E2"]);
-    expect(review.view().sending).toMatchObject({ message: "E1 : oui", acceptedTrivialCount: 1 });
+    expect(review.view().sending).toMatchObject({ message: null, acceptedTrivialCount: 1 });
 
     review.say(["human", "E1 : oui"]);
     expect(itemIn(review.view(), "E2").judged).toBe(false);
@@ -904,5 +905,192 @@ describe("soumission", () => {
     const { submission } = readGuidedReview({ messages: thread(["agent", `${full("E1")}\n\n${section(1)}`]), ...activity });
 
     expect(submission!.sending).toMatchObject({ canArrive, queued });
+  });
+});
+
+describe("échanges sur un élément", () => {
+  const replyOn = (key: string, ...messages: Parameters<typeof thread>) => itemIn(read(...messages), key).agentReply;
+  const question = (key: string, text = "pourquoi ?") => `Sur ${key}, pas encore un verdict : ${text}`;
+  const check = full("V1", { verdict: "ok si ça marche" });
+
+  it("se demandent sur un élément présenté en entier, sans lui donner de verdict", () => {
+    const review = reviewOf(["agent", separated(full("E1"), "🔎 **E2** illisible", trivial("E3"), check)]);
+    const messageOf = (key: string) => itemIn(review.view(), key).exchanges.details?.message ?? null;
+    expect(["E1", "E2", "E3", "V1"].map(messageOf)).toEqual([
+      "Sur E1, pas encore un verdict : donne-moi plus de détails.",
+      null,
+      null,
+      "Sur V1, pas encore un verdict : donne-moi plus de détails.",
+    ]);
+    review.judge({ E1: request("Renomme-le") });
+    review.type("V1", "Rien ne se p", "failed");
+
+    review.say(["human", messageOf("V1")!], ["human", messageOf("E1")!]);
+
+    expect(review.unsent("E1")).toBe("Renomme-le");
+    expect(review.textOf("V1", "failed")).toBe("Rien ne se p");
+    expect(review.view().sending.missingCount).toBe(2);
+    review.say(["human", "E1 : ok"]);
+    expect(messageOf("E1")).toBeNull();
+  });
+
+  it("disent que l'environnement bloque une vérification, avec une précision ramenée sur une ligne, qui ne juge rien", () => {
+    const review = reviewOf(["agent", separated(full("E1"), check)]);
+    expect(itemIn(review.view(), "E1").exchanges.environmentBlocked).toBeNull();
+    const { message } = itemIn(review.view(), "V1").exchanges.environmentBlocked!;
+
+    expect(composeExchange(message, " \n")).toBe("Sur V1, pas encore un verdict : l'environnement ne permet pas de la faire.");
+    const blocked = composeExchange(message, "Pas de réseau.\nE1 : ok ");
+    expect(blocked).toBe("Sur V1, pas encore un verdict : l'environnement ne permet pas de la faire. Pas de réseau. E1 : ok");
+    review.say(["human", blocked]);
+    expect(review.view().sending.missingCount).toBe(2);
+  });
+
+  it("montrent ce que l'agent répond, hors éléments, jusqu'au message suivant de l'humain", () => {
+    expect(
+      replyOn(
+        "E1",
+        ["agent", full("E1")],
+        ["human", question("E1")],
+        ["agent", "Je relis."],
+        ["agent", separated("Parce que.\n\n---\n\nEt voilà.", full("E1"), `${full("E2")}\n\nVos verdicts ?`)],
+        ["human", "Merci."],
+        ["agent", "De rien."],
+      ),
+    ).toBe("Je relis.\n\nParce que.\n\n---\n\nEt voilà.\n\nVos verdicts ?");
+  });
+
+  it("ne prennent pas la soumission pour une réponse", () => {
+    expect(replyOn("E1", ["agent", full("E1")], ["human", question("E1")], ["agent", `Parce que.\n\n${submission}`])).toBe("Parce que.");
+  });
+
+  it("gardent la dernière réponse jusqu'à la suivante, et seulement sous l'élément en question", () => {
+    const messages: Parameters<typeof thread> = [["agent", separated(full("E1"), check)], ["human", question("E1")], ["agent", "Un."], ["human", question("e1", "et ?")]];
+    expect(replyOn("E1", ...messages)).toBe("Un.");
+    expect(replyOn("E1", ...messages, ["agent", "Deux."])).toBe("Deux.");
+    expect(replyOn("V1", ...messages)).toBeNull();
+    expect(replyOn("V1", ...messages, ["human", `${question("**V1**")}\n${question("E1")}`], ["agent", "Trois."])).toBe("Trois.");
+  });
+
+  it("ne prennent pas pour une réponse la fin d'une demande dont le code a une ligne vide", () => {
+    const presented = proposedRequest("E1", "écris\n```ts\na();\n\nb();\n```");
+    expect(replyOn("E1", ["agent", full("E1")], ["human", question("E1")], ["agent", `Non.\n\n${presented}`])).toBe("Non.");
+  });
+
+  it("ne lisent pas une réponse dans un bloc de code qui cite un élément, ni sans question", () => {
+    const quoted = `\`\`\`\n${full("E9")}\n\`\`\``;
+    expect(replyOn("E1", ["agent", full("E1")], ["human", question("E1")], ["agent", quoted])).toBe(quoted);
+    expect(replyOn("E1", ["agent", full("E1")], ["human", "Sur E1, je me demande"], ["agent", "Oui ?"])).toBeNull();
+  });
+
+  it("changent d'identifiant quand le message arrive, et se suivent dans la file, au numéro près", () => {
+    const messages = thread(["agent", `${full("E1")}\n\n---\n\n${full("E12")}`]);
+    const detailsOf = (key: string, input: object) => itemIn(readGuidedReview({ messages, ...input }), key).exchanges.details!;
+    const { message, sendingId } = detailsOf("E12", {});
+    expect(detailsOf("E1", { queuedMessages: [message] })).toMatchObject({ queued: false, canArrive: false });
+    expect(detailsOf("E12", { queuedMessages: [message] })).toMatchObject({ queued: true, canArrive: true, sendingId });
+    expect(detailsOf("E12", { agentWorking: true })).toMatchObject({ queued: false, canArrive: true });
+
+    messages.push({ id: "9", author: "human", text: message });
+    expect(detailsOf("E12", {}).sendingId).not.toBe(sendingId);
+  });
+});
+
+describe("trivial rouvert", () => {
+  const presented = separated(`${trivial("E1")}\n${trivial("E2")}`, full("E3"));
+  const reopeningOf = (view: GuidedReviewView, key: string) => itemIn(view, key).exchanges.reopening?.message ?? null;
+
+  it("bloque l'envoi jusqu'à ce que l'agent l'ait présenté en entier, puis se juge comme les autres", () => {
+    const review = reviewOf(["agent", presented]);
+    review.judge({ E3: adopted });
+    expect(reopeningOf(review.view(), "E2")).toBe("Je rouvre E2");
+    expect(reopeningOf(review.view(), "E3")).toBeNull();
+
+    review.say(["human", "Je rouvre E2"]);
+    const blocked = { message: null, missingCount: 0, reopenedTrivialCount: 1, acceptedTrivialCount: 1 };
+    expect(review.view().sending).toMatchObject(blocked);
+    expect(itemIn(review.view(), "E2")).toMatchObject({ reopened: true, exchanges: { reopening: null } });
+    review.say(["agent", `Voici.\n\n${trivial("E2")}`]);
+    expect(review.view().sending).toMatchObject(blocked);
+
+    review.say(["agent", full("E2")]);
+    expect(review.view().sending).toMatchObject({ message: null, missingCount: 1, reopenedTrivialCount: 0 });
+    review.judge({ E2: adopted });
+    expect(review.view().sending.message).toBe("E2 : oui\nE3 : oui");
+  });
+
+  it("l'est aussi par une question tapée dans le composer, et ne bloque plus une fois jugé ou clos", () => {
+    const review = reviewOf(["agent", presented], ["human", "Sur E1, pas encore un verdict : pourquoi ?"]);
+    expect(review.view().sending.reopenedTrivialCount).toBe(1);
+
+    review.say(["human", "E1 : ok"]);
+    expect(review.view().sending.reopenedTrivialCount).toBe(0);
+    review.say(["human", "Je rouvre E1"]);
+    expect(review.view().sending.reopenedTrivialCount).toBe(1);
+    review.say(["agent", submission]);
+    expect(review.view().sending.reopenedTrivialCount).toBe(0);
+  });
+
+  it.each(["Je rouvre E1", "je rouvre **E1**.", "Sur E1, pas encore un verdict : pourquoi ?"])("bloque dès que « %s » attend dans la file, puis plus s'il en sort", (text) => {
+    const messages = thread(["agent", trivial("E1")]);
+
+    expect(readGuidedReview({ messages, queuedMessages: [text] }).sending).toMatchObject({ message: null, reopenedTrivialCount: 1 });
+    expect(readGuidedReview({ messages }).sending).toMatchObject({ message: "E1 : oui", reopenedTrivialCount: 0 });
+  });
+
+  it("en suspens, ne bloque plus l'envoi et se rouvre encore, ce qui lève la suspension", () => {
+    const review = reviewOf(["agent", `${trivial("E1")}\n${trivial("E2")}`], ["human", "Je rouvre E1"], ["human", "E1 : en suspens"]);
+    expect(itemIn(review.view(), "E1")).toMatchObject({ onHold: true, exchanges: { reopening: { message: "Je rouvre E1" } } });
+    expect(review.view().sending).toMatchObject({ message: "E2 : oui", reopenedTrivialCount: 0, acceptedTrivialCount: 1 });
+
+    review.say(["human", "Je rouvre E1"]);
+    expect(itemIn(review.view(), "E1")).toMatchObject({ onHold: false, reopened: true, exchanges: { reopening: null } });
+    expect(review.view().sending).toMatchObject({ message: null, reopenedTrivialCount: 1 });
+  });
+
+  it("reste en suspens quand l'humain en discute, jusqu'à ce que l'agent le présente de nouveau", () => {
+    const review = reviewOf(["agent", trivial("E1")], ["human", "E1 : en suspens"], ["human", "Sur E1, pas encore un verdict : pourquoi ?"], ["agent", "Parce que."]);
+    expect(itemIn(review.view(), "E1")).toMatchObject({ onHold: true, agentReply: "Parce que." });
+    expect(review.view().sending).toMatchObject({ message: null, reopenedTrivialCount: 0 });
+
+    review.say(["agent", full("E1")]);
+    expect(itemIn(review.view(), "E1").onHold).toBe(false);
+    expect(review.view().sending.missingCount).toBe(1);
+  });
+
+  it.each([
+    ["Je rouvre E1", { onHold: false, exchanges: { reopening: null } }, 1],
+    ["Sur E1, pas encore un verdict : pourquoi ?", { onHold: true }, 0],
+  ])("en suspens, avec « %s » dans la file, se lit comme une fois le message arrivé", (text, item, reopenedTrivialCount) => {
+    const view = readGuidedReview({ messages: thread(["agent", trivial("E1")], ["human", "E1 : en suspens"]), queuedMessages: [text] });
+
+    expect(itemIn(view, "E1")).toMatchObject(item);
+    expect(view.sending).toMatchObject({ message: null, reopenedTrivialCount });
+  });
+
+  it("ne reste ni rouvert ni accompagné d'une réponse quand une autre revue reprend son numéro après une soumission", () => {
+    const view = read(["agent", trivial("E1")], ["human", "Sur E1, pas encore un verdict : pourquoi ?"], ["agent", "Parce que."], ["agent", submission], ["agent", trivial("E1")]);
+
+    expect(itemIn(view, "E1")).toMatchObject({ reopened: false, agentReply: null });
+  });
+
+  it("ne prend pas pour la réponse ce que l'agent écrit une fois la soumission montrée", () => {
+    const view = read(["agent", full("E1")], ["human", "Sur E1, pas encore un verdict : pourquoi ?"], ["agent", submission], ["agent", "Dis-moi quand poster."]);
+
+    expect(itemIn(view, "E1").agentReply).toBeNull();
+  });
+
+  it("le reste, avec la réponse, quand l'échange suit la soumission", () => {
+    const after = (text: string) =>
+      itemIn(read(["agent", trivial("E1")], ["agent", submission], ["human", text], ["agent", "Parce que."], ["agent", trivial("E1")]), "E1");
+
+    expect(after("Je rouvre E1")).toMatchObject({ reopened: true });
+    expect(after("Sur E1, pas encore un verdict : pourquoi ?")).toMatchObject({ reopened: true, agentReply: "Parce que." });
+  });
+
+  it("ne se rouvre plus une fois les triviaux acceptés", () => {
+    const review = reviewOf(["agent", presented], ["human", "E3 : oui"]);
+
+    expect(["E1", "E2"].map((key) => reopeningOf(review.view(), key))).toEqual([null, null]);
   });
 });

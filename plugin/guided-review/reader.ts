@@ -92,10 +92,29 @@ interface ReviewItemBase {
   unsentVerdict: WrittenVerdict | null;
   /** Vrai quand son verdict est envoyé, qu'un envoi l'a accepté s'il est trivial, ou qu'une soumission montrée après lui l'a clos, en suspens ou non. */
   judged: boolean;
-  /** Vrai quand l'humain l'a mis en suspens sans le juger depuis : il n'attend pas de verdict, jusqu'à ce que l'agent le présente de nouveau. */
+  /** Vrai quand l'humain l'a mis en suspens sans le juger depuis : il n'attend pas de verdict, jusqu'à ce que l'agent le présente de nouveau ou que l'humain rouvre le trivial. */
   onHold: boolean;
   /** De quoi juger l'élément, ou `null` quand il ne se juge pas : trivial, ou déjà jugé. */
   judging: Judging | null;
+  /** Les échanges que l'humain peut ouvrir sur l'élément, `null` pour les autres. */
+  exchanges: Record<ExchangeKind, Exchange | null>;
+  /** La dernière réponse de l'agent à un échange sur l'élément. */
+  agentReply: string | null;
+}
+
+/** Demander des détails, dire que l'environnement ne permet pas une vérification manuelle, ou rouvrir un trivial. */
+export type ExchangeKind = "details" | "environmentBlocked" | "reopening";
+
+/** Un message sur un élément, qui part aussitôt et ne le juge pas. */
+export interface Exchange {
+  /** Le message, que `composeExchange` complète d'une précision. */
+  message: string;
+  /** Ce qui désigne cet envoi dans le thread : il change dès qu'un échange sur l'élément arrive. */
+  sendingId: string;
+  /** Vrai tant que le message peut encore arriver : l'agent travaille, ou le message attend dans la file. */
+  canArrive: boolean;
+  /** Vrai quand le message attend dans la file. */
+  queued: boolean;
 }
 
 export interface Judging {
@@ -129,6 +148,8 @@ export interface FullItem extends ReviewItemBase, ReviewItemHeader {
 export interface TrivialItem extends ReviewItemBase, ReviewItemHeader {
   kind: "trivial";
   reason: string;
+  /** Vrai quand l'humain l'a rouvert : les verdicts attendent que l'agent le présente en entier. */
+  reopened: boolean;
 }
 
 /** Un élément dont seul le numéro se lit, montré en texte brut. */
@@ -151,10 +172,12 @@ export interface ReviewLine {
 export interface VerdictSending {
   /** Ce qui désigne cet envoi dans le thread : il change dès qu'un message de verdicts arrive. */
   sendingId: string;
-  /** Le message à envoyer, ou `null` tant qu'il manque un verdict ou qu'il n'y a rien à envoyer. */
+  /** Le message à envoyer, ou `null` tant qu'il manque un verdict, qu'un trivial rouvert n'est pas présenté en entier ou qu'il n'y a rien à envoyer. */
   message: string | null;
   /** Combien d'éléments, hors triviaux, attendent encore un verdict. */
   missingCount: number;
+  /** Combien de triviaux rouverts attendent que l'agent les présente en entier. */
+  reopenedTrivialCount: number;
   unsentCount: number;
   /** Combien de triviaux l'envoi accepte. */
   acceptedTrivialCount: number;
@@ -217,7 +240,7 @@ export interface GuidedReviewView {
 }
 
 type PresentedItem = Presented<FullItem> | Presented<TrivialItem> | Presented<UnreadableItem>;
-type Presented<Item> = Omit<Item, keyof ReviewItemBase> & Pick<ReviewItemBase, "key">;
+type Presented<Item> = Omit<Item, keyof ReviewItemBase | "reopened"> & Pick<ReviewItemBase, "key">;
 
 /** Ce que le thread dit d'un élément : sa dernière présentation, et ce qui l'a suivie. */
 interface ItemHistory {
@@ -236,8 +259,11 @@ interface ItemHistory {
   verdictTextMessageId: string | null;
   /** Pour un élément trivial : accepté par un message de verdicts qui l'a suivi. */
   accepted: boolean;
-  /** Pour un élément trivial : rouvert par l'humain, donc plus accepté par un envoi. */
+  /** Pour un élément trivial : rouvert par l'humain, donc plus accepté par un envoi, jusqu'à sa présentation en entier. */
   reopened: boolean;
+  /** Le dernier message de l'humain qui échange sur l'élément. */
+  lastExchangeMessageId: string | null;
+  agentReply: string | null;
 }
 
 /** Lit les messages du thread, dans leur ordre, et rend la vue de la revue guidée. */
@@ -245,17 +271,29 @@ export function readGuidedReview({ messages, metadata, agentWorking = false, que
   const { histories: byKey, lastVerdictMessageId, layerSections, lastSubmissionMessageId, lastPostingMessageId } = readHistories(messages);
   const histories = [...byKey.values()];
   const stored = z.record(z.string(), z.unknown()).safeParse(metadata).data ?? {};
+  const queuedKeysIn = (pattern: RegExp) => queuedMessages.flatMap((text) => keysIn(text, pattern));
+  const queuedReopeningKeys = queuedKeysIn(REOPENING_LINE);
+  const queuedReopenedKeys = [...queuedKeysIn(REPLIED_EXCHANGE_LINE), ...queuedReopeningKeys];
   const items = histories.map((history): ReviewItem => {
-    const { presented, sentVerdict, closedBySubmission, accepted, onHold, verdictMessageIds, verdictTextMessageId } = history;
+    const { presented, sentVerdict, closedBySubmission, accepted, verdictMessageIds, verdictTextMessageId, lastExchangeMessageId, agentReply } = history;
+    // Rouvert dès que le message est en file : les verdicts qui le suivraient accepteraient le trivial.
+    const reopened = history.reopened || queuedReopenedKeys.includes(presented.key);
     const judged = closedBySubmission || accepted || sentVerdict !== null;
     const judgeable = !judged && presented.kind !== "trivial";
     const given = judgeable ? storedVerdict(stored, history) : null;
+    const onHold = history.onHold && given === null && !(presented.kind === "trivial" && queuedReopeningKeys.includes(presented.key));
+    const exchange = (kind: ExchangeKind, possible: boolean): Exchange | null => {
+      if (!possible) return null;
+      const message = EXCHANGE_MESSAGES[kind](presented.key);
+      const queued = queuedMessages.some((text) => text.split("\n").some((line) => line === message || line.startsWith(`${message} `)));
+      return { message, sendingId: `${kind}/${presented.key}/after/${lastExchangeMessageId}`, canArrive: agentWorking || queued, queued };
+    };
     return {
-      ...presented,
+      ...(presented.kind === "trivial" ? { ...presented, reopened } : presented),
       sentVerdict,
       unsentVerdict: given && readWrittenVerdict(composeVerdict(given, presented), presented),
       judged,
-      onHold: onHold && given === null,
+      onHold,
       judging: judgeable
         ? {
             messageId: verdictMessageIds.at(-1)!,
@@ -264,6 +302,12 @@ export function readGuidedReview({ messages, metadata, agentWorking = false, que
             openedByVerdict: null,
           }
         : null,
+      exchanges: {
+        details: exchange("details", judgeable && presented.kind === "full"),
+        environmentBlocked: exchange("environmentBlocked", judgeable && isManualCheck(presented)),
+        reopening: exchange("reopening", !judged && (onHold || !reopened) && presented.kind === "trivial"),
+      },
+      agentReply,
     };
   });
   const trivialItems = items.filter((item) => item.kind === "trivial");
@@ -282,7 +326,9 @@ export function readGuidedReview({ messages, metadata, agentWorking = false, que
   const expected = notOnHold.filter(({ kind }) => kind !== "trivial");
   const missingCount = expected.filter(isMissingVerdict).length;
   const unsent = items.filter(({ unsentVerdict }) => unsentVerdict !== null);
-  const acceptable = trivialItems.filter(({ key, judged, onHold }) => !judged && !onHold && !byKey.get(key)!.reopened);
+  const unjudgedTrivials = trivialItems.filter(({ judged, onHold }) => !judged && !onHold);
+  const acceptable = unjudgedTrivials.filter(({ reopened }) => !reopened);
+  const reopenedTrivialCount = unjudgedTrivials.length - acceptable.length;
   const lines = composeVerdictLines(unsent, acceptable);
   const layerReviews = layerSections.map((section) => layerReviewOf(section, stored));
   const postingQueued = queuedMessages.some((text) => POSTING_LINE.test(text));
@@ -317,8 +363,9 @@ export function readGuidedReview({ messages, metadata, agentWorking = false, que
     firstOpened: [...proposedChangeRequests, ...manualChecks].find(isMissingVerdict)?.key ?? null,
     sending: {
       sendingId: `verdicts-after/${lastVerdictMessageId}`,
-      message: missingCount > 0 || lines.length === 0 ? null : lines.join("\n"),
+      message: missingCount > 0 || reopenedTrivialCount > 0 || lines.length === 0 ? null : lines.join("\n"),
       missingCount,
+      reopenedTrivialCount,
       unsentCount: unsent.length,
       acceptedTrivialCount: acceptable.length,
       canArrive: agentWorking || queuedMessages.some((text) => verdictLines(text).length > 0),
@@ -359,21 +406,27 @@ function readHistories(messages: ThreadMessage[]): Histories {
   let lastVerdictMessageId: string | null = null;
   let lastSubmissionMessageId: string | null = null;
   let lastPostingMessageId: string | null = null;
+  /** Les éléments sur lesquels porte le dernier message de l'humain, et ce que l'agent a écrit depuis, hors éléments. */
+  let keysAwaitingReply: string[] = [];
+  let replies: string[] = [];
   for (const { id, author, text } of messages) {
     if (author === "human") {
-      if (readHumanMessage(id, text, histories)) lastVerdictMessageId = id;
+      keysAwaitingReply = readExchanges(id, text, histories);
+      replies = [];
+      if (readVerdicts(id, text, histories)) lastVerdictMessageId = id;
       if (POSTING_LINE.test(text)) {
         for (const layer of layerSections.keys()) layerSections.set(layer, null);
         lastPostingMessageId = id;
       }
       continue;
     }
-    for (const part of splitAgentMessage(text)) {
+    const { parts, otherText } = splitAgentMessage(text);
+    for (const part of parts) {
       if (part.kind === "layerSection") {
         const { kind: _, ...section } = part;
         layerSections.set(section.layer, { ...section, messageId: id });
         lastSubmissionMessageId = id;
-        for (const history of histories.values()) Object.assign(history, { closedBySubmission: true, verdictMessageIds: [], verdictTextMessageId: null });
+        for (const history of histories.values()) Object.assign(history, { closedBySubmission: true, verdictMessageIds: [], verdictTextMessageId: null, reopened: false, agentReply: null });
         continue;
       }
       const previous = histories.get(part.key);
@@ -386,9 +439,17 @@ function readHistories(messages: ThreadMessage[]): Histories {
         verdictMessageIds: [...(unchanged ? previous.verdictMessageIds : []), id],
         verdictTextMessageId: previous?.verdictTextMessageId ?? id,
         accepted: false,
-        reopened: false,
+        reopened: part.kind === "trivial" && (previous?.reopened ?? false),
+        lastExchangeMessageId: previous?.lastExchangeMessageId ?? null,
+        agentReply: previous?.agentReply ?? null,
       });
     }
+    if (otherText !== "") {
+      replies.push(otherText);
+      for (const key of keysAwaitingReply) histories.get(key)!.agentReply = replies.join("\n\n");
+    }
+    // Les messages qui suivent parlent de la soumission, plus de l'échange.
+    if (parts.some(({ kind }) => kind === "layerSection")) keysAwaitingReply = [];
   }
   return {
     histories,
@@ -403,13 +464,39 @@ function readHistories(messages: ThreadMessage[]): Histories {
 const proposalOf = (item: PresentedItem) => (item.kind === "full" ? `${item.proposedVerdict.kind} : ${item.proposedVerdict.text}` : item.kind);
 
 const REOPENING_LINE = /^\s*Je rouvre\s+(?:\*\*)?(E\d+)(?!\d)/i;
+/** Un échange auquel l'agent répond, montré sous l'élément ; une réouverture n'en montre pas. */
+const REPLIED_EXCHANGE_LINE = /^\s*Sur\s+(?:\*\*)?([EV]\d+)(?:\*\*)?\s*,\s*pas encore un verdict\s*:/i;
 
-/** Applique aux éléments ce que dit un message de l'humain ; vrai quand il porte au moins un verdict, qui accepte alors les triviaux qu'il ne nomme pas. */
-function readHumanMessage(id: string, text: string, histories: Map<string, ItemHistory>): boolean {
-  for (const line of text.split("\n")) {
-    const reopened = histories.get(REOPENING_LINE.exec(line)?.[1]!.toUpperCase() ?? "");
-    if (reopened?.presented.kind === "trivial") Object.assign(reopened, { reopened: true, accepted: false, sentVerdict: null, onHold: false });
+const EXCHANGE_MESSAGES: Record<ExchangeKind, (key: string) => string> = {
+  details: (key) => `Sur ${key}, pas encore un verdict : donne-moi plus de détails.`,
+  environmentBlocked: (key) => `Sur ${key}, pas encore un verdict : l'environnement ne permet pas de la faire.`,
+  reopening: (key) => `Je rouvre ${key}`,
+};
+
+/** Le message d'un échange, suivi de la précision de l'humain ; sur une ligne, pour qu'aucune ne s'y lise comme un verdict. */
+export const composeExchange = (message: string, remark: string): string => `${message} ${onOneLine(remark)}`.trim();
+
+/** Les éléments que nomment les lignes de cette forme. */
+const keysIn = (text: string, pattern: RegExp): string[] => text.split("\n").flatMap((line) => pattern.exec(line)?.[1]!.toUpperCase() ?? []);
+
+/** Note les échanges d'un message de l'humain, et rend les éléments sous lesquels montrer la réponse de l'agent. Le framework rouvre aussi un trivial dont l'humain discute. */
+function readExchanges(id: string, text: string, histories: Map<string, ItemHistory>): string[] {
+  const presentedKeysIn = (pattern: RegExp) => keysIn(text, pattern).filter((key) => histories.has(key));
+  const keysAwaitingReply = presentedKeysIn(REPLIED_EXCHANGE_LINE);
+  const reopeningKeys = presentedKeysIn(REOPENING_LINE);
+  for (const key of [...keysAwaitingReply, ...reopeningKeys]) {
+    const history = histories.get(key)!;
+    history.lastExchangeMessageId = id;
+    if (history.presented.kind !== "trivial") continue;
+    Object.assign(history, { reopened: true, accepted: false, sentVerdict: null });
+    // Discuter d'un trivial en suspens l'y laisse, jusqu'à ce que l'agent le présente de nouveau.
+    if (reopeningKeys.includes(key)) history.onHold = false;
   }
+  return keysAwaitingReply;
+}
+
+/** Applique aux éléments les verdicts d'un message de l'humain ; vrai quand il porte au moins un verdict, qui accepte alors les triviaux qu'il ne nomme pas. */
+function readVerdicts(id: string, text: string, histories: Map<string, ItemHistory>): boolean {
   const lines = verdictLines(text).filter(([key]) => histories.has(key));
   let hasVerdict = false;
   for (const [key, verdict] of lines) {
@@ -515,6 +602,8 @@ function readWrittenVerdict(text: string, item: PresentedItem): WrittenVerdict |
   return { kind: POSTPONEMENT.test(bare) ? "postponed" : "failed", text };
 }
 
+const onOneLine = (text: string) => text.trim().replace(/\s*[\r\n\u2028\u2029]\s*/g, " ");
+
 /**
  * Ce qui s'écrit pour un verdict, sur une ligne. Une demande ou un échec qui se lirait autrement, comme « ok », se cite :
  * `Demander : « ok »`, à la façon du framework, ou `Échec : « ok »`.
@@ -525,7 +614,7 @@ function composeVerdict(verdict: UnsentVerdict, item: PresentedItem): string {
   if (verdict.kind === "ok") return "ok";
   // Quand l'agent ne propose pas « ok », il lirait un « ok » nu comme ce que l'humain a observé, donc comme un échec.
   if (verdict.kind === "passed") return proposed === "ok" || proposed === "okIf" ? "oui" : "ok : la vérification passe";
-  const line = verdict.text.trim().replace(/\s*[\r\n\u2028\u2029]\s*/g, " ");
+  const line = onOneLine(verdict.text);
   const bare = bareVerdict(line);
   if (verdict.kind === "changeRequest") return KEYWORD.test(bare) ? `Demander : « ${line} »` : line;
   if (verdict.kind === "failed") return KEYWORD.test(bare) || POSTPONEMENT.test(bare) ? `Échec : « ${line} »` : line;
@@ -574,19 +663,25 @@ function readLines(text: string): MessageLine[] {
   });
 }
 
-/** Ce qu'un message de l'agent présente, dans l'ordre : ses éléments, et les couches de sa soumission. */
-function splitAgentMessage(text: string): (PresentedItem | ShownLayerSection)[] {
+/** Ce qu'un message de l'agent présente, dans l'ordre : ses éléments, et les couches de sa soumission. `otherText` est ce qu'il écrit hors d'eux. */
+function splitAgentMessage(text: string): { parts: (PresentedItem | ShownLayerSection)[]; otherText: string } {
   const lines = readLines(text);
   const starts = lines.flatMap((line, index) =>
     !line.quoted && (ITEM_START.test(line.text) || LAYER_START.test(line.text)) ? [index] : [],
   );
-  return starts.map((start, k) => {
-    const key = ITEM_START.exec(lines[start]!.text)?.[1];
+  const others = [lines.slice(0, starts[0])];
+  const parts = starts.map((start, k) => {
     const following = lines.slice(start, starts[k + 1]);
-    if (key !== undefined) return readItem(key, following);
-    const next = starts[k + 1];
-    return readLayerSection(following, next !== undefined && LAYER_START.test(lines[next]!.text));
+    const key = ITEM_START.exec(lines[start]!.text)?.[1];
+    if (key === undefined) {
+      const next = starts[k + 1];
+      return readLayerSection(following, next !== undefined && LAYER_START.test(lines[next]!.text));
+    }
+    const { item, lineCount } = readItem(key, following);
+    others.push(following.slice(lineCount));
+    return item;
   });
+  return { parts, otherText: others.map(withoutOuterSeparators).filter((other) => other !== "").join("\n\n") };
 }
 
 type ShownLayerSection = Omit<LayerSection, "messageId"> & { kind: "layerSection" };
@@ -611,17 +706,28 @@ function readLayerSection([header, ...lines]: MessageLine[], sectionFollows: boo
   };
 }
 
-/** L'élément qui s'ouvre à la première de ces lignes ; ce qui le suit dans le message est ignoré. */
-function readItem(key: string, following: MessageLine[]): PresentedItem {
-  const separator = following.findIndex(({ text, quoted }) => !quoted && SEPARATOR.test(text));
-  const lines = separator === -1 ? following : following.slice(0, separator);
-  return readTrivialItem(key, lines[0]!.text) ?? readFullItem(key, lines) ?? { kind: "unreadable", key, text: unreadableText(lines) };
+/** Le texte de ces lignes, sans les `---` qui le séparent des éléments voisins. */
+function withoutOuterSeparators(lines: MessageLine[]): string {
+  const written = lines.map(({ text }) => text.trim() !== "" && !SEPARATOR.test(text));
+  return joinLines(lines.slice(Math.max(written.indexOf(true), 0), written.lastIndexOf(true) + 1));
 }
 
-/** Le texte brut d'un élément ; celui d'une ligne de liste s'arrête à son paragraphe, que suit un autre texte du message. */
-function unreadableText(lines: MessageLine[]): string {
+/** L'élément qui s'ouvre à la première de ces lignes, et combien il en prend. */
+function readItem(key: string, following: MessageLine[]): { item: PresentedItem; lineCount: number } {
+  const separator = following.findIndex(({ text, quoted }) => !quoted && SEPARATOR.test(text));
+  const lines = separator === -1 ? following : following.slice(0, separator);
+  const trivial = readTrivialItem(key, lines[0]!.text);
+  if (trivial !== null) return { item: trivial, lineCount: 1 };
+  const full = readFullItem(key, lines);
+  if (full !== null) return full;
+  const unreadable = unreadableLines(lines);
+  return { item: { kind: "unreadable", key, text: joinLines(unreadable) }, lineCount: unreadable.length };
+}
+
+/** Les lignes d'un élément illisible ; celui d'une ligne de liste s'arrête à son paragraphe, que suit un autre texte du message. */
+function unreadableLines(lines: MessageLine[]): MessageLine[] {
   const blank = /^\s*[-*+]\s/.test(lines[0]!.text) ? lines.findIndex(({ text }) => text.trim() === "") : -1;
-  return joinLines(blank === -1 ? lines : lines.slice(0, blank));
+  return blank === -1 ? lines : lines.slice(0, blank);
 }
 
 const joinLines = (lines: MessageLine[]) => lines.map(({ text }) => text).join("\n").trim();
@@ -649,15 +755,16 @@ function readTrivialItem(key: string, line: string): Presented<TrivialItem> | nu
   return { kind: "trivial", key, ...shown, reason: reason! };
 }
 
-function readFullItem(key: string, lines: MessageLine[]): Presented<FullItem> | null {
+function readFullItem(key: string, lines: MessageLine[]): { item: Presented<FullItem>; lineCount: number } | null {
   const header = readHeader(lines[0]!.text);
   const verdictAt = lines.findIndex(({ text, quoted }) => !quoted && PROPOSED_VERDICT.test(text));
   if (header === null || verdictAt < 1) return null;
   const { rest: _, ...shown } = header;
-  const verdictEnd = lines.findIndex(({ text }, index) => index > verdictAt && text.trim() === "");
-  const verdictText = joinLines(lines.slice(verdictAt, verdictEnd === -1 ? undefined : verdictEnd)).replace(PROPOSED_VERDICT, "");
+  const blank = lines.findIndex(({ text, quoted }, index) => index > verdictAt && !quoted && text.trim() === "");
+  const verdictEnd = blank === -1 ? lines.length : blank;
+  const verdictText = joinLines(lines.slice(verdictAt, verdictEnd)).replace(PROPOSED_VERDICT, "");
   const proposedVerdict = isManualCheck({ key }) ? readProposedCheckVerdict(verdictText) : readProposedVerdict(verdictText);
-  return { kind: "full", key, ...shown, ...readBody(lines.slice(1, verdictAt)), proposedVerdict };
+  return { item: { kind: "full", key, ...shown, ...readBody(lines.slice(1, verdictAt)), proposedVerdict }, lineCount: verdictEnd };
 }
 
 /** Le verdict proposé. Tout texte que le format ne prévoit pas est une demande : l'humain le lira avant d'accepter. */
