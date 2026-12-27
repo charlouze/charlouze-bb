@@ -1,5 +1,5 @@
 // La revue guidée, où l'humain juge : ses éléments, qui défilent, et sous eux, toujours à l'écran, les gestes de l'élément
-// ouvert ou l'envoi des verdicts. La bannière dépliée et l'onglet Revue montrent la même.
+// ouvert ou l'envoi des verdicts ; puis la soumission, une fois montrée. La bannière dépliée et l'onglet Revue montrent la même.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { isManualCheck, type GuidedReviewView, type ReviewItem, type UnsentVerdict, type VerdictSending, type VerdictTextKind } from "./guided-review/reader";
@@ -8,6 +8,7 @@ import { LabelledTextBlock, ReviewItems } from "./review-items";
 import { useSaves } from "./saves";
 import { useSaving, useSending, whileSaving } from "./sending";
 import type { rpcContract } from "./server";
+import { SubmissionReviews } from "./submission";
 import { reportError, type Refetch } from "./thread-view";
 import { ValidatedTextField } from "./validated-text-field";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,7 @@ import { cn } from "@/lib/utils";
 interface GuidedReviewProps {
   threadId: string;
   view: GuidedReviewView;
-  /** Relit la vue une fois un verdict enregistré. */
+  /** Relit la vue une fois un verdict ou un événement enregistré. */
   refetch: Refetch;
   itemsClassName?: string;
   footerClassName?: string;
@@ -26,8 +27,11 @@ interface GuidedReviewProps {
 }
 
 export function GuidedReview(props: GuidedReviewProps) {
+  const { threadId, view, refetch, itemsClassName, footerClassName } = props;
+  if (view.submission !== null)
+    return <SubmissionReviews key={threadId} {...{ threadId, refetch, footerClassName }} submission={view.submission} reviewsClassName={itemsClassName} />;
   // La clé oublie l'élément ouvert à chaque thread.
-  return <ThreadGuidedReview key={props.threadId} {...props} />;
+  return <ThreadGuidedReview key={threadId} {...props} />;
 }
 
 /** Un élément est ouvert à la fois, d'abord celui que désigne la vue ; un élément qui arrive ensuite n'ouvre rien. */

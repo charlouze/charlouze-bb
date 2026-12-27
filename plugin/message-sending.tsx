@@ -1,5 +1,5 @@
-// L'envoi d'un message par le composer de bb, et ce qu'en dit la ligne au-dessus du composer : la série et les verdicts partent
-// de la même façon.
+// L'envoi d'un message par le composer de bb, et ce qu'en dit la ligne au-dessus du composer : la série, les verdicts et le
+// message qui fait poster les reviews partent de la même façon.
 import type { ReactNode } from "react";
 import { useComposer } from "@get-bb/plugin-sdk/app";
 import { sendText } from "./composer";
@@ -10,7 +10,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * `status`, qui dit ce qui manque ou ce qui part, et le bouton `label`, actif quand `message` est prêt et enregistré, puis
- * `onSent` une fois le message accepté par bb. Un envoi refusé montre `failure` et propose de réessayer.
+ * `onSent` une fois le message accepté par bb. Un envoi refusé montre `failure` et propose de réessayer. `children` : un autre
+ * geste, à côté du bouton ; sur un téléphone, les deux se partagent la largeur, à la place de `status`.
  */
 export function MessageSending({
   threadId,
@@ -20,6 +21,7 @@ export function MessageSending({
   label,
   failure,
   onSent,
+  children,
 }: {
   threadId: string;
   sendingId: string;
@@ -29,6 +31,7 @@ export function MessageSending({
   label: string;
   failure: string;
   onSent?: () => void;
+  children?: ReactNode;
 }) {
   const composer = useComposer();
   const sending = useSending(threadId, sendingId);
@@ -43,15 +46,17 @@ export function MessageSending({
       reportError(cause);
     }
   };
+  const paired = Boolean(children) && sending === null;
   return (
-    <div className="flex shrink-0 items-center gap-2">
+    <div className={cn("flex shrink-0 items-center gap-2", paired && "max-md:[&>button]:flex-1")}>
       {failed ? (
         <span role="alert" className="min-w-0 flex-1 text-xs text-destructive-text">
           {failure}
         </span>
       ) : (
-        <span className="min-w-0 flex-1 text-xs text-muted-foreground">{sending !== "inProgress" && status}</span>
+        <span className={cn("min-w-0 flex-1 text-xs text-muted-foreground", paired && "max-md:hidden")}>{sending !== "inProgress" && status}</span>
       )}
+      {children}
       <Button
         type="button"
         size="sm"
@@ -64,22 +69,27 @@ export function MessageSending({
   );
 }
 
-/** Où en est ce qui s'envoie, en une ligne : `children`, ou l'envoi en cours ou échoué quand `submitShown` ne dit pas que `MessageSending` le montre déjà. */
+/** Où en est ce qui s'envoie, en une ligne : `children`, ou l'envoi en cours, que dit `inProgressText`, ou échoué tant qu'il reste un `message` à réessayer, quand `submitShown` ne dit pas que `MessageSending` le montre déjà. */
 export function SendingStatus({
   threadId,
   sendingId,
+  message,
   submitShown = false,
+  inProgressText = "Envoi en cours…",
   children,
 }: {
   threadId: string;
   sendingId: string;
+  /** Le message à envoyer, ou `null` quand il est incomplet ou qu'il n'y a rien à envoyer. */
+  message: string | null;
   submitShown?: boolean;
+  inProgressText?: string;
   children: ReactNode;
 }) {
   const sending = useSending(threadId, sendingId);
   const className = "min-w-0 flex-1 truncate leading-(--text-sm--line-height)";
-  if (!submitShown && sending === "inProgress") return <span className={className}>Envoi en cours…</span>;
-  if (!submitShown && sending === "failed")
+  if (!submitShown && sending === "inProgress") return <span className={className}>{inProgressText}</span>;
+  if (!submitShown && sending === "failed" && message !== null)
     return (
       <span role="alert" className={cn(className, "text-destructive-text")}>
         L'envoi a échoué

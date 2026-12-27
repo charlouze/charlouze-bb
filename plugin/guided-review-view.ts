@@ -10,14 +10,15 @@ import { useThreadView } from "./thread-view";
 export function useGuidedReviewView(threadId: string | null) {
   const rpc = useRpc<typeof rpcContract>();
   const read = useCallback((threadId: string): Promise<GuidedReviewView> => rpc.call("getGuidedReview", { threadId }), [rpc]);
-  return useThreadView(threadId, read, followVerdicts);
+  return useThreadView(threadId, read, followSendings);
 }
 
-/** L'envoi change d'identifiant quand son message arrive : le précédent ne se montre plus, il n'est plus suivi. */
-function followVerdicts(
+/** Un envoi change d'identifiant, quand son message arrive par exemple : le précédent ne se montre plus, il n'est plus suivi. */
+function followSendings(
   threadId: string,
-  { sending: { sendingId, canArrive, queued } }: GuidedReviewView,
+  { sending, submission }: GuidedReviewView,
   reading: { requestedAt: number; refetch: () => void },
 ) {
-  followSending(threadId, sendingId, { canArrive, queued, ...reading });
+  for (const { sendingId, canArrive, queued } of submission === null ? [sending] : [sending, submission.sending])
+    followSending(threadId, sendingId, { canArrive, queued, ...reading });
 }
