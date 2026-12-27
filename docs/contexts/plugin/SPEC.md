@@ -6,7 +6,7 @@ Le plugin met en lumière dans bb le flux que mène le framework : il le montre 
 
 Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR, la lecture de la pile, la préparation des vérifications manuelles et l'envoi des reviews. Le framework fonctionne sans le plugin comme dans Claude Code.
 
-Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread et le fichier d'état, et ne parle à l'agent que par des messages ordinaires du thread.
+Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread, le fichier d'état et, sur GitHub, les reviews que l'humain a fait poster, et ne parle à l'agent que par des messages ordinaires du thread.
 
 ## Grilling
 

@@ -45,6 +45,34 @@ export const REVIEW_EVENT_NAMES: Record<ReviewEvent, string> = {
   approve: "Approuver",
 };
 
+/** Pourquoi les reviews d'une couche ne se lisent pas : `gh` absent, `gh` non connecté, pas de réponse, pull request introuvable, ou tout autre échec. */
+export const readFailureSchema = z.enum(["ghMissing", "notConnected", "noAnswer", "pullRequestNotFound", "unknown"]);
+export type ReadFailure = z.infer<typeof readFailureSchema>;
+
+/** Ce qu'une lecture de GitHub rend pour des couches : le compte connecté et les reviews qui y sont postées, par n'importe qui, ou l'échec. */
+export const githubReadingSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("read"),
+    account: z.string(),
+    reviews: z.array(
+      z.object({
+        layer: z.number(),
+        /** `null` quand le compte n'existe plus. */
+        author: z.string().nullable(),
+        /** En millisecondes Unix, comme l'heure d'un message. */
+        postedAt: z.number(),
+        url: z.string(),
+        /** `dismissed` : révoquée, son événement est perdu. */
+        event: z.union([reviewEventSchema, z.literal("dismissed")]),
+      }),
+    ),
+    /** Les couches dont la pull request est introuvable. */
+    notFoundLayers: z.array(z.number()),
+  }),
+  z.object({ kind: z.literal("failed"), failure: readFailureSchema }),
+]);
+export type GithubReading = z.infer<typeof githubReadingSchema>;
+
 /** Une ligne d'un extrait. `number` est `null` quand l'extrait ne donne pas les numéros de ses lignes. */
 export interface DiffLine {
   kind: "added" | "removed" | "context";
