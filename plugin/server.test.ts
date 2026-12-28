@@ -1,30 +1,45 @@
 import { createFakePluginHost, makePluginAgentConfigurationContext, makeQueueEntry, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import type { GrillingView } from "./grilling/reader";
-import type { GuidedReviewView } from "./guided-review/reader";
+import type { GithubReading, GuidedReviewView } from "./guided-review/reader";
 import plugin, { finishedMessages } from "./server";
 
 // Des lignes du timeline de bb réduites à ce que le serveur en lit ; `sourceSeqStart` dit quand chacune commence.
-const human = (seq: number, text: string) => ({ kind: "conversation", role: "user", initiator: "user", messageSeq: seq, sourceSeqStart: seq, text });
-const agent = (seq: number, text: string) => ({ kind: "conversation", role: "assistant", messageSeq: seq, sourceSeqStart: seq, text });
+const human = (seq: number, text: string) => ({ kind: "conversation", role: "user", initiator: "user", messageSeq: seq, sourceSeqStart: seq, startedAt: seq, text });
+const agent = (seq: number, text: string) => ({ kind: "conversation", role: "assistant", messageSeq: seq, sourceSeqStart: seq, startedAt: seq, text });
 const tool = (seq: number) => ({ kind: "work", workKind: "tool", sourceSeqStart: seq });
 const delegation = (seq: number, childRows: Parameters<typeof finishedMessages>[0]) => ({ kind: "work", workKind: "delegation", sourceSeqStart: seq, childRows });
 
 /**
  * Un plugin chargé sur un hôte factice, et son thread `t` : claude-code et arrêté, sauf ce que dit `thread`, avec `rows` pour
- * timeline, sans métadonnées ni fichier d'état. `threads` et `files` remplacent ou ajoutent des appels du SDK.
+ * timeline, sans métadonnées ni fichier d'état. `threads` et `files` remplacent ou ajoutent des appels du SDK ;
+ * `readReviews` répond à la place de l'entrée hôte.
  */
-async function load({ thread = {}, rows = [], threads = {}, files = {} }: { thread?: object; rows?: unknown[]; threads?: object; files?: object }) {
+async function load({
+  thread = {},
+  rows = [],
+  threads = {},
+  files = {},
+  readReviews,
+}: {
+  thread?: object;
+  rows?: unknown[];
+  threads?: object;
+  files?: object;
+  readReviews?: () => Promise<GithubReading>;
+}) {
   const { bb, harness } = createFakePluginHost({
+    experimental_callHostRpc: readReviews,
     sdk: {
       threads: {
-        get: async () => ({ id: "t", providerId: "claude-code", status: "idle", ...thread }),
+        get: async () => ({ id: "t", providerId: "claude-code", status: "idle", environmentId: "env", ...thread }),
         timeline: async () => ({ rows, timelinePage: { olderCursor: null } }),
         getPluginMetadata: async () => null,
         ...threads,
       },
       files,
+      environments: { get: async () => ({ hostId: "h", path: "/depot" }) },
     },
   });
   await plugin(bb);
@@ -186,16 +201,98 @@ describe("revue guidée", () => {
   });
 });
 
+describe("reviews postées", () => {
+  const shown = "🔎 **E1** - **Titre** : point libre · #7\n\n**Enjeu** : x\n\n➡️ ok\n\n---\n\n📤 **#7** - **Commenter**\n\n**Message** : Relu.";
+  const posted: GithubReading = { kind: "read", account: "moi", reviews: [{ layer: 7, author: "moi", postedAt: 30, url: "u", event: "comment" }], notFoundLayers: [] };
+
+  /** Un thread qui a montré la soumission, dont l'entrée hôte répond par `readReviews`. */
+  async function loaded(readReviews: () => Promise<GithubReading>, thread = {}, threads = {}) {
+    const rows = [agent(10, shown)];
+    const harness = await load({ rows, thread, threads: { ...inMemoryMetadata(), ...threads }, files: { read: async () => Promise.reject(new Error("absent")) }, readReviews });
+    const stop = (event: "thread.idle" | "thread.failed" = "thread.idle") => harness.emitThreadEvent(event, { thread: { id: "t" } } as never);
+    const submission = async () => ((await harness.callRpc("getGuidedReview", { threadId: "t" })) as GuidedReviewView).submission!;
+    return { rows, harness, stop, submission };
+  }
+
+  it.each(["thread.idle", "thread.failed"] as const)("se lisent sur la machine et dans le répertoire du thread à %s, une seule fois", async (event) => {
+    const { rows, harness, stop, submission } = await loaded(async () => posted);
+    await stop(event);
+    expect(harness.experimental_hostRpcCalls).toEqual([]);
+
+    rows.push(human(20, "approuve") as never);
+    await stop(event);
+    await stop(event);
+
+    expect(harness.experimental_hostRpcCalls).toHaveLength(1);
+    expect(harness.experimental_hostRpcCalls[0]).toMatchObject({ method: "readReviews", input: { cwd: "/depot", layers: [7] }, hostId: "h" });
+    expect((await submission()).layerReviews[0]!.posting).toEqual({ kind: "posted", event: "comment", url: "u" });
+    expect(harness.realtimeSignals.at(-1)).toEqual({ channel: VIEW_CHANGED, payload: { threadId: "t" } });
+  });
+
+  it("sont en attente pendant la lecture", async () => {
+    let answer = (_: GithubReading) => {};
+    const { rows, harness, stop, submission } = await loaded(() => new Promise((resolve) => (answer = resolve)));
+    rows.push(human(20, "approuve") as never);
+    const stopped = stop();
+    while (harness.experimental_hostRpcCalls.length === 0) await new Promise((resolve) => setTimeout(resolve));
+
+    expect((await submission()).state).toEqual({ kind: "replying" });
+    answer(posted);
+    await stopped;
+    expect((await submission()).postedCount).toBe(1);
+  });
+
+  it("se lisent l'une après l'autre quand l'agent s'arrête deux fois, et restent attendues jusqu'à la dernière", async () => {
+    const answers: ((reading: GithubReading) => void)[] = [];
+    const { rows, stop, submission } = await loaded(() => new Promise((resolve) => void answers.push(resolve)));
+    const readingStarted = async (count: number) => {
+      while (answers.length < count) await new Promise((resolve) => setTimeout(resolve));
+    };
+    rows.push(human(20, "approuve") as never);
+    const first = stop();
+    await readingStarted(1);
+    rows.push(human(40, "continue") as never);
+    const second = stop();
+    answers[0]!({ kind: "read", account: "moi", reviews: [], notFoundLayers: [] });
+    await first;
+    await readingStarted(2);
+
+    expect((await submission()).state).toEqual({ kind: "replying" });
+    answers[1]!(posted);
+    await second;
+    expect(await submission()).toMatchObject({ postedCount: 1, lineHidden: false });
+  });
+
+  it("préviennent l'app quand elles ne peuvent pas être notées, sans rien dire à poster", async () => {
+    const { rows, harness, stop, submission } = await loaded(async () => posted, {}, { updatePluginMetadata: async () => Promise.reject(new Error("trop gros")) });
+    rows.push(human(20, "approuve") as never);
+    await stop();
+
+    expect(harness.realtimeSignals).toHaveLength(2);
+    expect(await submission()).toMatchObject({ state: { kind: "unread", failure: "notRead" }, toPostCount: 0 });
+  });
+
+  it.each([
+    ["l'hôte ne répond pas", {}],
+    ["le thread n'a pas d'environnement", { environmentId: null }],
+  ])("ne se disent pas à poster quand %s", async (_, thread) => {
+    const { rows, stop, submission } = await loaded(async () => Promise.reject(new Error("hors ligne")), thread);
+    rows.push(human(20, "approuve") as never);
+    await stop();
+
+    expect(await submission()).toMatchObject({ state: { kind: "unread", failure: "unknown" }, toPostCount: 0 });
+  });
+});
+
 describe("fin du grilling", () => {
-  /** Le plugin d'un thread qui a posé Q1 et dont le fichier d'état porte ce `finishedAfter`, avec les écritures de métadonnées reçues et les lectures du timeline. */
+  /** Le plugin d'un thread qui a posé Q1 et dont le fichier d'état porte ce `finishedAfter`, avec les écritures de métadonnées reçues. */
   async function loaded(finishedAfter: number | null = 1) {
     const rows = [human(1, "/grilling"), agent(2, "❓ **Q1** - **Ordre** : on grille ?\n➡️ Oui."), human(3, "Q1 : oui"), agent(4, "C'est tout.")];
     const metadata: Record<string, unknown> = {};
     const writes: unknown[] = [];
-    const timeline = vi.fn(async () => ({ rows, timelinePage: { olderCursor: null } }));
     const harness = await load({
+      rows,
       threads: {
-        timeline,
         getPluginMetadata: async () => ({ ...metadata }),
         updatePluginMetadata: async ({ set = {} }: { set?: Record<string, unknown> }) => {
           writes.push(set);
@@ -208,7 +305,7 @@ describe("fin du grilling", () => {
     const stop = (event: "thread.idle" | "thread.failed" = "thread.idle") =>
       harness.emitThreadEvent(event, { thread: { id: "t", providerId: "claude-code" } } as never);
     const line = async () => (await viewIn(harness)).grillingLine;
-    return { rows, writes, timeline, stop, line };
+    return { rows, writes, stop, line };
   }
 
   it("est notée une seule fois, quand l'agent s'arrête, et la ligne disparaît au message suivant de l'humain", async () => {
@@ -233,12 +330,11 @@ describe("fin du grilling", () => {
     expect(writes).toHaveLength(1);
   });
 
-  it("ne fait pas lire le thread quand l'agent s'arrête sans l'avoir signalée", async () => {
-    const { writes, timeline, stop } = await loaded(null);
+  it("n'est pas notée quand l'agent s'arrête sans l'avoir signalée", async () => {
+    const { writes, stop } = await loaded(null);
 
     await stop();
 
-    expect(timeline).not.toHaveBeenCalled();
     expect(writes).toEqual([]);
   });
 });

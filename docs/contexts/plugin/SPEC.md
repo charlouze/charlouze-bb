@@ -6,7 +6,7 @@ Le plugin met en lumière dans bb le flux que mène le framework : il le montre 
 
 Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR, la lecture de la pile, la préparation des vérifications manuelles et l'envoi des reviews. Le framework fonctionne sans le plugin comme dans Claude Code.
 
-Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread et le fichier d'état, et ne parle à l'agent que par des messages ordinaires du thread.
+Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread, le fichier d'état et, sur GitHub, les reviews que l'humain a fait poster, et ne parle à l'agent que par des messages ordinaires du thread.
 
 ## Grilling
 
@@ -156,11 +156,23 @@ Un seul geste passe à « Approuver » toutes les couches dont la review ne port
 
 L'événement choisi est conservé jusqu'à l'envoi. Il est perdu quand l'agent montre de nouveau la couche.
 
+L'humain fait poster toutes les couches pas encore postées par un seul message ordinaire, de la plus basse à la plus haute : `Poste les reviews : #<PR> <événement> · #<PR> <événement>`. Le plugin ne poste rien lui-même.
+
+Une fois que l'agent a fini de répondre à un message de l'humain qui suit la soumission, le plugin montre pour chaque couche si sa review est postée, avec son événement et son lien. La review d'une couche est la première que le compte GitHub de l'humain y a postée depuis que l'agent a montré cette couche.
+
+Une review postée garde l'événement et le lien montrés, même si GitHub la révoque ensuite. Une review déjà révoquée quand le plugin la lit se montre postée, avec son lien et sans événement.
+
+Quand GitHub ne se lit pas, le plugin le dit et renvoie au thread.
+
 ### Emplacement et ligne de la revue
 
 L'humain juge les éléments et fait poster la soumission au-dessus du composer ou, quand le panneau couvre le thread, dans l'onglet Revue. L'onglet Revue n'existe que dans ce cas, à partir du premier élément.
 
+Dès le premier élément, la ligne de la revue dit où elle en est : combien d'éléments qui attendent un verdict en ont un, envoyé ou non ; puis combien de reviews sont à poster ; puis combien sont postées. Elle mène à la revue.
+
 Un nouvel élément ou une soumission n'ouvre rien de lui-même : l'humain choisit quand il y répond.
+
+Une fois toutes les reviews postées, la ligne de la revue disparaît au message suivant de l'humain. Un nouvel élément la fait revenir.
 
 Quand le panneau couvre le thread, il se ferme une fois les verdicts envoyés depuis l'onglet Revue. Les autres envois le laissent ouvert.
 

@@ -7,7 +7,7 @@ import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import { readGrilling, unsentAnswerPatch } from "./grilling/reader";
-import { readGuidedReview, reviewEventsPatch, unsentVerdictsPatch, verdictTextPatch, type VerdictTextKind } from "./guided-review/reader";
+import { postedReviewsPatch, readGuidedReview, reviewEventsPatch, unsentVerdictsPatch, verdictTextPatch, type VerdictTextKind } from "./guided-review/reader";
 import { OVER_THREAD_QUERY } from "./panel";
 import type { MetadataPatch, ThreadMessage } from "./thread";
 
@@ -50,8 +50,8 @@ afterEach(() => {
   mediaListeners = [];
 });
 
-const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
-const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
+const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text, startedAt: 0 });
+const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text, startedAt: 0 });
 const fixture = (path: string) => readFileSync(`${import.meta.dirname}/${path}`, "utf8");
 const presentation = agent("666", fixture("guided-review/fixtures/review-thr_qntpmg6yb9-02.assistant.txt"));
 const checks = agent("700", fixture("guided-review/fixtures/review-synthetique-verifications.assistant.txt"));
@@ -68,6 +68,8 @@ function serverOf(messages: ThreadMessage[], activity: Activity = {}) {
   };
   return {
     metadata,
+    /** Ce que stocke l'arrêt de l'agent, une fois GitHub lu. */
+    readReviews: (reading: Parameters<typeof postedReviewsPatch>[1]) => patch(postedReviewsPatch({ messages, metadata }, reading)),
     getView: () => readGrilling({ messages, metadata, ...activity }),
     getGuidedReview: () => readGuidedReview({ messages, metadata, ...activity }),
     saveVerdicts: ({ verdicts }: { verdicts: Parameters<typeof unsentVerdictsPatch>[0] }) => patch(unsentVerdictsPatch(verdicts)),
@@ -79,7 +81,7 @@ function serverOf(messages: ThreadMessage[], activity: Activity = {}) {
 type Server = ReturnType<typeof serverOf>;
 type ComposerOptions = NonNullable<Parameters<typeof renderSlot>[2]>["composer"];
 const render = (component: unknown, source: ThreadMessage[] | Server, props = {}, composer?: ComposerOptions) => {
-  const { metadata: _, ...rpc } = Array.isArray(source) ? serverOf(source) : source;
+  const { metadata: _, readReviews: __, ...rpc } = Array.isArray(source) ? serverOf(source) : source;
   return renderSlot(component as never, props as never, {
     rpc: rpc as never,
     composer,
@@ -762,9 +764,80 @@ describe.each([
 
     messages.push(human("800", "Poste les reviews : #222 Demander des changements · #223 Commenter"));
     await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
-    await waitFor(() => expect(slot.queryByRole("list", { name: "Soumission" })).toBeNull());
-    expect(slot.queryByText(/^Soumission/)).toBeNull();
+    await waitFor(() => expect(slot.queryByRole("button", { name: "Envoi en cours…" })).toBeNull());
+    expect(slot.getAllByText("en cours")).toHaveLength(8);
+    expect(slot.getAllByText("Envoi des reviews en cours…").length).toBeGreaterThan(0);
+    expect(slot.queryByRole("button", { name: /^Poster/ })).toBeNull();
     expect(slot.inspection.experimental_panelCalls).toEqual([]);
+  });
+
+  const reviewOf = (layer: number, event: "comment" | "requestChanges" | "approve" | "dismissed") =>
+    ({ layer, author: "moi", postedAt: 1, url: `https://github.com/r/${layer}`, event }) as const;
+  /** La soumission une fois l'agent arrêté, après cette lecture de GitHub. */
+  async function openAfterPosting(reading: Parameters<Server["readReviews"]>[0]) {
+    const messages = [presentation, realSubmission, human("800", "approuve")];
+    const server = serverOf(messages);
+    server.readReviews(reading);
+    setWidth(device);
+    const slot = renderSubmission(server);
+    if (device === "desktop") fireEvent.click(await slot.findByRole("button", { name: "Voir" }));
+    await slot.findByRole("list", { name: "Soumission" });
+    return slot;
+  }
+
+  it("montre le lien des reviews postées après un arrêt, et ne fait poster que celles qui restent", async () => {
+    const reviews = [reviewOf(222, "requestChanges"), reviewOf(223, "comment"), reviewOf(225, "approve"), reviewOf(226, "dismissed"), reviewOf(227, "comment"), reviewOf(228, "comment")];
+    const slot = await openAfterPosting({ kind: "read", account: "moi", reviews, notFoundLayers: [] });
+
+    expect(slot.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+      ["changements demandés ↗", "https://github.com/r/222"],
+      ["commentée ↗", "https://github.com/r/223"],
+      ["approuvée ↗", "https://github.com/r/225"],
+      ["postée ↗", "https://github.com/r/226"],
+      ["commentée ↗", "https://github.com/r/227"],
+      ["commentée ↗", "https://github.com/r/228"],
+    ]);
+    expect(slot.getAllByText("pas encore postée")).toHaveLength(2);
+    expect(slot.getAllByText("6 postées sur 8").length).toBeGreaterThan(0);
+
+    fireEvent.click(slot.getByRole("button", { name: device === "phone" ? "Poster les 2" : "Poster les 2 reviews" }));
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+  });
+
+  it("dit que GitHub ne se lit pas, sans rien annoncer à poster, et renvoie au fil", async () => {
+    const slot = await openAfterPosting({ kind: "failed", failure: "ghMissing" });
+
+    expect(slot.getByRole("alert").textContent).toBe("GitHub ne se lit pas : gh n'est pas installé sur la machine du thread. Regarde dans le fil ce qui est posté.");
+    expect(slot.getAllByText("état inconnu")).toHaveLength(8);
+    expect(slot.queryByText("Rien n'est encore posté")).toBeNull();
+    expect(slot.queryByRole("button", { name: /^Poster/ })).toBeNull();
+    if (device === "desktop") return;
+    fireEvent.click(slot.getByRole("button", { name: "Voir le fil" }));
+    expect(slot.inspection.experimental_panelCalls).toMatchObject([{ method: "close" }]);
+  });
+
+  it("ne fait rien poster pendant que l'agent répond, même quand il a déjà montré de nouveau une couche", async () => {
+    setWidth(device);
+    const shown = (layer: number) => agent(`9${layer}`, `📤 **#${layer}** - **Commenter**\n\n**Message** : Relu.`);
+    const messages = [presentation, shown(5), shown(6), human("960", "Reformule le message de #5"), { ...shown(5), id: "970" }];
+    const slot = renderSubmission(serverOf(messages, { agentWorking: true }));
+    if (device === "desktop") {
+      await slot.findByText("L'agent répond…");
+      fireEvent.click(slot.getByRole("button", { name: "Voir" }));
+    }
+    await slot.findByRole("list", { name: "Soumission" });
+
+    expect(slot.getAllByText("L'agent répond…").length).toBeGreaterThan(0);
+    expect(slot.queryByText("Rien n'est encore posté")).toBeNull();
+    expect(slot.queryByRole("button", { name: /^Poster/ })).toBeNull();
+  });
+
+  it("dit ce qui reste à poster et ce qui ne se lit pas quand une seule pull request est introuvable", async () => {
+    const slot = await openAfterPosting({ kind: "read", account: "moi", reviews: [reviewOf(223, "comment")], notFoundLayers: [222] });
+
+    expect(slot.getByRole("alert").textContent).toBe("Une pull request est introuvable sur GitHub. Regarde dans le fil ce qui est posté.");
+    expect((slot.getByRole("button", { name: /^Poster les 6/ }) as HTMLButtonElement).disabled).toBe(false);
+    if (device === "desktop") expect(slot.getByText("6 reviews à poster · 1 postée · 1 d'état inconnu")).toBeTruthy();
   });
 
   it("ne fait pas poster sous l'événement remplacé tant que la vue n'a pas été relue avec le nouveau", async () => {
@@ -804,6 +877,53 @@ describe.each([
 });
 
 describe("ligne de la revue, une fois la soumission montrée", () => {
+  it("dit combien de reviews sont postées, disparaît au message suivant de l'humain, et revient avec un nouvel élément", async () => {
+    const messages = [presentation, submission, human("910", "approuve")];
+    const server = serverOf(messages);
+    server.readReviews({ kind: "read", account: "moi", reviews: [{ layer: 222, author: "moi", postedAt: 1, url: "u", event: "comment" }], notFoundLayers: [] });
+    const slot = renderLine(server);
+    await slot.findByText("1 review postée");
+    expect(slot.getByRole("button", { name: "Voir" })).toBeTruthy();
+
+    messages.push(human("920", "Merci"));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await waitFor(() => expect(slot.queryByRole("button")).toBeNull());
+
+    messages.push(agent("930", proposedOk("E99")));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await slot.findByText("Revue · 0 verdict sur 1");
+  });
+
+  it("ne dit plus que l'envoi a échoué une fois toutes les reviews postées après un « approuve » écrit dans le composer, même quand l'agent montre une couche de nouveau", async () => {
+    const messages = [presentation, submission];
+    const server = serverOf(messages);
+    const slot = renderLine(server, { submittingBlockedReason: "Hors ligne" });
+    fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
+    fireEvent.click(slot.getByRole("button", { name: "Poster la review" }));
+    await slot.findByRole("alert");
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+    expect(slot.getByRole("alert").textContent).toBe("L'envoi a échoué");
+
+    messages.push(human("910", "approuve"));
+    server.readReviews({ kind: "read", account: "moi", reviews: [{ layer: 222, author: "moi", postedAt: 1, url: "u", event: "comment" }], notFoundLayers: [] });
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+
+    await slot.findByText("1 review postée");
+    expect(slot.queryByRole("alert")).toBeNull();
+
+    messages.push(human("920", "Reprends le message de #222"), { ...submission, id: "930" });
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await slot.findByText("Soumission à poster · 1 review");
+    expect(slot.queryByRole("alert")).toBeNull();
+  });
+
+  it("dit que l'état des reviews est inconnu quand GitHub ne se lit pas", async () => {
+    const server = serverOf([presentation, submission, human("910", "approuve")]);
+    server.readReviews({ kind: "failed", failure: "noAnswer" });
+
+    await renderLine(server).findByText("Reviews postées : état inconnu");
+  });
+
   it("dit combien de reviews sont à poster, puis que l'envoi est en cours", async () => {
     const activity: Activity = {};
     const slot = renderLine(serverOf([presentation, submission], activity));

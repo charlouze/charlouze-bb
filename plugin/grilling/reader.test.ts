@@ -17,8 +17,8 @@ const fixture = (name: string) =>
 const ghj1 = fixture("series-thr_ghjixak8c6-1.assistant.txt");
 const ghj2 = fixture("series-thr_ghjixak8c6-2.assistant.txt");
 
-const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
-const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
+const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text, startedAt: 0 });
+const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text, startedAt: 0 });
 /** Les métadonnées où chaque série a ces réponses non envoyées, par clé de question. */
 const stored = (bySeries: Record<string, Record<string, unknown>>) =>
   Object.fromEntries(

@@ -3,11 +3,15 @@ import { describe, expect, it } from "vitest";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 import {
   composeExchange,
+  layersToRead,
+  postedReviewsPatch,
   readGuidedReview,
   reviewEventsPatch,
   unsentVerdictsPatch,
   verdictTextPatch,
   type FullItem,
+  type GithubReading,
+  type GuidedReviewInput,
   type GuidedReviewView,
   type ReviewEvent,
   type ReviewItem,
@@ -18,7 +22,7 @@ import {
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 /** Un thread : `agent:` ou `human:` devant chaque message. */
 const thread = (...messages: [author: "agent" | "human", text: string][]) =>
-  messages.map(([author, text], index): ThreadMessage => ({ id: String(index + 1), author, text }));
+  messages.map(([author, text], index): ThreadMessage => ({ id: String(index + 1), author, text, startedAt: (index + 1) * 1000 }));
 const read = (...messages: Parameters<typeof thread>) => readGuidedReview({ messages: thread(...messages) });
 
 const keys = (items: { key: string }[]) => items.map(({ key }) => key);
@@ -763,9 +767,14 @@ describe("soumission", () => {
   function submissionOf(...sections: string[]) {
     const review = [["agent", full("E1")], ["human", "E1 : oui"], ["agent", sections.join("\n\n")]] as Parameters<typeof thread>;
     const metadata: Record<string, unknown> = {};
-    const submission = () => readGuidedReview({ messages: thread(...review), metadata }).submission;
+    const input = () => ({ messages: thread(...review), metadata });
+    const submission = (activity: Partial<GuidedReviewInput> = {}) => readGuidedReview({ ...input(), ...activity }).submission;
     return {
       submission,
+      toRead: () => layersToRead(input()),
+      /** Stocke ce que rend une lecture de GitHub, à l'arrêt de l'agent. */
+      read: (reading: GithubReading) => void Object.assign(metadata, postedReviewsPatch(input(), reading).set),
+      postings: (activity: Partial<GuidedReviewInput> = {}) => submission(activity)?.layerReviews.map(({ layer, posting }) => [layer, posting.kind]),
       say: (...more: Parameters<typeof thread>) => void review.push(...more),
       choose: (events: Record<number, ReviewEvent>) => {
         const chosen = submission()!.layerReviews.filter(({ layer }) => layer in events);
@@ -865,17 +874,13 @@ describe("soumission", () => {
     expect([first, second, last]).toEqual(["Un.\n\nDeux.", "Un.\n\n- Deux.", "Un."]);
   });
 
-  it("part avec le message qui fait poster, et ne revient qu'avec les couches montrées de nouveau", () => {
+  it("suit son envoi jusqu'à ce que le message qui fait poster arrive, et lui seul", () => {
     const review = submissionOf(section(1), section(2));
-    const { sendingId } = review.submission()!.sending;
+    const { sendingId, message } = review.submission()!.sending;
     review.say(["human", "approuve"]);
-    expect(review.submission()!.layerReviews).toHaveLength(2);
+    expect(review.submission()!.sending.sendingId).toBe(sendingId);
 
-    review.say(["human", review.message()!]);
-    expect(review.submission()).toBeNull();
-
-    review.say(["agent", section(2)]);
-    expect(review.events()).toEqual([[2, "comment"]]);
+    review.say(["human", message!]);
     expect(review.submission()!.sending.sendingId).not.toBe(sendingId);
   });
 
@@ -889,11 +894,161 @@ describe("soumission", () => {
     expect(review.submission()!.sending.sendingId).not.toBe(sendingId);
   });
 
-  it("garde l'ordre des couches quand elles reviennent, après l'envoi, dans un autre", () => {
-    const review = submissionOf(section(1), section(2), section(3));
-    review.say(["human", review.message()!], ["agent", section(3)], ["agent", section(1)]);
+  describe("une fois l'humain passé après elle", () => {
+    // Un message par seconde : la soumission est le troisième, l'accord de l'humain le quatrième.
+    const by = (author: string | null, layer: number, second: number, event: ReviewEvent | "dismissed" = "comment") => ({
+      layer,
+      author,
+      postedAt: second * 1000,
+      event,
+      url: `https://github.com/r/${layer}/${second}`,
+    });
+    const reading = (...reviews: ReturnType<typeof by>[]): GithubReading => ({ kind: "read", account: "moi", reviews, notFoundLayers: [] });
 
-    expect(review.message()).toBe("Poste les reviews : #1 Commenter · #3 Commenter");
+    it("ne se lit sur GitHub qu'après un message de l'humain, pour les couches pas encore postées", () => {
+      const review = submissionOf(section(1), section(2));
+      expect(review.toRead()).toBeNull();
+
+      review.say(["human", "approuve"], ["agent", "Je poste."]);
+      expect(review.toRead()).toEqual([1, 2]);
+      review.read(reading(by("moi", 1, 5)));
+      expect(review.toRead()).toEqual([2]);
+      review.read(reading(by("moi", 2, 5)));
+      expect(review.toRead()).toBeNull();
+      expect(layersToRead({ messages: thread(["agent", section(1)], ["human", "ok"]) })).toBeNull();
+    });
+
+    it("garde pour chaque couche la première review de l'humain depuis sa section", () => {
+      const review = submissionOf(section(1), section(2));
+      review.say(["human", "approuve"]);
+      review.read(reading(by("moi", 1, 9, "approve"), by("moi", 1, 2), by("agent", 1, 5), by("moi", 1, 6, "requestChanges"), by(null, 2, 6), by("moi", 2, 2)));
+
+      expect(review.submission()!.layerReviews.map(({ posting }) => posting)).toEqual([
+        { kind: "posted", event: "requestChanges", url: "https://github.com/r/1/6" },
+        { kind: "toPost" },
+      ]);
+    });
+
+    it("montre postée, avec son lien et sans événement, une review déjà révoquée à la lecture", () => {
+      const review = submissionOf(section(1));
+      review.say(["human", "approuve"]);
+      review.read(reading(by("moi", 1, 5, "dismissed")));
+
+      expect(review.submission()!.layerReviews[0]!.posting).toEqual({ kind: "posted", event: null, url: "https://github.com/r/1/5" });
+    });
+
+    it("attend la lecture pendant que l'agent répond, puis pendant qu'elle a lieu", () => {
+      const review = submissionOf(section(1));
+      review.say(["human", "approuve"]);
+      for (const activity of [{ agentWorking: true }, { readingReviews: true }]) {
+        expect(review.submission(activity)).toMatchObject({ state: { kind: "replying" }, sending: { message: null } });
+        expect(review.postings(activity)).toEqual([[1, "awaited"]]);
+      }
+      review.say(["human", "Poste les reviews : #1 Commenter"]);
+      expect(review.submission({ agentWorking: true })!.state).toEqual({ kind: "posting" });
+
+      review.read(reading());
+      expect(review.submission({ agentWorking: true })).toMatchObject({ state: { kind: "toPost" }, toPostCount: 1 });
+    });
+
+    it("ne la dit pas à poster quand GitHub n'est pas lu depuis le dernier message de l'humain", () => {
+      const review = submissionOf(section(1));
+      review.say(["human", review.message()!], ["agent", "Postée."]);
+      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "notRead" }, toPostCount: 0, sending: { message: null } });
+
+      review.read(reading());
+      expect(review.submission()).toMatchObject({ state: { kind: "toPost" }, toPostCount: 1 });
+      review.say(["human", "continue"]);
+      expect(review.submission()!.state).toEqual({ kind: "unread", failure: "notRead" });
+    });
+
+    it("ne fait poster après un arrêt que les couches qui restent, avec leur événement choisi", () => {
+      const review = submissionOf(section(1), section(2, "Commenter", request), section(3));
+      review.choose({ 3: "approve" });
+      review.say(["human", review.message()!], ["agent", "Je m'arrête à #2."]);
+      review.read(reading(by("moi", 1, 5)));
+
+      expect(review.message()).toBe("Poste les reviews : #2 Commenter · #3 Approuver");
+      expect(review.submission()).toMatchObject({ state: { kind: "partlyPosted" }, postedCount: 1, toPostCount: 2, lineHidden: false });
+    });
+
+    it("ne dit pas à poster une couche qui ne se lit pas, jusqu'à la lecture suivante", () => {
+      const review = submissionOf(section(1), section(2));
+      review.say(["human", "approuve"]);
+      review.read({ kind: "failed", failure: "notConnected" });
+      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "notConnected" }, toPostCount: 0, postedCount: 0, sending: { message: null } });
+
+      review.read({ ...reading(by("moi", 1, 5)), notFoundLayers: [2] } as GithubReading);
+      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "pullRequestNotFound" }, postedCount: 1 });
+      review.read(reading());
+      expect(review.submission()).toMatchObject({ state: { kind: "partlyPosted" }, toPostCount: 1 });
+    });
+
+    it("ne fait rien poster tant qu'une couche reste à lire, même quand l'agent en a montré une autre de nouveau", () => {
+      const review = submissionOf(section(5), section(6));
+      review.say(["human", "Reformule le message de #5"], ["agent", section(5)]);
+
+      expect(review.postings({ agentWorking: true })).toEqual([[5, "toPost"], [6, "awaited"]]);
+      expect(review.submission({ agentWorking: true })).toMatchObject({ state: { kind: "replying" }, sending: { message: null } });
+      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "notRead" }, toPostCount: 1, sending: { message: null } });
+
+      review.read(reading());
+      expect(review.submission()!.state).toEqual({ kind: "toPost" });
+      expect(review.message()).toBe("Poste les reviews : #5 Commenter · #6 Commenter");
+    });
+
+    it("fait poster les couches lues quand la pull request d'une autre est introuvable", () => {
+      const review = submissionOf(section(1), section(2));
+      review.say(["human", "continue"]);
+      review.read({ ...reading(), notFoundLayers: [2] } as GithubReading);
+
+      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "pullRequestNotFound" }, toPostCount: 1, postedCount: 0 });
+      expect(review.message()).toBe("Poste les reviews : #1 Commenter");
+    });
+
+    it("remet à poster, à sa place, une couche montrée de nouveau après son envoi", () => {
+      const review = submissionOf(section(1), section(2));
+      review.say(["human", review.message()!]);
+      review.read(reading(by("moi", 1, 5), by("moi", 2, 5)));
+      review.say(["agent", section(1)]);
+
+      expect(review.postings()).toEqual([[1, "toPost"], [2, "posted"]]);
+      expect(review.message()).toBe("Poste les reviews : #1 Commenter");
+    });
+
+    it("est finie au message qui suit la dernière review postée, puis laisse la place à une autre revue", () => {
+      const review = submissionOf(section(1), section(2));
+      review.say(["human", "approuve"], ["agent", "Postées."]);
+      review.read(reading(by("moi", 1, 5), by("moi", 2, 5)));
+      expect(review.submission()).toMatchObject({ state: { kind: "posted" }, postedCount: 2, lineHidden: false });
+
+      review.say(["human", "Merci"]);
+      expect(review.submission()!.lineHidden).toBe(true);
+
+      review.say(["agent", full("E1")]);
+      expect(review.submission()).toBeNull();
+      review.say(["human", "E1 : oui"], ["agent", `${section(2)}\n\n${section(3)}`]);
+      expect(review.postings()).toEqual([[2, "toPost"], [3, "toPost"]]);
+
+      review.say(["human", "approuve"]);
+      review.read(reading(by("moi", 1, 5), by("moi", 2, 5), by("moi", 2, 12)));
+      expect(review.postings()).toEqual([[2, "posted"], [3, "toPost"]]);
+    });
+
+    it("garde les couches qui restent quand un élément revient avant qu'elles soient toutes postées", () => {
+      const review = submissionOf(section(1), section(2));
+      review.say(["human", "approuve"]);
+      review.read(reading(by("moi", 1, 5)));
+      review.say(["agent", full("E1")], ["human", "E1 : oui"], ["agent", section(2)]);
+
+      expect(review.postings()).toEqual([[1, "posted"], [2, "toPost"]]);
+    });
+
+    it("ignore une review stockée sous une forme inconnue", () => {
+      const messages = thread(["agent", `${full("E1")}\n\n${section(1)}`], ["human", "approuve"]);
+      const metadata = { "postedReview/1/1": { url: 3 }, reviewsReading: "x" };
+      expect(readGuidedReview({ messages, metadata }).submission!.layerReviews[0]!.posting).toEqual({ kind: "unread", failure: "notRead" });
+    });
   });
 
   it.each([
@@ -991,7 +1146,7 @@ describe("échanges sur un élément", () => {
     expect(detailsOf("E12", { queuedMessages: [message] })).toMatchObject({ queued: true, canArrive: true, sendingId });
     expect(detailsOf("E12", { agentWorking: true })).toMatchObject({ queued: false, canArrive: true });
 
-    messages.push({ id: "9", author: "human", text: message });
+    messages.push({ id: "9", author: "human", text: message, startedAt: 0 });
     expect(detailsOf("E12", {}).sendingId).not.toBe(sendingId);
   });
 });

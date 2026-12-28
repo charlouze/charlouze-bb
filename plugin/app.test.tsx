@@ -67,8 +67,8 @@ afterEach(() => {
 });
 
 // Le câblage de la liste, de la bannière et de l'onglet sur la vue du lecteur ; les règles elles-mêmes sont couvertes par ses tests.
-const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text });
-const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text });
+const agent = (id: string, text: string): ThreadMessage => ({ id, author: "agent", text, startedAt: 0 });
+const human = (id: string, text: string): ThreadMessage => ({ id, author: "human", text, startedAt: 0 });
 const fixture = (name: string) => readFileSync(`${import.meta.dirname}/grilling/fixtures/${name}`, "utf8");
 // La série Q17 à Q19, sans choix, posée dans le message 816.
 const thread = [agent("816", fixture("series-3.assistant.txt"))];

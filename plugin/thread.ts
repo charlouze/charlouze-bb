@@ -5,6 +5,8 @@ export interface ThreadMessage {
   id: string;
   author: "human" | "agent";
   text: string;
+  /** Quand son auteur a commencé à l'écrire, en millisecondes Unix. */
+  startedAt: number;
 }
 
 /** Un changement des métadonnées du plugin pour un thread : `set` fusionne, `remove` efface. */
