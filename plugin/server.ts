@@ -21,9 +21,10 @@ import {
 } from "./grilling/reader";
 import {
   readGuidedReview,
-  changeRequestTextPatch,
   unsentVerdictSchema,
   unsentVerdictsPatch,
+  verdictTextKindSchema,
+  verdictTextPatch,
   type GuidedReviewInput,
   type GuidedReviewView,
 } from "./guided-review/reader";
@@ -61,7 +62,7 @@ ${stateFileSchemaText}
 const threadInput = z.object({ threadId: z.string().min(1) }).strict();
 const questionInput = threadInput.extend({ seriesId: z.string().min(1), number: z.number().int().positive() }).strict();
 /** Un élément de la revue, et le message auquel répond ce qui s'enregistre. */
-const itemInput = z.object({ key: z.string().regex(/^E\d+$/), messageId: z.string().min(1) });
+const itemInput = z.object({ key: z.string().regex(/^[EV]\d+$/), messageId: z.string().min(1) });
 
 // Une vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
 const viewOutput = z.custom<GrillingView>(() => true);
@@ -76,7 +77,7 @@ export const rpcContract = defineRpcContract({
     input: threadInput.extend({ verdicts: z.array(itemInput.extend({ verdict: unsentVerdictSchema }).strict()).min(1) }).strict(),
     output: z.null(),
   },
-  saveChangeRequestText: { input: threadInput.extend({ ...itemInput.shape, text: z.string() }).strict(), output: z.null() },
+  saveVerdictText: { input: threadInput.extend({ ...itemInput.shape, kind: verdictTextKindSchema, text: z.string() }).strict(), output: z.null() },
 });
 
 interface ConversationRow {
@@ -233,7 +234,7 @@ export default async function plugin(bb: BbPluginApi) {
     saveAnswer: ({ threadId, seriesId, number, answer }) => patchMetadata(threadId, unsentAnswerPatch(seriesId, number, answer)),
     saveUnvalidatedText: ({ threadId, seriesId, number, text }) => patchMetadata(threadId, unvalidatedTextPatch(seriesId, number, text)),
     saveVerdicts: ({ threadId, verdicts }) => patchMetadata(threadId, unsentVerdictsPatch(verdicts)),
-    saveChangeRequestText: ({ threadId, key, messageId, text }) => patchMetadata(threadId, changeRequestTextPatch(key, messageId, text)),
+    saveVerdictText: ({ threadId, key, kind, messageId, text }) => patchMetadata(threadId, verdictTextPatch(key, kind, messageId, text)),
   });
 
   bb.agents.configure(() => ({ tools: [], skills: [], instructions: GRILLING_INSTRUCTIONS }));

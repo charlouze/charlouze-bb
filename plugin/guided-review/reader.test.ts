@@ -3,12 +3,13 @@ import { describe, expect, it } from "vitest";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 import {
   readGuidedReview,
-  changeRequestTextPatch,
   unsentVerdictsPatch,
+  verdictTextPatch,
   type FullItem,
   type GuidedReviewView,
   type ReviewItem,
   type UnsentVerdict,
+  type VerdictTextKind,
 } from "./reader";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -311,6 +312,9 @@ it("revient avec l'élément présenté après une soumission, et ne compte que 
 const adopted: UnsentVerdict = { kind: "adopted" };
 const ok: UnsentVerdict = { kind: "ok" };
 const request = (text: string): UnsentVerdict => ({ kind: "changeRequest", text });
+const passed: UnsentVerdict = { kind: "passed" };
+const failed = (text: string): UnsentVerdict => ({ kind: "failed", text });
+const postponed = (text = ""): UnsentVerdict => ({ kind: "postponed", text });
 const itemsOf = (view: GuidedReviewView): ReviewItem[] => [
   ...view.proposedChangeRequests,
   ...view.proposedOks,
@@ -334,9 +338,10 @@ function reviewOf(...first: Parameters<typeof thread>) {
     say: (...more: Parameters<typeof thread>) => void messages.push(...more),
     judge: (verdicts: Record<string, UnsentVerdict>) =>
       patch(unsentVerdictsPatch(Object.entries(verdicts).map(([key, verdict]) => ({ key, messageId: messageIdOf(key), verdict })))),
-    type: (key: string, text: string) => patch(changeRequestTextPatch(key, itemIn(view(), key).judging!.changeRequestTextMessageId, text)),
+    type: (key: string, text: string, kind: VerdictTextKind = "changeRequest") =>
+      patch(verdictTextPatch(key, kind, itemIn(view(), key).judging!.verdictTextMessageId, text)),
     unsent: (key: string) => itemIn(view(), key).unsentVerdict?.text ?? null,
-    changeRequestText: (key: string) => itemIn(view(), key).judging?.changeRequestText ?? null,
+    textOf: (key: string, kind: VerdictTextKind = "changeRequest") => itemIn(view(), key).judging?.verdictTexts[kind] ?? null,
   };
 }
 
@@ -402,13 +407,14 @@ describe("message des verdicts", () => {
     expect(review.view().reviewLine).toMatchObject({ verdictCount: 5, expectedCount: 5 });
   });
 
-  it("attend aussi le verdict d'une vérification manuelle, qui se tape dans le composer", () => {
+  it("attend aussi le verdict d'une vérification manuelle, qui part avec les autres", () => {
     const review = reviewOf(["agent", separated(full("E1"), full("V1", { verdict: "ok si ça marche" }))]);
     review.judge({ E1: adopted });
-
     expect(review.view().sending).toMatchObject({ message: null, missingCount: 1 });
     expect(review.view().firstOpened).toBe("V1");
-    expect(itemIn(review.view(), "V1").judging).toBeNull();
+
+    review.judge({ V1: failed("Rien ne\nse passe") });
+    expect(review.view().sending.message).toBe("E1 : oui\nV1 : Rien ne se passe");
   });
 
   it("n'adopte pas un verdict que l'agent ne propose pas", () => {
@@ -538,14 +544,14 @@ describe("verdict et texte non envoyés", () => {
     review.say(["human", "Où en es-tu ?"], ["agent", proposedRequest("E1")]);
 
     expect(review.unsent("E1")).toBe("Fais autrement");
-    expect(review.changeRequestText("E1")).toBe("Fais autrement, ou");
+    expect(review.textOf("E1")).toBe("Fais autrement, ou");
     review.type("E1", "");
-    expect(review.changeRequestText("E1")).toBe("Fais autrement");
+    expect(review.textOf("E1")).toBe("Fais autrement");
   });
 
   const lost = (review: ReturnType<typeof reviewOf>) => {
     expect(review.unsent("E1")).toBeNull();
-    expect(review.changeRequestText("E1") ?? "").toBe("");
+    expect(review.textOf("E1") ?? "").toBe("");
   };
   const judged = () => {
     const review = reviewOf(["agent", proposedRequest("E1")]);
@@ -556,7 +562,7 @@ describe("verdict et texte non envoyés", () => {
 
   const onlyUnsentVerdictLost = (review: ReturnType<typeof reviewOf>) => {
     expect(review.unsent("E1")).toBeNull();
-    expect(review.changeRequestText("E1")).toBe("Un texte");
+    expect(review.textOf("E1")).toBe("Un texte");
   };
 
   it("perdent le verdict, et lui seul, quand l'agent en propose un autre, même s'il revient ensuite au premier", () => {
@@ -577,7 +583,7 @@ describe("verdict et texte non envoyés", () => {
 
     review.type("E1", "Un autre texte");
     review.judge({ E1: adopted });
-    expect(review.changeRequestText("E1")).toBe("Un autre texte");
+    expect(review.textOf("E1")).toBe("Un autre texte");
     expect(review.unsent("E1")).toBe("oui");
   });
 
@@ -612,6 +618,121 @@ describe("verdict et texte non envoyés", () => {
     const messages = thread(["agent", full("E1")]);
     for (const value of ["ok", { messageId: "1", verdict: { kind: "autre" } }, { verdict: ok }])
       expect(readGuidedReview({ messages, metadata: { "unsentVerdict/E1": value } }).proposedOks[0]!.unsentVerdict).toBeNull();
+  });
+});
+
+describe("verdict d'une vérification manuelle", () => {
+  const PROPOSALS = { okIf: "ok si ça marche", ok: "ok : sans objet, #2 remplace ce comportement", postponed: "reportée : E1 y touche", failed: "Le bouton reste gris." };
+  const PASSED = "ok : la vérification passe";
+  const NO_REASON = "reportée : sans raison donnée";
+
+  /** Le verdict écrit, puis relu dans le message que l'humain envoie. */
+  const roundTrip = (presented: string, verdict: UnsentVerdict) => {
+    const review = reviewOf(["agent", presented]);
+    review.judge({ V1: verdict });
+    const { unsentVerdict } = itemIn(review.view(), "V1");
+    review.say(["human", review.view().sending.message!]);
+    const { sentVerdict, judged } = itemIn(review.view(), "V1");
+    expect(judged).toBe(true);
+    expect(sentVerdict).toEqual(unsentVerdict);
+    return [sentVerdict!.text, sentVerdict!.kind];
+  };
+
+  it.each<[keyof typeof PROPOSALS, UnsentVerdict, string, string]>([
+    ["okIf", passed, "oui", "ok"],
+    ["ok", passed, "oui", "ok"],
+    ["postponed", passed, PASSED, "ok"],
+    ["failed", passed, PASSED, "ok"],
+    ["okIf", postponed(), NO_REASON, "postponed"],
+    ["ok", postponed(" \n"), NO_REASON, "postponed"],
+    ["failed", postponed(), NO_REASON, "postponed"],
+    ["postponed", postponed(), "oui", "postponed"],
+    ["okIf", postponed("pas de\ntéléphone"), "reportée : pas de téléphone", "postponed"],
+    ["postponed", postponed("ok"), "reportée : ok", "postponed"],
+    ["failed", adopted, "oui", "failed"],
+  ])("sur « %s » proposé, %j s'écrit « %s » et se relit « %s »", (proposal, verdict, text, kind) => {
+    expect(roundTrip(full("V1", { verdict: PROPOSALS[proposal] }), verdict)).toEqual([text, kind]);
+  });
+
+  it.each(["ok", "OK !", "ok : mais lent", "oui", "En suspens.", "reportée", "Reportée : plus tard", "reporté d'un jour"])(
+    "l'échec « %s » se relit comme un échec, quel que soit le verdict proposé",
+    (text) => {
+      for (const verdict of Object.values(PROPOSALS))
+        expect(roundTrip(full("V1", { verdict }), failed(text))).toEqual([`Échec : « ${text} »`, "failed"]);
+    },
+  );
+
+  it("laisse tel quel un échec qui ne se lit que comme un échec", () => {
+    for (const text of ["Reporter ne marche pas", "ok, mais le bouton reste gris", "Échec au second essai"])
+      expect(roundTrip(full("V1", { verdict: PROPOSALS.okIf }), failed(text))).toEqual([text, "failed"]);
+  });
+
+  it("vaut aussi pour une vérification illisible", () => {
+    expect(roundTrip("🔎 **V1** illisible", passed)).toEqual([PASSED, "ok"]);
+    expect(roundTrip("🔎 **V1** illisible", postponed())).toEqual([NO_REASON, "postponed"]);
+  });
+
+  it.each([PROPOSALS.failed, "ok, mais le bouton reste gris", "OK ne répond pas", "reportée ne s'affiche pas", "Demander ne marche pas"])(
+    "lit comme un échec proposé, en entier, « %s », que l'agent présente de nouveau après un échec",
+    (verdict) => {
+      const { manualChecks } = read(["agent", full("V1", { verdict })]);
+
+      expect(manualChecks[0]).toMatchObject({ proposedVerdict: { kind: "failed", text: verdict } });
+    },
+  );
+
+  it.each([
+    ["**ok**", { kind: "ok", text: "" }],
+    ["ok.", { kind: "ok", text: "" }],
+    ["reportée", { kind: "postponed", text: "" }],
+    ["**ok si** ça marche", { kind: "okIf", text: "ça marche" }],
+  ])("lit le verdict proposé « %s »", (verdict, proposedVerdict) => {
+    expect(read(["agent", full("V1", { verdict })]).manualChecks[0]).toMatchObject({ proposedVerdict });
+  });
+
+  it("garde à part le texte d'un échec et celui d'une raison", () => {
+    const review = reviewOf(["agent", full("V1", { verdict: PROPOSALS.okIf })]);
+    review.type("V1", "Rien ne se p", "failed");
+    review.type("V1", "Pas de télé", "postponed");
+    expect([review.textOf("V1", "failed"), review.textOf("V1", "postponed")]).toEqual(["Rien ne se p", "Pas de télé"]);
+
+    review.type("V1", "", "failed");
+    review.judge({ V1: failed("Rien") });
+    expect([review.textOf("V1", "failed"), review.textOf("V1", "postponed")]).toEqual(["Rien", "Pas de télé"]);
+  });
+
+  it.each<[string, Parameters<typeof thread>[number]]>([
+    ["quand l'agent propose un autre verdict", ["agent", full("V1", { verdict: PROPOSALS.postponed })]],
+    ["quand l'humain la laisse en suspens", ["human", "V1 : en suspens"]],
+  ])("perd son verdict, mais ni le texte d'un échec ni celui d'une raison, %s", (_, message) => {
+    const review = reviewOf(["agent", full("V1", { verdict: PROPOSALS.okIf })]);
+    review.type("V1", "Rien ne se p", "failed");
+    review.type("V1", "Pas de télé", "postponed");
+    review.judge({ V1: passed });
+    review.say(message);
+
+    expect(review.unsent("V1")).toBeNull();
+    expect([review.textOf("V1", "failed"), review.textOf("V1", "postponed")]).toEqual(["Rien ne se p", "Pas de télé"]);
+  });
+
+  it("en suspens, ne bloque pas l'envoi des autres, n'est pas ouverte après elles, et se juge encore", () => {
+    const review = reviewOf(["agent", separated(proposedRequest("E1"), full("V1"), full("V2"))], ["human", "E1 : en suspens\nV1 : en suspens"]);
+    expect(itemIn(review.view(), "V2").judging!.openedByVerdict).toBeNull();
+    review.judge({ V2: failed("Rien ne se passe") });
+    expect(review.view().sending).toMatchObject({ message: "V2 : Rien ne se passe", missingCount: 0 });
+
+    review.judge({ V1: postponed() });
+    expect(itemIn(review.view(), "V1").onHold).toBe(false);
+    expect(review.view().sending.message).toBe(`V1 : ${NO_REASON}\nV2 : Rien ne se passe`);
+  });
+
+  it("ouvre la vérification suivante sans verdict, puis la première laissée, jamais une demande", () => {
+    const review = reviewOf(["agent", separated(proposedRequest("E1"), full("V1"), full("V2"), full("V3"))]);
+    const openedAfter = (key: string) => itemIn(review.view(), key).judging!.openedByVerdict;
+
+    expect(["E1", "V1", "V3"].map(openedAfter)).toEqual([null, "V2", "V1"]);
+    review.judge({ V1: passed, V2: postponed() });
+    expect(["V1", "V3"].map(openedAfter)).toEqual(["V3", null]);
   });
 });
 

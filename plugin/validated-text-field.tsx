@@ -9,6 +9,7 @@ export function ValidatedTextField({
   placeholder,
   text,
   autoFocus,
+  optional = false,
   onType,
   onValidate,
 }: {
@@ -16,6 +17,8 @@ export function ValidatedTextField({
   placeholder: string;
   text: string;
   autoFocus?: boolean;
+  /** Vrai quand un texte vide se valide aussi. */
+  optional?: boolean;
   onType: (text: string) => void;
   onValidate: () => void;
 }) {
@@ -49,7 +52,7 @@ export function ValidatedTextField({
           COARSE_POINTER_TEXT_BASE_CLASS,
         )}
       />
-      <Button type="button" size="sm" className="self-end" disabled={text.trim() === ""} onClick={onValidate}>
+      <Button type="button" size="sm" className="self-end" disabled={!optional && text.trim() === ""} onClick={onValidate}>
         Valider
       </Button>
     </div>

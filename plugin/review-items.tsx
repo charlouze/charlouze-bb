@@ -121,6 +121,7 @@ const PROPOSED_TAGS: Record<ProposedVerdict["kind"], ReactNode> = {
   ok: <Tag tone="neutral">ok proposé</Tag>,
   okIf: <Tag tone="neutral">à vérifier</Tag>,
   changeRequest: <Tag tone="attention">demande proposée</Tag>,
+  failed: <Tag tone="attention">échec proposé</Tag>,
   postponed: <Tag tone="neutral">report proposé</Tag>,
 };
 const ON_HOLD_TAG = <Tag tone="neutral">en suspens</Tag>;
@@ -223,6 +224,7 @@ function ReviewItemContent({ item }: { item: ReviewItem }) {
 const PROPOSED_LABELS: Record<Exclude<ProposedVerdict["kind"], "changeRequest">, string> = {
   ok: "ok proposé",
   okIf: "ok si",
+  failed: "Échec proposé",
   postponed: "Report proposé",
 };
 

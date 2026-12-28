@@ -145,13 +145,23 @@ describe("revue guidée", () => {
     await Promise.all([
       harness.callRpc("saveVerdicts", { threadId: "t", verdicts: [{ key: "E1", messageId: "10", verdict: { kind: "adopted" } }] }),
       harness.callRpc("saveVerdicts", { threadId: "t", verdicts: [{ key: "E2", messageId: "10", verdict: { kind: "changeRequest", text: "Non" } }] }),
-      harness.callRpc("saveChangeRequestText", { threadId: "t", key: "E1", messageId: "10", text: "Et si" }),
+      harness.callRpc("saveVerdictText", { threadId: "t", key: "E1", messageId: "10", kind: "changeRequest", text: "Et si" }),
     ]);
 
     const view = await guidedReviewIn(harness);
     expect(view.sending.message).toBe("E1 : oui\nE2 : Non");
-    expect(view.proposedOks[0]!.judging!.changeRequestText).toBe("Et si");
+    expect(view.proposedOks[0]!.judging!.verdictTexts.changeRequest).toBe("Et si");
     expect(harness.realtimeSignals).toContainEqual({ channel: VIEW_CHANGED, payload: { threadId: "t" } });
+  });
+
+  it("garde le verdict d'une vérification manuelle, et refuse un échec sans texte", async () => {
+    const harness = await load({ rows: [agent(10, item("V1"))], threads: inMemoryMetadata() });
+    const save = (verdict: object) => harness.callRpc("saveVerdicts", { threadId: "t", verdicts: [{ key: "V1", messageId: "10", verdict }] });
+
+    await expect(save({ kind: "failed", text: " " })).rejects.toThrow();
+    await save({ kind: "postponed", text: "" });
+
+    expect((await guidedReviewIn(harness)).sending.message).toBe("V1 : reportée : sans raison donnée");
   });
 
   it("dit si un message de verdicts attend dans la file", async () => {
