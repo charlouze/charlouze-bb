@@ -210,6 +210,8 @@ describe("liste des questions", () => {
 });
 
 describe("réponse encore en train de s'enregistrer", () => {
+  afterEach(() => vi.useRealTimers());
+
   /** Un serveur dont l'enregistrement d'une réponse n'aboutit qu'à l'appel de `finish`. */
   function slowServer(server: Server) {
     let finish = () => {};
@@ -249,6 +251,33 @@ describe("réponse encore en train de s'enregistrer", () => {
 
     await finish();
     await waitFor(() => expect(sendButton(bannerSlot).disabled).toBe(false));
+  });
+
+  it("empêche l'envoi tant que la vue n'a pas été relue avec elle", async () => {
+    const server = complete();
+    let readable = true;
+    const getView = () => {
+      if (!readable) throw new Error("Hors ligne");
+      return server.getView();
+    };
+    const slot = await renderList({ ...server, getView });
+    fireEvent.click(toggle(slot, "Q18"));
+    type(slot, "Q18", "non");
+    // requestAnimationFrame reste vrai : jsdom, qui le démarrerait sous une fausse horloge, ne le rendrait plus aux tests suivants.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    readable = false;
+    validate(slot);
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(server.getView().currentSeries!.answerMessage).toContain("Q18 : non");
+    expect(sendButton(slot).disabled).toBe(true);
+    // Seul l'envoi attend : la question se referme, et ce que l'humain y récrit reste.
+    fireEvent.click(toggle(slot, "Q18"));
+    type(slot, "Q18", "peut-être");
+
+    readable = true;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(sendButton(slot).disabled).toBe(false);
+    expect(field(slot, "Q18").value).toBe("peut-être");
   });
 
   it("laisse l'humain sur la question qu'il a ouverte entre-temps", async () => {
@@ -679,7 +708,8 @@ describe("ligne du grilling", () => {
 
     setWidth("phone");
 
-    expect(slot.getByText("Grilling terminé")).toBeTruthy();
+    // La ligne peut n'écouter la largeur qu'après s'être montrée : elle se corrige alors au rendu suivant.
+    await slot.findByText("Grilling terminé");
     expect(slot.getByRole("button", { name: "Voir le suivi" })).toBeTruthy();
   });
 

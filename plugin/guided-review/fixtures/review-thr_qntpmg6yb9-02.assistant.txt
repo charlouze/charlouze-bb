@@ -1,0 +1,208 @@
+J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 éléments sur la pile #222 → #230, dont 15 triviaux. #225 n'a aucun point, et il n'y a aucune vérification manuelle, donc pas de phase de vérification.
+
+- 🔎 **E2** - **Test jamais rouge sur Grids et Run** : point ancré · #222 · `skills/setup-charlouze-skills/scripts/classify-instructions.bats:1010-1022` ➡️ ok : il fixe un comportement déjà en place, demandé par la spec #213.
+- 🔎 **E5** - **Nouvel audit aussi à la relecture du brouillon** : point ancré · #223 · `skills/adopt-context/SKILL.md:139-139` ➡️ ok : la spec veut toute règle corrigée auditée de nouveau ; coût, un sous-agent dans ce seul cas.
+- 🔎 **E6** - **Un ticket réservé garde le dépôt principal** : point ancré · #226 · `skills/setup-charlouze-skills/stacked-delivery.md:13-13` ➡️ ok : son rebase se fait dans ce dépôt, qui doit donc rester libre jusqu'à la poussée.
+- 🔎 **E7** - **Tour de pousser des couches draft** : point ancré · #226 · `skills/setup-charlouze-skills/stacked-delivery.md:22-22` ➡️ ok : à la relance, les couches draft se finissent une à une, donc personne d'autre ne pousse.
+- 🔎 **E8** - **Refus de démarrer un lot qui attend** : point ancré · #226 · `skills/setup-charlouze-skills/stacked-delivery.md:93-93` ➡️ ok : la question ne porte que sur ce lot ; nommé seul, rien ne démarre.
+- 🔎 **E9** - **Question posée aussi pour un lot à un seul sous-ticket** : point ancré · #226 · `skills/setup-charlouze-skills/stacked-delivery.md:89-89` ➡️ ok : la story 22 ne distingue pas la taille du lot ; coût, une question.
+- 🔎 **E10** - **Raison de `sonnet` limitée à `/implement-spec`** : point ancré · #226 · `skills/setup-charlouze-skills/models-file.md:21-21` ➡️ ok : lève une contradiction, sans changer la valeur.
+- 🔎 **E13** - **PR sans ticket notée comme lien manquant** : point ancré · #227 · `skills/finalize-stack/SKILL.md:65-65` ➡️ ok : sans cela, l'étape ne finirait pas, car le script rend `unlinked` pour cette PR.
+- 🔎 **E14** - **Commit fautif le plus récent** : point ancré · #227 · `skills/rework-stack/triage.md:15-15` ➡️ ok : la couche reste la bonne, seul le commit absorbant peut changer.
+- 🔎 **E15** - **Reprise de la liste du grilling coupée en deux** : point ancré · #228 · `skills/setup-charlouze-skills/change-spec.md:5-5` ➡️ ok : chaque fichier dit la moitié de son rôle, et aucune condition n'est perdue.
+- 🔎 **E16** - **Acceptation des ADR dans le `Done when`** : point ancré · #228 · `skills/setup-charlouze-skills/change-spec.md:66-66` ➡️ ok : la publication est l'étape suivante, la condition tient.
+- 🔎 **E17** - **ADR 0004 en retard jusqu'à #220** : point libre · #228 ➡️ ok : #229 livre #220 et amende ces deux lignes.
+- 🔎 **E18** - **L'orchestrateur ajoute les descendants au commentaire** : point ancré · #229 · `skills/setup-charlouze-skills/stacked-delivery.md:90-90` ➡️ ok : lui seul a le graphe.
+- 🔎 **E21** - **L'implémenteur lit la seule clause `Launch`** : point ancré · #229 · `skills/setup-charlouze-skills/layer.md:24-24` ➡️ ok : évite de dupliquer la définition, et le texte dit « read that clause alone ».
+- 🔎 **E24** - **`Setup version` sur un commit que la finalisation réécrira** : point ancré · #230 · `AGENTS.md:39-39` ➡️ ok : le script traite un commit inconnu comme une ligne absente, et les neuf copies sont identiques au plugin.
+
+---
+
+🔎 **E1** - **Raison perdue de la ligne Git history** : point ancré · #222 · `skills/setup-charlouze-skills/claude-md-block.md:41-41`
+
+```diff
+-What each one is for:
++Two lines carry a value this setup fills in:
+ 
+ - **`Language of produced documents`** is the language of the documents […]
+-- **`Git history`** states the policy in short, so that no session rewrites a pushed branch, and points at the whole policy, which [instruction-files.md](instruction-files.md) plans.
+```
+
+- L41 : **charlouze-dev-agent** : 🤖 1/2 La liste supprimée ici portait une raison qui n’est écrite nulle part ailleurs : la ligne `Git history` du bloc résume la politique, au lieu de seulement renvoyer à son fichier, pour qu’aucune session ne réécrive une branche poussée. La spec limite `CONTRIBUTING.md` à deux raisons, je ne l’y ai donc pas ajoutée. Si c’est une erreur, un mainteneur pourrait raccourcir la ligne sans savoir ce qu’il perd ; une phrase dans `CONTRIBUTING.md` suffirait.
+- L41 : je n'ai retrouvé cette raison ni dans `CONTRIBUTING.md`, ni dans les ADR, ni dans `git-history.md`.
+
+**Enjeu** : si la ligne est un jour réduite à un renvoi, une session qui ne lit pas le fichier peut réécrire une branche déjà relue.
+
+**Avis** : la spec veut garder « les seules raisons écrites nulle part ailleurs ». Celle-ci en est une : la liste de deux l'a oubliée. La tentation de raccourcir est réelle, car l'ADR 0011 veut des lignes qui renvoient à un fichier. Le coût est une phrase, plus sa propagation par merge dans les sept couches du dessus.
+
+➡️ Demander : « Ajoute dans `CONTRIBUTING.md`, à côté de la raison du libellé `Domain docs in change specs`, une phrase : la ligne `Git history` résume la politique au lieu de seulement renvoyer à son fichier, pour qu'aucune session ne réécrive une branche poussée sans l'avoir lu. »
+
+---
+
+🔎 **E3** - **Une règle corrigée peut sortir de la spec** : point ancré · #223 · `skills/adopt-context/SKILL.md:128-128`
+
+```diff
++| Document contradicting a rule of a partial spec | **kept** | the existing rule, intact | gap of intention, citing its document |
++| Document contradicting a rule of a partial spec | **corrected** | as its new audit says | as its new audit says |
+```
+
+- L128 : **charlouze-dev-agent** : 🤖 1/3 Une règle que l’humain vient de corriger peut sortir de la spec : si le code ne la tient pas du tout, le tableau de l’étape 5 la traite comme une règle documentée absente, et elle devient une issue d’intention manquante. C’est ce que demande la spec #213 (« son résultat suit le premier tableau »), mais cela peut surprendre l’humain qui vient de l’énoncer.
+- L128 : si le code fait autre chose, la règle reste dans la spec, avec une violation. Elle n'en sort que si le comportement n'existe pas du tout.
+
+**Enjeu** : une règle que vous venez d'énoncer n'apparaît pas dans la spec, et vous pourriez la croire perdue.
+
+**Avis** : c'est cohérent avec le reste de l'adoption : la spec ne décrit pas un comportement inexistant, et l'intention survit dans une issue listée sous *Drifts* dans la PR.
+
+➡️ ok
+
+---
+
+🔎 **E4** - **Règle « non voulu » sans nouvel audit** : point ancré · #223 · `skills/adopt-context/SKILL.md:130-130`
+
+```diff
++**Audit again each rule of the draft the human corrects**, whichever question led to it; the rule of a **not wanted** behaviour is no correction, its violation is already known. Once the round is answered, launch one subagent per section concerned, […]
+```
+
+- L130 : **charlouze-dev-agent** : 🤖 2/3 La règle énoncée avec une réponse « non voulu » n’est pas auditée de nouveau : le comportement constaté la viole déjà. Avec un nouvel audit, les deux tableaux pourraient se contredire (violation ici, intention manquante là). Si ce choix est faux, une telle règle entre dans la spec sans que le reste du code ait été confronté à elle.
+
+**Enjeu** : une deuxième violation de la même règle, ailleurs dans le code, resterait sans issue à la fin de l'adoption.
+
+**Avis** : le choix tient. Le classement de la règle est déjà connu, et l'issue de violation fait revenir sur ce code. Un audit de plus n'apporterait que d'éventuels autres endroits fautifs.
+
+➡️ ok
+
+---
+
+🔎 **E11** - **La consigne remplace une ligne fausse du script** : point ancré · #227 · `skills/finalize-stack/SKILL.md:69-72`
+
+```diff
++The script leaves the tickets of a PR with a missing link out of its count, so its parent line may then wrongly say `waits for` or `none`. Replace that line:
++
++- **The parent's own link is missing**, which the second run prints as `#<top PR>: unlinked from #<parent>`: the human closes the parent.
++- **A ticket's link is missing**: read on GitHub its parent, and that parent's open sub-issues. When the tickets the layers name, linked or not, cover them all, the human closes the parent too; otherwise it waits for the others.
+```
+
+- L69-72 : **charlouze-dev-agent** : 🤖 1/4 Quand GitHub ne lit pas le lien du parent, le second passage du script donne une ligne du parent fausse. Je l'ai exécuté sur ce cas avec le `gh` simulé des tests : `#2: unlinked from #10`, puis `parent #10: waits for #12` alors que #12 est lié, ou `parent: none` pour une pile d'une couche. La spec garde le script tel quel : c'est donc la consigne qui fait remplacer cette ligne. Coût si c'est une erreur : le compte rendu dit que le parent attend un ticket que la pile ferme.
+- L69 : la lecture du script le confirme : une PR à qui il manque un lien n'ajoute aucun de ses tickets au compte.
+
+**Enjeu** : un compte rendu faux vous laisserait un parent ouvert sans raison, ce qui se répare d'un clic.
+
+**Avis** : corriger une sortie fausse par de la prose n'est pas élégant. Mais compter les tickets non liés ferait écrire `Closes #<parent>` par le script, donc fermer le parent alors qu'un ticket reste ouvert. Pour un cas rare, la prose suffit, et la spec l'a décidé ainsi.
+
+➡️ ok
+
+---
+
+🔎 **E12** - **Un ajout pur va dans la couche commentée** : point ancré · #227 · `skills/rework-stack/triage.md:16-16`
+
+```diff
+-  - Code that predates the stack, on the trunk, has no faulty commit in it: the change is a new one, in the commented layer.
++  - When all the code to change comes from the trunk, or the element only asks to add code that is absent, changing no existing line, there is no faulty commit: the change is a new one, in the commented layer.
+```
+
+- L16 : **charlouze-dev-agent** : 🤖 2/4 La règle du code absent ne vaut que si aucune ligne existante ne change ; sinon, `git blame` décide. La spec ne tranche pas ce recoupement : « ajoute une garde dans cette fonction » pouvait se lire des deux façons. Coût si c'est une erreur : un ajout pur, dans du code d'une couche basse, se fait dans la couche commentée.
+
+**Enjeu** : une garde oubliée dans la couche 2, mais commentée sur la couche 5, est ajoutée dans la 5. L'historique est un peu moins juste, le code fusionné est le même.
+
+**Avis** : la règle est mécanique, donc la correction va toujours au même endroit, ce que demande la story 16. Et vous choisissez la couche en y posant le commentaire.
+
+➡️ ok
+
+---
+
+🔎 **E19** - **Clause Handing back ajoutée** : point ancré · #229 · `skills/setup-charlouze-skills/layer.md:41-41`
+
+```diff
++- **Handing back.** Once its layer is pushed, draft or not, an implementer hands back the pull request's link, the link `gh stack link` printed, if any, its points of attention and its manual checks. Once its ticket is stopped, it hands back the question and the branch that holds the work.
+```
+
+- L41 : **charlouze-dev-agent** : 🤖 1/1 (corrections de la revue de pile) Cette clause est nouvelle, alors que la spec #213 veut un déplacement mot pour mot. L'implémenteur ne lit plus `Report`, d'où il tirait ce qu'il doit rendre. Pour la même raison, `Stack corrections` gagne une phrase de fin pour le correcteur de pile, et celle du correcteur à court de contexte lui fait aussi rendre ce qu'il a réglé. Coût si c'est une erreur : quand `Report` changera, ces phrases devront suivre, sinon l'orchestrateur recevra un compte rendu incomplet. Sans elles, il reconstitue ces faits ou relance un sous-agent.
+- L41 : comparée à `Report`, elle couvre tout ce que seul l'implémenteur sait.
+
+**Enjeu** : sans elle, le rapport de fin peut perdre un point d'attention ou la question d'un ticket arrêté.
+
+**Avis** : l'écart à la spec est justifié : c'est la conséquence directe du découpage, que la spec n'avait pas vue.
+
+➡️ ok
+
+---
+
+🔎 **E20** - **L'orchestrateur ne lit plus l'interdit de `gh stack`** : point ancré · #229 · `skills/setup-charlouze-skills/layer.md:14-14`
+
+```diff
++- **`gh stack`.** Of `gh stack`, use `link` only, never `submit`, `sync`, `rebase` or `merge`. Create branches and push with `git`.
+```
+
+- L14 : **charlouze-dev-agent** : 🤖 2/5 L'interdit de `submit`, `sync`, `rebase` et `merge` ne vit plus qu'ici, avec celui qui lie la pile : l'orchestrateur ne le lit plus. Coût si c'est une erreur : un orchestrateur qui répare lui-même une pile pourrait lancer `gh stack rebase` et réécrire des couches poussées.
+- L14 : la ligne `Git history` du bloc, toujours chargée, interdit déjà à l'orchestrateur `rebase` et `push --force` sur une branche poussée. Elle ne nomme pas `gh stack`.
+
+**Enjeu** : des couches poussées réécrites en plein enchaînement, donc une revue à reprendre.
+
+**Avis** : le garde-fou restant suffit. Aucune clause ne demande à l'orchestrateur de toucher à la pile : implémenteurs et correcteur poussent, et eux lisent l'interdit. Un rappel obligerait aussi à refaire la copie installée dans #230. La spec prévoit le repli si l'usage montre le contraire.
+
+➡️ ok
+
+---
+
+🔎 **E22** - **ADR 0004 : la ligne `code-review` nomme le mauvais fichier** : point ancré · #229 · `docs/adr/0004-completer-matt-par-consignes.md:12-12`
+
+```diff
++  - `implement-spec` par `docs/agents/stacked-delivery.md`, la consigne d'empilement (ADR 0003), que suit l'orchestrateur, et par `docs/agents/layer.md`, que suit celui qui construit une couche ;
+   - `implement`, lancée avec plusieurs tickets, par la même consigne, dont une partie la fait livrer comme `implement-spec` ;
+   - `code-review` par la ligne `Code review` du bloc `CLAUDE.md`, […] ; la consigne d'empilement demande ses revues de couche sans grilles, et lance `grid-review` une fois sur la pile ;
+```
+
+- L12 : **charlouze-dev-agent** : 🤖 4/5 Cette ligne dit encore que la consigne d'empilement demande les revues de couche sans grilles, règle passée dans `layer.md`. Le texte de la spec #213 ne la couvre pas : je l'ai laissée. Coût si elle reste : une ADR qui nomme le mauvais fichier. Amendement proposé, non appliqué :
+
+  ```diff
+  -  - `code-review` par la ligne `Code review` du bloc `CLAUDE.md`, qui renforce l'axe Standards sur les noms et les ADR, et joint `grid-review` à toute revue que son appelant ne demande pas sans grilles (ADR 0001) ; la consigne d'empilement demande ses revues de couche sans grilles, et lance `grid-review` une fois sur la pile ;
+  +  - `code-review` par la ligne `Code review` du bloc `CLAUDE.md`, qui renforce l'axe Standards sur les noms et les ADR, et joint `grid-review` à toute revue que son appelant ne demande pas sans grilles (ADR 0001) ; `docs/agents/layer.md` demande les revues de couche sans grilles, et la consigne d'empilement lance `grid-review` une fois sur la pile ;
+  ```
+
+**Enjeu** : une ADR fausse dès sa fusion, dans la PR même qui l'amende.
+
+**Avis** : l'amendement est exact : la revue de couche est à l'étape 2 du cycle dans `layer.md`, la revue de pile reste dans `stacked-delivery.md`. Autant l'appliquer maintenant.
+
+➡️ Demander : « D'accord avec l'amendement de l'ADR 0004 proposé ici, applique-le tel quel. »
+
+---
+
+🔎 **E23** - **ADR 0011 : `layer.md` n'a pas de ligne dans le bloc** : point ancré · #229 · `docs/adr/0011-bloc-du-plugin-ne-porte-que-des-lignes.md:13-13`
+
+```diff
+-- Un sous-agent ne reçoit plus ces consignes avec le fichier de consignes : l'orchestrateur d'une livraison en pile donne le chemin de `docs/agents/stacked-delivery.md` à chaque sous-agent qu'il lance, qui le lit avant tout.
++- Un sous-agent ne reçoit plus ces consignes avec le fichier de consignes : l'orchestrateur d'une livraison en pile donne à chaque sous-agent qu'il lance les seuls chemins que son rôle demande, à lire avant tout : `docs/agents/layer.md` à un implémenteur ; […]
+```
+
+- L13 : **charlouze-dev-agent** : 🤖 5/5 L'ADR veut qu'une consigne longue ait sa ligne dans le bloc. `layer.md` n'en a pas, puisque l'orchestrateur la donne, et l'ADR ne nomme pas cette exception. Coût si elle reste : une prochaine relecture peut y voir une ligne oubliée et l'ajouter. Amendement proposé, non appliqué :
+
+  ```diff
+  -[…] La consigne entière, donnée à tous, coûtait près de 23 Ko de lecture par couche, dont un tiers servait.
+  +[…] La consigne entière, donnée à tous, coûtait près de 23 Ko de lecture par couche, dont un tiers servait. `docs/agents/layer.md` n'a donc pas de ligne dans le bloc, seule exception à la règle : l'orchestrateur dit quand le lire, et une ligne le ferait lire à des sessions qui ne construisent pas de couche.
+  ```
+
+- L13 : dans la note ci-dessus, `[…]` remplace le début du paragraphe, que l'amendement ne change pas.
+
+**Enjeu** : une ligne ajoutée « par cohérence » annulerait une partie du gain de la pile.
+
+**Avis** : l'ADR pose une règle générale, et cette pile crée sa première exception : elle doit y être écrite, avec sa raison.
+
+➡️ Demander : « D'accord avec l'amendement de l'ADR 0011 proposé ici, applique-le tel quel. »
+
+---
+
+🔎 **E25** - **Renvois périmés dans run.md et models.md** : point libre · #230
+
+**Enjeu** : 🤖 2/2 `docs/agents/run.md` et `docs/agents/models.md` gardent d'anciens renvois, car le ticket interdit de toucher aux déclarations et la mise en place les laisse au projet. `run.md` ne cite que `stacked-delivery.md`, alors que `layer.md` porte aussi une part de la règle ; `models.md` renvoie à la ligne `Models` du bloc, qui renvoie à `subagent-models.md`. Les laisser coûte un détour de lecture ; les corriger, une phrase dans chacun.
+
+Ces renvois ne se corrigeront jamais seuls : la mise en place ne touche pas à une déclaration existante.
+
+**Avis** : le ticket protège vos valeurs, pas une phrase de renvoi. Les gabarits du plugin portent déjà les bonnes phrases : il suffit de les recopier, sans changer aucune valeur.
+
+➡️ Demander : « Corrige les deux renvois en reprenant les phrases des gabarits du plugin, sans toucher aux valeurs : `run.md` cite `stacked-delivery.md` et `layer.md`, `models.md` renvoie à `docs/agents/subagent-models.md`. »
+
+---
+
+À vous : `E<n> : oui`, `en suspens` ou votre propre verdict, et `Je rouvre E<n>` pour un trivial. Votre premier message de verdicts accepte les triviaux que vous ne rouvrez pas.
+
+Non vérifié : je n'ai pas rejoué les essais que l'agent rapporte en E11 et E24, seulement lu le script concerné.

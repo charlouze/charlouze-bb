@@ -1,16 +1,24 @@
-// L'app du plugin Charlouze : la ligne du grilling, au-dessus du composer, et l'onglet Grilling du panneau du
-// thread. Elle n'interprète rien : la vue du lecteur lui donne les questions, les réponses et le message à envoyer.
+// L'app du plugin Charlouze : la ligne du grilling et celle de la revue, au-dessus du composer, et les onglets Grilling
+// et Revue du panneau du thread. Elle n'interprète rien : la vue de chaque lecteur lui donne ce qu'elle montre.
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { GrillingTab } from "./grilling-tab";
 import { GrillingLine } from "./grilling-line";
 import { useGrillingView } from "./grilling-view";
-import { grillingTab } from "./panel";
+import { GuidedReviewTab } from "./guided-review-tab";
+import { useGuidedReviewView } from "./guided-review-view";
+import { grillingTab, guidedReviewTab, usePanelOverThread } from "./panel";
+import { ReviewLine } from "./review-line";
 
 export default definePluginApp((app) => {
   app.composer.customize({
     id: "grilling-series",
     scopes: ["thread"],
     banners: [{ id: "grilling-line", chrome: "card", component: GrillingLine }],
+  });
+  app.composer.customize({
+    id: "guided-review",
+    scopes: ["thread"],
+    banners: [{ id: "review-line", chrome: "card", component: ReviewLine }],
   });
   app.slots.experimental_tab({
     ...grillingTab,
@@ -20,5 +28,14 @@ export default definePluginApp((app) => {
     component: GrillingTab,
     // shortcut: l'onglet et sa visibilité relisent chacun la vue ; à partager si le coût d'une lecture se fait sentir.
     useVisible: ({ threadId }) => (useGrillingView(threadId).view?.series.length ?? 0) > 0,
+  });
+  app.slots.experimental_tab({
+    ...guidedReviewTab,
+    title: "Revue",
+    icon: "GitPullRequest",
+    layout: "flush",
+    component: GuidedReviewTab,
+    // Ailleurs que par-dessus le thread, la revue se lit au-dessus du composer : l'onglet n'existe pas, et rien n'est lu pour lui.
+    useVisible: ({ threadId }) => (useGuidedReviewView(usePanelOverThread() ? threadId : null)?.itemCount ?? 0) > 0,
   });
 });

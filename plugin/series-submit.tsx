@@ -1,10 +1,11 @@
 // L'envoi de la série : son message de réponse, par le composer de bb, et la ligne qui le permet, à côté de la liste.
 import { useComposer } from "@get-bb/plugin-sdk/app";
 import { sendText } from "./composer";
-import { reportError } from "./grilling-view";
+import { reportError } from "./thread-view";
 import type { CurrentSeries } from "./grilling/reader";
 import { startSending, useSaving, useSending } from "./sending";
 import { Button } from "@/components/ui/button";
+import { counted } from "@/lib/counted";
 
 /**
  * Ce qui manque à la série pour partir, et « Envoyer la série », actif une fois qu'elle est complète et ses réponses
@@ -40,7 +41,7 @@ export function SeriesSubmit({
       ) : (
         <span className="min-w-0 flex-1 text-xs text-muted-foreground">
           {sending === null &&
-            (unansweredCount === 0 ? "Prête à envoyer" : `Il manque ${unansweredCount} réponse${unansweredCount > 1 ? "s" : ""}`)}
+            (unansweredCount === 0 ? "Prête à envoyer" : `Il manque ${counted(unansweredCount, "réponse", "réponses")}`)}
         </span>
       )}
       <Button

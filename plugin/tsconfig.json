@@ -28,8 +28,10 @@
     "composer.test.ts",
     "app.tsx",
     "app.test.tsx",
+    "guided-review-app.test.tsx",
     "components",
     "lib",
-    "grilling"
+    "grilling",
+    "guided-review"
   ]
 }

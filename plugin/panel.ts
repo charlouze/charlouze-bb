@@ -16,6 +16,9 @@ export const grillingTab = {
   experimental_target: { validate: isTabViewId },
 } as const;
 
+/** L'onglet Revue, à enregistrer tel quel : il s'ouvre sans cible. */
+export const guidedReviewTab = { id: "guided-review", context: { kind: "thread" }, availability: "fixed" } as const;
+
 /** Un onglet du plugin, qui s'ouvre sur une cible : pour l'onglet Grilling, une vue. */
 interface PluginTab<Target extends JsonValue> {
   id: string;
@@ -28,6 +31,12 @@ interface PluginTab<Target extends JsonValue> {
 export function useOpenTab<Target extends JsonValue>(tab: PluginTab<Target>): (target: Target) => void {
   const panel = experimental_useAppPanel();
   return (target) => void panel.openTab({ tab, target });
+}
+
+/** Ouvre l'onglet Revue. */
+export function useOpenGuidedReviewTab(): () => void {
+  const panel = experimental_useAppPanel();
+  return () => void panel.openTab({ tab: guidedReviewTab });
 }
 
 /** Donne à `show` la cible sur laquelle `tab` est ouvert, une fois par ouverture. */

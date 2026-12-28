@@ -5,6 +5,7 @@ import { useGrillingView } from "./grilling-view";
 import { grillingTab, useOpenTab, usePanelOverThread } from "./panel";
 import { CurrentSeriesBanner } from "./series-banner";
 import { Button } from "@/components/ui/button";
+import { counted } from "@/lib/counted";
 
 export function GrillingLine() {
   const { threadId } = useBbContext();
@@ -21,8 +22,6 @@ export function GrillingLine() {
       return <FollowUpLine status="Grilling terminé" detail={counted(line.settledCount, "décision réglée", "décisions réglées")} />;
   }
 }
-
-const counted = (count: number, one: string, many: string) => `${count} ${count > 1 ? many : one}`;
 
 /** Où en est le grilling hors d'une série en cours, et « Voir le suivi » ; `detail` ne se montre pas sur téléphone, faute de place. */
 function FollowUpLine({ status, detail }: { status: string; detail?: string }) {

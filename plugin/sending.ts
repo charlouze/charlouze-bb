@@ -4,6 +4,7 @@
 // Il compte aussi, par envoi, ce qui s'enregistre encore : le message partirait sans.
 // Un envoi est désigné par `sendingId`, unique dans son thread, que choisit celui qui envoie.
 import { useSyncExternalStore } from "react";
+import type { Refetch } from "./thread-view";
 
 type Sending =
   | { phase: "submitting" | "failed" }
@@ -43,14 +44,28 @@ function countSaves(key: string, change: 1 | -1) {
   listeners.forEach((listener) => listener());
 }
 
-/** Enregistre par `save` ce que l'envoi emportera ; `save` finit une fois que la vue le contient : d'ici là, le message partirait sans. */
-export async function whileSaving(threadId: string, sendingId: string, save: () => Promise<void>): Promise<void> {
+const REREAD_DELAY_MS = 2000;
+
+async function rereadLater(key: string, refetch: Refetch) {
+  do await new Promise((resolve) => setTimeout(resolve, REREAD_DELAY_MS));
+  while (!(await refetch({ silent: true })));
+  countSaves(key, -1);
+}
+
+/**
+ * Enregistre par `save` ce que l'envoi emportera, puis relit la vue par `refetch`. L'envoi attend que la vue le contienne : d'ici
+ * là, le message partirait sans. Une relecture ratée ne retient que l'envoi, et se redemande jusqu'à réussir.
+ */
+export async function whileSaving(threadId: string, sendingId: string, save: () => Promise<unknown>, refetch: Refetch): Promise<void> {
   const key = sendingKey(threadId, sendingId);
   countSaves(key, 1);
+  let reread = true;
   try {
     await save();
+    reread = await refetch();
   } finally {
-    countSaves(key, -1);
+    if (reread) countSaves(key, -1);
+    else void rereadLater(key, refetch);
   }
 }
 
