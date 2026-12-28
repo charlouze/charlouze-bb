@@ -21,6 +21,8 @@ import {
 } from "./grilling/reader";
 import {
   readGuidedReview,
+  reviewEventSchema,
+  reviewEventsPatch,
   unsentVerdictSchema,
   unsentVerdictsPatch,
   verdictTextKindSchema,
@@ -63,6 +65,8 @@ const threadInput = z.object({ threadId: z.string().min(1) }).strict();
 const questionInput = threadInput.extend({ seriesId: z.string().min(1), number: z.number().int().positive() }).strict();
 /** Un élément de la revue, et le message auquel répond ce qui s'enregistre. */
 const itemInput = z.object({ key: z.string().regex(/^[EV]\d+$/), messageId: z.string().min(1) });
+/** L'événement choisi pour une couche, et le message qui la montre. */
+const layerEventInput = z.object({ layer: z.number().int().positive(), messageId: z.string().min(1), event: reviewEventSchema }).strict();
 
 // Une vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
 const viewOutput = z.custom<GrillingView>(() => true);
@@ -78,6 +82,7 @@ export const rpcContract = defineRpcContract({
     output: z.null(),
   },
   saveVerdictText: { input: threadInput.extend({ ...itemInput.shape, kind: verdictTextKindSchema, text: z.string() }).strict(), output: z.null() },
+  saveReviewEvents: { input: threadInput.extend({ events: z.array(layerEventInput).min(1) }).strict(), output: z.null() },
 });
 
 interface ConversationRow {
@@ -235,6 +240,7 @@ export default async function plugin(bb: BbPluginApi) {
     saveUnvalidatedText: ({ threadId, seriesId, number, text }) => patchMetadata(threadId, unvalidatedTextPatch(seriesId, number, text)),
     saveVerdicts: ({ threadId, verdicts }) => patchMetadata(threadId, unsentVerdictsPatch(verdicts)),
     saveVerdictText: ({ threadId, key, kind, messageId, text }) => patchMetadata(threadId, verdictTextPatch(key, kind, messageId, text)),
+    saveReviewEvents: ({ threadId, events }) => patchMetadata(threadId, reviewEventsPatch(events)),
   });
 
   bb.agents.configure(() => ({ tools: [], skills: [], instructions: GRILLING_INSTRUCTIONS }));

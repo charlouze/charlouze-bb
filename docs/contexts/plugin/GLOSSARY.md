@@ -150,6 +150,10 @@ Ce que GitHub reçoit de l'humain pour une couche : un message, des réponses et
 _Avoid_: revue
 _Code_: `layerReview`, `postedReview` pour ce qui en est gardé une fois postée, « review » dans l'interface
 
+**Événement** :
+Ce qu'une review déclare : commenter, demander des changements ou approuver.
+_Code_: `reviewEvent`, « Commenter », « Demander des changements » et « Approuver » dans l'interface
+
 **Soumission** :
 Les reviews à poster sur une pile, une par couche, montrées ensemble à l'humain avant qu'il ne les fasse poster.
 _Avoid_: envoi

@@ -1,7 +1,7 @@
 // Le lecteur de la revue guidée : pur, sans rien de bb. Il lit les messages du thread, élément par élément, et rend la vue de
 // la revue, que l'app affiche sans rien recalculer. Le format des éléments est fixé par le framework : aucune consigne ne le demande.
-// Il tient aussi la forme sous laquelle les verdicts non envoyés et le texte pas encore validé sont stockés, et
-// écrit le message des verdicts là où il le relit.
+// Il tient aussi la forme sous laquelle les verdicts non envoyés, le texte pas encore validé et les événements choisis sont
+// stockés, et écrit le message des verdicts et celui qui fait poster les reviews là où il les relit.
 import { z } from "zod";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 
@@ -33,6 +33,17 @@ export type UnsentVerdict = z.infer<typeof unsentVerdictSchema>;
 /** Les verdicts que l'humain écrit : une demande, un échec, la raison d'un report. */
 export const verdictTextKindSchema = z.enum(["changeRequest", "failed", "postponed"]);
 export type VerdictTextKind = z.infer<typeof verdictTextKindSchema>;
+
+/** L'événement d'une review. */
+export const reviewEventSchema = z.enum(["comment", "requestChanges", "approve"]);
+export type ReviewEvent = z.infer<typeof reviewEventSchema>;
+
+/** Le nom de chaque événement, dans la soumission de l'agent, dans le message qui fait poster et dans l'interface. */
+export const REVIEW_EVENT_NAMES: Record<ReviewEvent, string> = {
+  comment: "Commenter",
+  requestChanges: "Demander des changements",
+  approve: "Approuver",
+};
 
 /** Une ligne d'un extrait. `number` est `null` quand l'extrait ne donne pas les numéros de ses lignes. */
 export interface DiffLine {
@@ -153,6 +164,34 @@ export interface VerdictSending {
   queued: boolean;
 }
 
+/** Ce qu'une review fait d'un élément : une demande dans son fil, un point refusé, une vérification échouée, un fil résolu, une case cochée, une vérification reportée. */
+export type Outcome = "requested" | "refused" | "failed" | "resolved" | "checked" | "postponed";
+
+/** La review d'une couche, telle que l'agent la montre avant de la poster. */
+export interface LayerReview {
+  /** Le numéro de la pull request de la couche. */
+  layer: number;
+  /** Le message de l'agent qui montre la couche, à enregistrer avec l'événement choisi. */
+  messageId: string;
+  /** Le message de la review, qui sera posté. */
+  body: string;
+  /** Combien d'éléments de la couche ont chaque issue. */
+  outcomes: Record<Outcome, number>;
+  /** L'événement choisi par l'humain ou, à défaut, celui que propose l'agent. */
+  event: ReviewEvent;
+  /** Faux quand la review porte une demande ou un échec. */
+  approvable: boolean;
+  /** Vrai quand le geste qui approuve toutes les couches approuvables changerait celle-ci. */
+  approvableTogether: boolean;
+}
+
+/** Les reviews à poster, de la couche la plus basse à la plus haute. */
+export interface Submission {
+  layerReviews: LayerReview[];
+  /** L'envoi du message qui les fait poster, suivi comme celui des verdicts. `sendingId` change aussi quand l'agent montre une couche de nouveau. */
+  sending: Pick<VerdictSending, "sendingId" | "canArrive" | "queued"> & { message: string };
+}
+
 /** La vue de la revue guidée d'un thread. Chaque liste suit l'ordre où l'agent a présenté ses éléments pour la première fois. */
 export interface GuidedReviewView {
   /** Combien d'éléments l'agent a présentés dans le thread, clos ou non. */
@@ -164,8 +203,14 @@ export interface GuidedReviewView {
   adoptableOks: FullItem[];
   trivialItems: TrivialItem[];
   manualChecks: (FullItem | UnreadableItem)[];
-  /** `null` avant le premier élément, et quand une soumission a clos tous les éléments. */
+  /** `null` avant le premier élément, et quand une soumission a clos tous les éléments : la ligne dit alors où en est `submission`. */
   reviewLine: ReviewLine | null;
+  /**
+   * `null` tant qu'un élément est ouvert au jugement, et quand il n'y a rien à poster.
+   * shortcut: une couche compte comme postée dès que l'humain demande de poster, et jamais après un accord en texte libre ; à
+   * remplacer par la lecture de GitHub (#120).
+   */
+  submission: Submission | null;
   /** L'élément à ouvrir quand l'humain ouvre la revue : le premier, demande proposée puis vérification manuelle, qui attend un verdict. */
   firstOpened: string | null;
   sending: VerdictSending;
@@ -197,7 +242,7 @@ interface ItemHistory {
 
 /** Lit les messages du thread, dans leur ordre, et rend la vue de la revue guidée. */
 export function readGuidedReview({ messages, metadata, agentWorking = false, queuedMessages = [] }: GuidedReviewInput): GuidedReviewView {
-  const { histories: byKey, lastVerdictMessageId } = readHistories(messages);
+  const { histories: byKey, lastVerdictMessageId, layerSections, lastSubmissionMessageId, lastPostingMessageId } = readHistories(messages);
   const histories = [...byKey.values()];
   const stored = z.record(z.string(), z.unknown()).safeParse(metadata).data ?? {};
   const items = histories.map((history): ReviewItem => {
@@ -239,6 +284,8 @@ export function readGuidedReview({ messages, metadata, agentWorking = false, que
   const unsent = items.filter(({ unsentVerdict }) => unsentVerdict !== null);
   const acceptable = trivialItems.filter(({ key, judged, onHold }) => !judged && !onHold && !byKey.get(key)!.reopened);
   const lines = composeVerdictLines(unsent, acceptable);
+  const layerReviews = layerSections.map((section) => layerReviewOf(section, stored));
+  const postingQueued = queuedMessages.some((text) => POSTING_LINE.test(text));
   return {
     itemCount: items.length,
     proposedChangeRequests,
@@ -254,6 +301,18 @@ export function readGuidedReview({ messages, metadata, agentWorking = false, que
             expectedCount: expected.length,
             trivialCount: notOnHold.length - expected.length,
             onHoldCount: open.length - notOnHold.length,
+          },
+    submission:
+      items.length === 0 || open.length > 0 || layerReviews.length === 0
+        ? null
+        : {
+            layerReviews,
+            sending: {
+              sendingId: `reviews-after/${lastPostingMessageId}/${lastSubmissionMessageId}`,
+              message: composePostingMessage(layerReviews),
+              canArrive: agentWorking || postingQueued,
+              queued: postingQueued,
+            },
           },
     firstOpened: [...proposedChangeRequests, ...manualChecks].find(isMissingVerdict)?.key ?? null,
     sending: {
@@ -276,20 +335,44 @@ const isMissingVerdict = ({ judged, onHold, unsentVerdict }: ReviewItem) => !jud
 const composeVerdictLines = (unsent: ReviewItem[], acceptable: TrivialItem[]): string[] =>
   unsent.length > 0 ? unsent.map(({ key, unsentVerdict }) => `${key} : ${unsentVerdict!.text}`) : acceptable.map(({ key }) => `${key} : oui`);
 
+/** La section d'une couche dans la soumission, et le message qui la montre. */
+type LayerSection = Pick<LayerReview, "layer" | "messageId" | "body" | "outcomes"> & { proposedEvent: ReviewEvent | null };
+
+interface Histories {
+  histories: Map<string, ItemHistory>;
+  lastVerdictMessageId: string | null;
+  /** Les couches de la soumission, à la place où l'agent les a montrées d'abord ; aucune une fois que l'humain a fait poster. */
+  layerSections: LayerSection[];
+  /** Le dernier message de l'agent qui montre une couche. */
+  lastSubmissionMessageId: string | null;
+  lastPostingMessageId: string | null;
+}
+
 /**
- * Chaque élément du thread, par son nom : la dernière présentation remplace les précédentes. Présenté de nouveau autrement qu'en
- * trivial, il perd son verdict envoyé : il en attend un autre. Présenté de nouveau, il n'est plus en suspens.
+ * Chaque élément et chaque couche du thread : la dernière présentation remplace les précédentes. Présenté de nouveau autrement
+ * qu'en trivial, un élément perd son verdict envoyé : il en attend un autre. Présenté de nouveau, il n'est plus en suspens.
  */
-function readHistories(messages: ThreadMessage[]): { histories: Map<string, ItemHistory>; lastVerdictMessageId: string | null } {
+function readHistories(messages: ThreadMessage[]): Histories {
   const histories = new Map<string, ItemHistory>();
+  // `null` : l'humain a fait poster la couche, qui garde sa place si l'agent la montre de nouveau.
+  const layerSections = new Map<number, LayerSection | null>();
   let lastVerdictMessageId: string | null = null;
+  let lastSubmissionMessageId: string | null = null;
+  let lastPostingMessageId: string | null = null;
   for (const { id, author, text } of messages) {
     if (author === "human") {
       if (readHumanMessage(id, text, histories)) lastVerdictMessageId = id;
+      if (POSTING_LINE.test(text)) {
+        for (const layer of layerSections.keys()) layerSections.set(layer, null);
+        lastPostingMessageId = id;
+      }
       continue;
     }
     for (const part of splitAgentMessage(text)) {
-      if (part === "submission") {
+      if (part.kind === "layerSection") {
+        const { kind: _, ...section } = part;
+        layerSections.set(section.layer, { ...section, messageId: id });
+        lastSubmissionMessageId = id;
         for (const history of histories.values()) Object.assign(history, { closedBySubmission: true, verdictMessageIds: [], verdictTextMessageId: null });
         continue;
       }
@@ -307,7 +390,13 @@ function readHistories(messages: ThreadMessage[]): { histories: Map<string, Item
       });
     }
   }
-  return { histories, lastVerdictMessageId };
+  return {
+    histories,
+    lastVerdictMessageId,
+    layerSections: [...layerSections.values()].filter((section) => section !== null),
+    lastSubmissionMessageId,
+    lastPostingMessageId,
+  };
 }
 
 /** Le verdict proposé, à comparer à celui d'une autre présentation du même élément. */
@@ -354,6 +443,28 @@ export const unsentVerdictsPatch = (given: { key: string; messageId: string; ver
 /** Garde le texte pas encore validé d'un verdict ; vide, il s'oublie. */
 export const verdictTextPatch = (key: string, kind: VerdictTextKind, messageId: string, text: string): MetadataPatch =>
   text === "" ? { remove: [verdictTextKey(key, kind)] } : { set: { [verdictTextKey(key, kind)]: { messageId, text } } };
+
+/** Donne à chaque couche l'événement que l'humain choisit ; le message qui la montre dit s'il vaut encore. */
+export const reviewEventsPatch = (chosen: { layer: number; messageId: string; event: ReviewEvent }[]): MetadataPatch => ({
+  set: Object.fromEntries(chosen.map(({ layer, messageId, event }) => [reviewEventKey(layer), { messageId, event }])),
+});
+const reviewEventKey = (layer: number) => `reviewEvent/${layer}`;
+const storedEventSchema = z.object({ messageId: z.string(), event: reviewEventSchema });
+
+function layerReviewOf({ proposedEvent, ...section }: LayerSection, stored: Record<string, unknown>): LayerReview {
+  const { requested, refused, failed } = section.outcomes;
+  // L'agent ne demande des changements que pour une demande ou un échec : il y en a, même si aucune ligne ne se lit ainsi.
+  const approvable = proposedEvent !== "requestChanges" && requested + refused + failed === 0;
+  const { data } = storedEventSchema.safeParse(stored[reviewEventKey(section.layer)]);
+  const wanted = data?.messageId === section.messageId ? data.event : proposedEvent;
+  const event = approvable ? (wanted ?? "comment") : wanted === "comment" ? "comment" : "requestChanges";
+  return { ...section, event, approvable, approvableTogether: approvable && event !== "approve" };
+}
+
+const composePostingMessage = (layerReviews: LayerReview[]) =>
+  `Poste les reviews : ${layerReviews.map(({ layer, event }) => `#${layer} ${REVIEW_EVENT_NAMES[event]}`).join(" · ")}`;
+/** La ligne par laquelle l'humain fait poster les reviews, qu'elle vienne du plugin ou du composer. */
+const POSTING_LINE = /^\s*Poste les reviews\s*:.*#\d/im;
 
 const storedVerdictSchema = z.object({ messageId: z.string(), verdict: unsentVerdictSchema });
 const storedTextSchema = z.object({ messageId: z.string(), text: z.string() });
@@ -422,7 +533,10 @@ function composeVerdict(verdict: UnsentVerdict, item: PresentedItem): string {
 }
 
 const ITEM_START = /^\s*(?:[-*+]\s+|#+\s+)?🔎️?\s*(?:\*\*)?([EV]\d+)(?!\d)/u;
-const SUBMISSION_START = /^\s*📤️?\s*\*\*#\d+\*\*/u;
+const LAYER_START = /^\s*📤️?\s*\*\*#(\d+)\*\*(?:\s*[-–—]\s*\*\*(.+?)\*\*)?/u;
+// - ↩ E4 · le reste. Sur une vérification manuelle, ✗ dit un échec.
+const OUTCOME_BY_MARK: Record<string, Outcome> = { "↩": "requested", "✓": "resolved", "☑": "checked", "✗": "refused", "⏸": "postponed" };
+const OUTCOME_LINE = /^\s*[-*+]\s+(↩|✓|☑|✗|⏸)\uFE0F?\s*(?:\*\*)?([EV])\d/u;
 // 🔎 **E4** - **titre** : le reste. Le titre peut contenir une mise en forme : il va jusqu'au premier gras fermant que suit « : ».
 const ITEM_HEADER = /^\s*(?:[-*+]\s+|#+\s+)?🔎️?\s*\*\*[EV]\d+\*\*\s*[-–—]\s*\*\*(.+?)\*\*\s*:\s*(.*)$/u;
 const TRIVIAL_VERDICT = /^(.*?)\s*➡️?\s*ok\s*:\s*(\S.*)$/u;
@@ -460,16 +574,41 @@ function readLines(text: string): MessageLine[] {
   });
 }
 
-/** Ce qu'un message de l'agent présente, dans l'ordre : ses éléments, et la soumission pour chacune de ses sections. */
-function splitAgentMessage(text: string): (PresentedItem | "submission")[] {
+/** Ce qu'un message de l'agent présente, dans l'ordre : ses éléments, et les couches de sa soumission. */
+function splitAgentMessage(text: string): (PresentedItem | ShownLayerSection)[] {
   const lines = readLines(text);
   const starts = lines.flatMap((line, index) =>
-    !line.quoted && (ITEM_START.test(line.text) || SUBMISSION_START.test(line.text)) ? [index] : [],
+    !line.quoted && (ITEM_START.test(line.text) || LAYER_START.test(line.text)) ? [index] : [],
   );
   return starts.map((start, k) => {
     const key = ITEM_START.exec(lines[start]!.text)?.[1];
-    return key === undefined ? "submission" : readItem(key, lines.slice(start, starts[k + 1]));
+    const following = lines.slice(start, starts[k + 1]);
+    if (key !== undefined) return readItem(key, following);
+    const next = starts[k + 1];
+    return readLayerSection(following, next !== undefined && LAYER_START.test(lines[next]!.text));
   });
+}
+
+type ShownLayerSection = Omit<LayerSection, "messageId"> & { kind: "layerSection" };
+
+/** La couche dont la section s'ouvre à la première de ces lignes ; `sectionFollows` : une autre section la suit. */
+function readLayerSection([header, ...lines]: MessageLine[], sectionFollows: boolean): ShownLayerSection {
+  const [, layer, eventName] = LAYER_START.exec(header!.text)!;
+  const outcomes: LayerReview["outcomes"] = { requested: 0, refused: 0, failed: 0, resolved: 0, checked: 0, postponed: 0 };
+  const outcomeAt = lines.findIndex(({ text, quoted }) => !quoted && OUTCOME_LINE.test(text));
+  for (const { text, quoted } of lines) {
+    const [, mark, type] = (!quoted && OUTCOME_LINE.exec(text)) || [];
+    if (mark !== undefined) outcomes[mark === "✗" && type === "V" ? "failed" : OUTCOME_BY_MARK[mark]!]++;
+  }
+  const text = joinLines(outcomeAt === -1 ? lines : lines.slice(0, outcomeAt)).replace(/^\*\*Message\s*:?\*\*\s*:?\s*/, "");
+  return {
+    kind: "layerSection",
+    layer: Number(layer),
+    proposedEvent: reviewEventSchema.options.find((event) => REVIEW_EVENT_NAMES[event].toLowerCase() === eventName?.trim().toLowerCase()) ?? null,
+    // Sans ligne d'élément ni section qui la suive, rien ne sépare le message de ce que l'agent écrit après la soumission.
+    body: outcomeAt === -1 && !sectionFollows ? text.split(/\n\s*\n/)[0]! : text.replace(/\n\s*---$/, ""),
+    outcomes,
+  };
 }
 
 /** L'élément qui s'ouvre à la première de ces lignes ; ce qui le suit dans le message est ignoré. */

@@ -136,7 +136,19 @@ Un verdict écrit par l'humain dans le composer compte comme un verdict envoyé 
 
 Pendant l'envoi, aucun verdict ne change. Un envoi qui échoue garde les verdicts, que l'humain peut changer avant de réessayer.
 
+### Soumission
+
+La soumission réunit les sections `📤 **#<PR>** - **<événement>**` que montre l'agent, une par couche. Une couche montrée de nouveau remplace sa section précédente.
+
+L'humain choisit l'événement de chaque couche, « Commenter », « Demander des changements » ou « Approuver », à partir de celui que propose l'agent. Une couche dont la review porte une demande ou un échec ne peut pas être approuvée.
+
+Un seul geste passe à « Approuver » toutes les couches dont la review ne porte ni demande ni échec.
+
+L'événement choisi est conservé jusqu'à l'envoi. Il est perdu quand l'agent montre de nouveau la couche.
+
 ### Emplacement et ligne de la revue
+
+L'humain juge les éléments et fait poster la soumission au-dessus du composer ou, quand le panneau couvre le thread, dans l'onglet Revue. L'onglet Revue n'existe que dans ce cas, à partir du premier élément.
 
 Un nouvel élément ou une soumission n'ouvre rien de lui-même : l'humain choisit quand il y répond.
 

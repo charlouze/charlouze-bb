@@ -7,7 +7,7 @@ import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import { readGrilling, unsentAnswerPatch } from "./grilling/reader";
-import { readGuidedReview, unsentVerdictsPatch, verdictTextPatch, type VerdictTextKind } from "./guided-review/reader";
+import { readGuidedReview, reviewEventsPatch, unsentVerdictsPatch, verdictTextPatch, type VerdictTextKind } from "./guided-review/reader";
 import { OVER_THREAD_QUERY } from "./panel";
 import type { MetadataPatch, ThreadMessage } from "./thread";
 
@@ -73,6 +73,7 @@ function serverOf(messages: ThreadMessage[], activity: Activity = {}) {
     saveVerdicts: ({ verdicts }: { verdicts: Parameters<typeof unsentVerdictsPatch>[0] }) => patch(unsentVerdictsPatch(verdicts)),
     saveVerdictText: ({ key, kind, messageId, text }: Record<"key" | "messageId" | "text", string> & { kind: VerdictTextKind }) =>
       patch(verdictTextPatch(key, kind, messageId, text)),
+    saveReviewEvents: ({ events }: { events: Parameters<typeof reviewEventsPatch>[0] }) => patch(reviewEventsPatch(events)),
   };
 }
 type Server = ReturnType<typeof serverOf>;
@@ -118,7 +119,7 @@ const field = (slot: Slot) => slot.getByRole("textbox", { name: /^(Ta demande|Ce
 const sendButton = (slot: Slot) => slot.getByRole("button", { name: "Envoyer les verdicts" }) as HTMLButtonElement;
 
 describe("ligne de la revue", () => {
-  it("n'existe pas avant le premier élément, arrive avec lui sans rien ouvrir, et part avec la soumission", async () => {
+  it("n'existe pas avant le premier élément, arrive avec lui sans rien ouvrir, et laisse la place à la soumission", async () => {
     const messages = [agent("1", "Je lis la pile.")];
     const slot = renderLine(messages);
     await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(1));
@@ -136,13 +137,33 @@ describe("ligne de la revue", () => {
 
     messages.push(submission);
     await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
-    await waitFor(() => expect(slot.queryByText(/^Revue/)).toBeNull());
+    await slot.findByText("Soumission à poster · 1 review");
+    expect(slot.queryByText(/^Revue/)).toBeNull();
+    expect(slot.queryByRole("list")).toBeNull();
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
   });
 
   it("compte les triviaux quand aucun élément n'attend de verdict", async () => {
     const slot = renderLine([agent("1", "- 🔎 **E1** - **Titre** : point libre · #1 ➡️ ok : rien.")]);
 
     await slot.findByText("Revue · 1 trivial");
+  });
+
+  it("ne dit plus que l'envoi a échoué quand il n'y a plus de message à réessayer", async () => {
+    const messages = [agent("1", request("E1"))];
+    const slot = await renderUnfolded(messages, { submittingBlockedReason: "Hors ligne" });
+    await gesture(slot, "Demander");
+    await waitFor(() => expect(sendButton(slot).disabled).toBe(false));
+    fireEvent.click(sendButton(slot));
+    await slot.findByRole("alert");
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+    expect(slot.getByRole("alert").textContent).toBe("L'envoi a échoué");
+
+    messages.push(agent("2", request("E2")));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+
+    await slot.findByText("Revue · 1 verdict sur 2");
+    expect(slot.queryByRole("alert")).toBeNull();
   });
 
   it("compte les éléments en suspens quand il ne reste qu'eux", async () => {
@@ -553,6 +574,183 @@ describe("envoi en cours", () => {
     expect(inSeries.getByRole("button", { name: "Envoi en cours…" })).toBeTruthy();
     expect(series.inspection.composer.submits).toHaveLength(1);
     expect(review.inspection.composer.submits).toEqual([]);
+  });
+});
+
+describe.each([
+  ["bannière", renderLine, "desktop"],
+  ["onglet Revue", renderTab, "phone"],
+] as const)("soumission, dans %s", (_, renderSubmission, device) => {
+  const realSubmission = agent("776", fixture("guided-review/fixtures/review-thr_qntpmg6yb9-05.assistant.txt"));
+  const open = async (source: ThreadMessage[] | Server, composer?: ComposerOptions) => {
+    setWidth(device);
+    const slot = renderSubmission(source, composer);
+    if (device === "desktop") fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
+    await slot.findByRole("list", { name: "Soumission" });
+    return slot;
+  };
+  const eventOf = (slot: Slot, layer: number) => slot.getByRole("combobox", { name: `Événement de #${layer}` }) as HTMLSelectElement;
+  const chosen = (slot: Slot) => slot.getAllByRole("combobox").map((select) => (select as HTMLSelectElement).value);
+  const postButton = (slot: Slot) => slot.getByRole("button", { name: device === "phone" ? "Poster les 8" : "Poster les 8 reviews" }) as HTMLButtonElement;
+
+  it("montre la review de chaque couche : son bilan, son message et l'événement proposé", async () => {
+    const slot = await open([presentation, realSubmission]);
+
+    expect(within(slot.getByRole("list", { name: "Soumission" })).getAllByRole("listitem").map((review) => /^#\d+ ([^R]*)/.exec(review.textContent!)![1])).toEqual([
+      expect.stringMatching(/^1 demande · 1 résolu/),
+      expect.stringMatching(/^3 résolus/),
+      expect.stringMatching(/^aucun élément/),
+      expect.stringMatching(/^5 résolus/),
+      expect.stringMatching(/^4 résolus/),
+      expect.stringMatching(/^2 résolus · 1 case cochée/),
+      expect.stringMatching(/^2 demandes · 4 résolus/),
+      expect.stringMatching(/^1 refusé · 1 résolu/),
+    ]);
+    expect(slot.getByText("Relu : aucun point d'attention, rien à demander.")).toBeTruthy();
+    expect(chosen(slot)).toEqual(["requestChanges", "comment", "comment", "comment", "comment", "comment", "requestChanges", "requestChanges"]);
+    expect(slot.getByText("Rien n'est encore posté")).toBeTruthy();
+  });
+
+  it("n'offre pas d'approuver une couche qui porte une demande", async () => {
+    const slot = await open([presentation, realSubmission]);
+    const canApprove = (layer: number) => !(within(eventOf(slot, layer)).getByRole("option", { name: "Approuver" }) as HTMLOptionElement).disabled;
+
+    expect([222, 223, 229, 230].map(canApprove)).toEqual([false, true, false, false]);
+  });
+
+  it("retrouve l'événement choisi après un rechargement, et approuve d'un geste les autres couches sans demande", async () => {
+    const server = serverOf([presentation, realSubmission]);
+    const slot = await open(server);
+    fireEvent.change(eventOf(slot, 223), { target: { value: "approve" } });
+    await waitFor(() => expect(eventOf(slot, 223).value).toBe("approve"));
+    cleanup();
+
+    const again = await open(server);
+    expect(eventOf(again, 223).value).toBe("approve");
+    fireEvent.click(again.getByRole("button", { name: device === "phone" ? "Approuver les 4" : "Approuver les 4 couches sans demande" }));
+
+    await waitFor(() =>
+      expect(chosen(again)).toEqual(["requestChanges", "approve", "approve", "approve", "approve", "approve", "requestChanges", "requestChanges"]),
+    );
+    expect(again.queryByRole("button", { name: /^Approuver/ })).toBeNull();
+  });
+
+  it("fait tout poster d'un message, garde le brouillon et laisse le panneau ouvert", async () => {
+    const messages = [presentation, realSubmission];
+    const activity: Activity = { agentWorking: true };
+    const slot = await open(serverOf(messages, activity), { text: "mon brouillon" });
+
+    fireEvent.click(postButton(slot));
+
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    expect(slot.inspection.composer.text).toBe("mon brouillon");
+    expect(slot.getAllByText("en cours")).toHaveLength(8);
+    expect(slot.queryAllByRole("combobox")).toEqual([]);
+    expect(slot.queryByRole("button", { name: /^Approuver/ })).toBeNull();
+    expect((slot.getByRole("button", { name: "Envoi en cours…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
+
+    messages.push(human("800", "Poste les reviews : #222 Demander des changements · #223 Commenter"));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await waitFor(() => expect(slot.queryByRole("list", { name: "Soumission" })).toBeNull());
+    expect(slot.queryByText(/^Soumission/)).toBeNull();
+    expect(slot.inspection.experimental_panelCalls).toEqual([]);
+  });
+
+  it("ne fait pas poster sous l'événement remplacé tant que la vue n'a pas été relue avec le nouveau", async () => {
+    const server = serverOf([presentation, realSubmission]);
+    let readable = true;
+    const getGuidedReview = () => {
+      if (!readable) throw new Error("Hors ligne");
+      return server.getGuidedReview();
+    };
+    const slot = await open({ ...server, getGuidedReview });
+
+    readable = false;
+    fireEvent.change(eventOf(slot, 223), { target: { value: "approve" } });
+    await waitFor(() => expect(server.getGuidedReview().submission!.sending.message).toContain("#223 Approuver"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(postButton(slot).disabled).toBe(true);
+
+    readable = true;
+    await waitFor(() => expect(postButton(slot).disabled).toBe(false), { timeout: 4000 });
+    expect(eventOf(slot, 223).value).toBe("approve");
+  });
+
+  it("annonce un envoi refusé, garde les événements choisis, puis réessaie", async () => {
+    const composer: NonNullable<ComposerOptions> = { submittingBlockedReason: "Hors ligne" };
+    const slot = await open([presentation, realSubmission], composer);
+    fireEvent.change(eventOf(slot, 223), { target: { value: "approve" } });
+    await waitFor(() => expect(postButton(slot).disabled).toBe(false));
+    fireEvent.click(postButton(slot));
+
+    expect((await slot.findByRole("alert")).textContent).toBe("L'envoi a échoué. Les événements choisis sont gardés.");
+    expect(eventOf(slot, 223).value).toBe("approve");
+
+    delete composer.submittingBlockedReason;
+    fireEvent.click(slot.getByRole("button", { name: "Réessayer" }));
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+  });
+});
+
+describe("ligne de la revue, une fois la soumission montrée", () => {
+  it("dit combien de reviews sont à poster, puis que l'envoi est en cours", async () => {
+    const activity: Activity = {};
+    const slot = renderLine(serverOf([presentation, submission], activity));
+    fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
+    expect(slot.getByText("Soumission · 1 review, sous ton nom")).toBeTruthy();
+    expect(slot.getByRole("button", { name: "Poster la review" })).toBeTruthy();
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+
+    activity.queuedMessages = ["Poste les reviews : #222 Commenter"];
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+
+    await slot.findByText("Envoi des reviews en cours…");
+    expect(slot.getByRole("button", { name: "Voir" })).toBeTruthy();
+  });
+
+  it("dit que l'envoi a échoué jusqu'à ce que l'agent montre une couche de nouveau", async () => {
+    const messages = [presentation, submission];
+    const slot = renderLine(messages, { submittingBlockedReason: "Hors ligne" });
+    fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
+    fireEvent.click(slot.getByRole("button", { name: "Poster la review" }));
+    await slot.findByRole("alert");
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+
+    messages.push(agent("910", "Je reprends le message de #222."));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    expect(slot.getByRole("alert").textContent).toBe("L'envoi a échoué");
+
+    messages.push({ ...submission, id: "920" });
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await slot.findByText("Soumission à poster · 1 review");
+    expect(slot.queryByRole("alert")).toBeNull();
+  });
+
+  it("dit encore que l'envoi est en cours quand l'agent montre une couche de nouveau pendant que le message est en file", async () => {
+    const messages = [presentation, submission];
+    const activity: Activity = { agentWorking: true };
+    const slot = renderLine(serverOf(messages, activity));
+    fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
+    fireEvent.click(slot.getByRole("button", { name: "Poster la review" }));
+    await slot.findByRole("button", { name: "Envoi en cours…" });
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+
+    activity.queuedMessages = ["Poste les reviews : #222 Commenter"];
+    messages.push(agent("910", "📤 **#223** - **Commenter**\n\n**Message** : Relu."));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    fireEvent.click(slot.getByRole("button", { name: "Voir" }));
+    await waitFor(() => expect(slot.getAllByText("en cours")).toHaveLength(2));
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+    expect(slot.getByText("Envoi des reviews en cours…")).toBeTruthy();
+  });
+
+  it("mène à l'onglet Revue quand le panneau couvre le thread", async () => {
+    setWidth("phone");
+    const slot = renderLine([presentation, submission]);
+    fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
+
+    expect(slot.inspection.experimental_panelCalls).toMatchObject([{ method: "openTab", options: { tab: { id: "guided-review" } } }]);
   });
 });
 

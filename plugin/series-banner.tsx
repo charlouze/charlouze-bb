@@ -29,7 +29,7 @@ export function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: s
 /** Où en est la série en cours, en une ligne : combien de ses questions ont une réponse, ou son envoi. */
 export function CurrentSeriesStatus({
   threadId,
-  series: { seriesId, answeredCount, questions },
+  series: { seriesId, answerMessage, answeredCount, questions },
   submitShown,
 }: {
   threadId: string;
@@ -37,7 +37,7 @@ export function CurrentSeriesStatus({
   submitShown?: boolean;
 }) {
   return (
-    <SendingStatus threadId={threadId} sendingId={seriesId} submitShown={submitShown}>
+    <SendingStatus threadId={threadId} sendingId={seriesId} message={answerMessage} submitShown={submitShown}>
       {`Série en cours · ${counted(answeredCount, "réponse", "réponses")} sur ${questions.length}`}
     </SendingStatus>
   );

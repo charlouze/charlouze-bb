@@ -164,6 +164,17 @@ describe("revue guidée", () => {
     expect((await guidedReviewIn(harness)).sending.message).toBe("V1 : reportée : sans raison donnée");
   });
 
+  it("garde l'événement choisi pour chaque couche, et refuse un événement inconnu", async () => {
+    const shown = `${item("E1")}\n\n📤 **#1** - **Commenter**\n\n**Message** : Relu.\n\n📤 **#2** - **Commenter**\n\n**Message** : Relu.`;
+    const harness = await load({ rows: [agent(10, shown)], threads: inMemoryMetadata() });
+    const save = (layer: number, event: string) => harness.callRpc("saveReviewEvents", { threadId: "t", events: [{ layer, messageId: "10", event }] });
+
+    await expect(save(1, "dismiss")).rejects.toThrow();
+    await Promise.all([save(1, "requestChanges"), save(2, "approve")]);
+
+    expect((await guidedReviewIn(harness)).submission!.sending.message).toBe("Poste les reviews : #1 Demander des changements · #2 Approuver");
+  });
+
   it("dit si un message de verdicts attend dans la file", async () => {
     const harness = await load({
       thread: { queuedMessageCount: 1 },

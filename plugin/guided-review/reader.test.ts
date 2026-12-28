@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 import {
   readGuidedReview,
+  reviewEventsPatch,
   unsentVerdictsPatch,
   verdictTextPatch,
   type FullItem,
   type GuidedReviewView,
+  type ReviewEvent,
   type ReviewItem,
   type UnsentVerdict,
   type VerdictTextKind,
@@ -744,4 +746,163 @@ it("ouvre après une demande jugée la suivante sans verdict, puis la première 
   review.judge({ E1: ok, E3: adopted });
   expect([openedAfter("E1"), openedAfter("E4")]).toEqual(["E4", null]);
   expect(review.view().firstOpened).toBe("E4");
+});
+
+describe("soumission", () => {
+  /** La section d'une couche, au format du framework. */
+  const section = (layer: number, event = "Commenter", ...lines: string[]) =>
+    [`📤 **#${layer}** - **${event}**`, `**Message** : Relu #${layer}.`, lines.map((line) => `- ${line}`).join("\n")].join("\n\n").trim();
+  const resolved = "✓ E1 · résolu";
+  const request = "↩ E1 · `src/a.ts:41-41` : « Renomme-le »";
+  const refused = "✗ E1 · refusé : renomme-le";
+  const failedCheck = "✗ V1 · échouée : rien ne se passe";
+  const postponedCheck = "⏸ V1 · reportée : à l'usage réel";
+
+  /** Une revue dont l'agent a montré ces sections, et où l'humain choisit des événements. */
+  function submissionOf(...sections: string[]) {
+    const review = [["agent", full("E1")], ["human", "E1 : oui"], ["agent", sections.join("\n\n")]] as Parameters<typeof thread>;
+    const metadata: Record<string, unknown> = {};
+    const submission = () => readGuidedReview({ messages: thread(...review), metadata }).submission;
+    return {
+      submission,
+      say: (...more: Parameters<typeof thread>) => void review.push(...more),
+      choose: (events: Record<number, ReviewEvent>) => {
+        const chosen = submission()!.layerReviews.filter(({ layer }) => layer in events);
+        Object.assign(metadata, reviewEventsPatch(chosen.map(({ layer, messageId }) => ({ layer, messageId, event: events[layer]! }))).set);
+      },
+      events: () => submission()?.layerReviews.map(({ layer, event }) => [layer, event]),
+      message: () => submission()?.sending.message,
+    };
+  }
+
+  it("lit une section par couche dans une vraie revue, avec son message et son bilan", () => {
+    const { submission } = read(...realGuidedReview.slice(0, 5));
+    const none = { requested: 0, refused: 0, failed: 0, resolved: 0, checked: 0, postponed: 0 };
+
+    expect(submission!.layerReviews.map(({ layer, event, outcomes }) => [layer, event, outcomes])).toEqual([
+      [222, "requestChanges", { ...none, requested: 1, resolved: 1 }],
+      [223, "comment", { ...none, resolved: 3 }],
+      [225, "comment", none],
+      [226, "comment", { ...none, resolved: 5 }],
+      [227, "comment", { ...none, resolved: 4 }],
+      [228, "comment", { ...none, resolved: 2, checked: 1 }],
+      [229, "requestChanges", { ...none, requested: 2, resolved: 4 }],
+      [230, "requestChanges", { ...none, refused: 1, resolved: 1 }],
+    ]);
+    expect(submission!.layerReviews[0]!.body).toBe(
+      "Relu. Il manque une phrase dans `CONTRIBUTING.md`, demandée dans le fil de la ligne `Git history`.",
+    );
+    expect(submission!.layerReviews.filter(({ approvable }) => approvable).map(({ layer }) => layer)).toEqual([223, 225, 226, 227, 228]);
+    expect(submission!.sending.message).toBe(
+      "Poste les reviews : #222 Demander des changements · #223 Commenter · #225 Commenter · #226 Commenter · #227 Commenter · #228 Commenter · #229 Demander des changements · #230 Demander des changements",
+    );
+  });
+
+  it("n'existe pas sans élément, ni tant qu'un élément attend un verdict", () => {
+    expect(read(["agent", section(1)]).submission).toBeNull();
+    expect(read(["agent", full("E1")]).submission).toBeNull();
+
+    const review = submissionOf(section(1));
+    review.say(["human", "Je reviens sur E1 : en suspens"], ["agent", full("E1")]);
+    expect(review.submission()).toBeNull();
+    review.say(["human", "E1 : oui"], ["agent", section(1)]);
+    expect(review.events()).toEqual([[1, "comment"]]);
+  });
+
+  it("remplace, à sa place, la section d'une couche montrée de nouveau, et y perd l'événement choisi", () => {
+    const review = submissionOf(section(1, "Commenter", resolved), section(2), section(3));
+    review.choose({ 1: "approve", 2: "approve" });
+    expect(review.message()).toBe("Poste les reviews : #1 Approuver · #2 Approuver · #3 Commenter");
+
+    review.say(["human", "Corrige le message de #1."], ["agent", section(1, "Commenter", resolved, resolved.replace("E1", "E2"))]);
+
+    expect(review.events()).toEqual([[1, "comment"], [2, "approve"], [3, "comment"]]);
+    expect(review.submission()!.layerReviews[0]!.outcomes.resolved).toBe(2);
+  });
+
+  it.each([
+    ["une demande", request],
+    ["un point refusé", refused],
+    ["un échec", failedCheck],
+  ])("ne laisse pas approuver une couche qui porte %s, même proposée ou choisie ainsi", (_, line) => {
+    const review = submissionOf(section(1, "Approuver", resolved, line));
+    review.choose({ 1: "approve" });
+
+    expect(review.submission()!.layerReviews[0]).toMatchObject({ event: "requestChanges", approvable: false, approvableTogether: false });
+    review.choose({ 1: "comment" });
+    expect(review.events()).toEqual([[1, "comment"]]);
+  });
+
+  it("ne laisse pas approuver une couche où l'agent demande des changements sans qu'aucune demande se lise", () => {
+    expect(submissionOf(section(1, "Demander des changements")).submission()!.layerReviews[0]!.approvable).toBe(false);
+  });
+
+  it("n'approuve ensemble que les couches sans demande ni échec, reports compris, et pas encore approuvées", () => {
+    const review = submissionOf(section(1), section(2, "Commenter", request), section(3, "Commenter", postponedCheck), section(4, "Approuver", resolved));
+    const approvableTogether = () => review.submission()!.layerReviews.flatMap(({ layer, approvableTogether }) => (approvableTogether ? [layer] : []));
+    expect(approvableTogether()).toEqual([1, 3]);
+
+    review.choose({ 1: "approve", 3: "approve" });
+    expect(approvableTogether()).toEqual([]);
+    expect(review.events()).toEqual([[1, "approve"], [2, "comment"], [3, "approve"], [4, "approve"]]);
+  });
+
+  it("propose de commenter quand l'événement ne se lit pas, et ignore un choix de forme inconnue", () => {
+    expect(submissionOf(section(1, "Autre")).events()).toEqual([[1, "comment"]]);
+    const messages = thread(["agent", `${full("E1")}\n\n${section(1)}`]);
+    for (const value of ["approve", { messageId: "1", event: "autre" }, { messageId: "0", event: "approve" }, { event: "approve" }])
+      expect(readGuidedReview({ messages, metadata: { "reviewEvent/1": value } }).submission!.layerReviews[0]!.event).toBe("comment");
+  });
+
+  it("garde tout le message d'une couche, sans ce que l'agent écrit après la dernière", () => {
+    const [first, second, last] = submissionOf(
+      "📤 **#1** - **Commenter**\n\n**Message** : Un.\n\nDeux.",
+      "📤 **#2** - **Commenter**\n\n**Message** : Un.\n\n- Deux.\n\n- ✓ E1 · résolu",
+      "📤 **#3** - **Commenter**\n\n**Message** : Un.\n\nJe poste ces reviews ?",
+    ).submission()!.layerReviews.map(({ body }) => body) as [string, string, string];
+
+    expect([first, second, last]).toEqual(["Un.\n\nDeux.", "Un.\n\n- Deux.", "Un."]);
+  });
+
+  it("part avec le message qui fait poster, et ne revient qu'avec les couches montrées de nouveau", () => {
+    const review = submissionOf(section(1), section(2));
+    const { sendingId } = review.submission()!.sending;
+    review.say(["human", "approuve"]);
+    expect(review.submission()!.layerReviews).toHaveLength(2);
+
+    review.say(["human", review.message()!]);
+    expect(review.submission()).toBeNull();
+
+    review.say(["agent", section(2)]);
+    expect(review.events()).toEqual([[2, "comment"]]);
+    expect(review.submission()!.sending.sendingId).not.toBe(sendingId);
+  });
+
+  it("change l'identifiant de son envoi quand l'agent montre une couche de nouveau, et pas pour un autre message", () => {
+    const review = submissionOf(section(1), section(2));
+    const { sendingId } = review.submission()!.sending;
+    review.say(["human", "Corrige le message de #1."], ["agent", "Je le reprends."]);
+    expect(review.submission()!.sending.sendingId).toBe(sendingId);
+
+    review.say(["agent", section(1)]);
+    expect(review.submission()!.sending.sendingId).not.toBe(sendingId);
+  });
+
+  it("garde l'ordre des couches quand elles reviennent, après l'envoi, dans un autre", () => {
+    const review = submissionOf(section(1), section(2), section(3));
+    review.say(["human", review.message()!], ["agent", section(3)], ["agent", section(1)]);
+
+    expect(review.message()).toBe("Poste les reviews : #1 Commenter · #3 Commenter");
+  });
+
+  it.each([
+    [{}, false, false],
+    [{ agentWorking: true }, true, false],
+    [{ queuedMessages: ["Poste les reviews : #1 Commenter"] }, true, true],
+    [{ queuedMessages: ["Bonjour."] }, false, false],
+  ])("dit si le message qui fait poster peut encore arriver, et s'il est en file : %j", (activity, canArrive, queued) => {
+    const { submission } = readGuidedReview({ messages: thread(["agent", `${full("E1")}\n\n${section(1)}`]), ...activity });
+
+    expect(submission!.sending).toMatchObject({ canArrive, queued });
+  });
 });
