@@ -36,6 +36,6 @@ export default definePluginApp((app) => {
     layout: "flush",
     component: GuidedReviewTab,
     // Ailleurs que par-dessus le thread, la revue se lit au-dessus du composer : l'onglet n'existe pas, et rien n'est lu pour lui.
-    useVisible: ({ threadId }) => (useGuidedReviewView(usePanelOverThread() ? threadId : null)?.itemCount ?? 0) > 0,
+    useVisible: ({ threadId }) => (useGuidedReviewView(usePanelOverThread() ? threadId : null).view?.itemCount ?? 0) > 0,
   });
 });

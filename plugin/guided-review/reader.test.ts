@@ -1,7 +1,15 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { ThreadMessage } from "../thread";
-import { readGuidedReview, type FullItem, type GuidedReviewView } from "./reader";
+import type { MetadataPatch, ThreadMessage } from "../thread";
+import {
+  readGuidedReview,
+  changeRequestTextPatch,
+  unsentVerdictsPatch,
+  type FullItem,
+  type GuidedReviewView,
+  type ReviewItem,
+  type UnsentVerdict,
+} from "./reader";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
 /** Un thread : `agent:` ou `human:` devant chaque message. */
@@ -298,4 +306,321 @@ it("revient avec l'élément présenté après une soumission, et ne compte que 
 
   expect(view.reviewLine).toEqual({ verdictCount: 0, expectedCount: 1, trivialCount: 0, onHoldCount: 0 });
   expect(view.proposedOks.map(({ judged }) => judged)).toEqual([true, true, false]);
+});
+
+const adopted: UnsentVerdict = { kind: "adopted" };
+const ok: UnsentVerdict = { kind: "ok" };
+const request = (text: string): UnsentVerdict => ({ kind: "changeRequest", text });
+const itemsOf = (view: GuidedReviewView): ReviewItem[] => [
+  ...view.proposedChangeRequests,
+  ...view.proposedOks,
+  ...view.trivialItems,
+  ...view.manualChecks,
+];
+const itemIn = (view: GuidedReviewView, key: string) => itemsOf(view).find((item) => item.key === key)!;
+
+/** Un thread où l'humain juge : `messages` peut grandir, et chaque valeur répond au message que la vue du moment désigne. */
+function reviewOf(...first: Parameters<typeof thread>) {
+  const messages = [...first];
+  const metadata: Record<string, unknown> = {};
+  const view = () => readGuidedReview({ messages: thread(...messages), metadata });
+  const patch = ({ set = {}, remove = [] }: MetadataPatch) => {
+    Object.assign(metadata, set);
+    for (const key of remove) delete metadata[key];
+  };
+  const messageIdOf = (key: string) => itemIn(view(), key).judging!.messageId;
+  return {
+    view,
+    say: (...more: Parameters<typeof thread>) => void messages.push(...more),
+    judge: (verdicts: Record<string, UnsentVerdict>) =>
+      patch(unsentVerdictsPatch(Object.entries(verdicts).map(([key, verdict]) => ({ key, messageId: messageIdOf(key), verdict })))),
+    type: (key: string, text: string) => patch(changeRequestTextPatch(key, itemIn(view(), key).judging!.changeRequestTextMessageId, text)),
+    unsent: (key: string) => itemIn(view(), key).unsentVerdict?.text ?? null,
+    changeRequestText: (key: string) => itemIn(view(), key).judging?.changeRequestText ?? null,
+  };
+}
+
+const proposedRequest = (key: string, text = "« x »") => full(key, { verdict: `Demander : ${text}` });
+
+describe("message des verdicts", () => {
+  const presented = separated(proposedRequest("E1"), full("E2"), "🔎 **E3** illisible", proposedRequest("E4"), full("E5"));
+
+  it("porte une ligne par élément, dans l'ordre où l'agent les a présentés", () => {
+    const review = reviewOf(["agent", presented]);
+    review.judge({ E5: request("Renomme-le\n\n  en `lireVue`.  "), E4: ok, E3: ok, E2: adopted, E1: adopted });
+
+    expect(review.view().sending).toMatchObject({
+      message: "E1 : oui\nE2 : oui\nE3 : ok\nE4 : ok\nE5 : Renomme-le en `lireVue`.",
+      missingCount: 0,
+      unsentCount: 5,
+    });
+  });
+
+  it("laisse adopter ensemble les seuls ok proposés encore sans verdict", () => {
+    const review = reviewOf(["agent", separated(presented, full("E6"), full("E7"))], ["human", "E2 : oui"]);
+    review.judge({ E5: request("Renomme-le") });
+
+    expect(keys(review.view().adoptableOks)).toEqual(["E6", "E7"]);
+  });
+
+  it.each<[string, UnsentVerdict]>([
+    ["adopté", adopted],
+    ["« ok »", ok],
+    ["une demande", request("Renomme-le")],
+    ["une demande sur plusieurs lignes, dont une a la forme d'un verdict", request("Fais ceci :\r\nE2 : ok\n- **cela**")],
+    ["une demande en gras", request("**Renomme**-le")],
+    ["une demande avec un séparateur de lignes Unicode", request("a\u2028b")],
+    ...["ok", "OK !", "oui", "Oui.", "en suspens", "ok : renomme-le", "reportée", "reportée : plus tard"].map(
+      (text): [string, UnsentVerdict] => [`une demande dont le texte est « ${text} »`, request(text)],
+    ),
+  ])("est relu comme les mêmes verdicts : %s", (_, verdict) => {
+    for (const key of ["E1", "E2", ...(verdict.kind === "adopted" ? [] : ["E3"])]) {
+      const review = reviewOf(["agent", key === "E3" ? "🔎 **E3** illisible" : separated(key === "E1" ? proposedRequest(key) : full(key))]);
+      review.judge({ [key]: verdict });
+      const { unsentVerdict } = itemIn(review.view(), key);
+      review.say(["human", review.view().sending.message!]);
+
+      const { sentVerdict, judged } = itemIn(review.view(), key);
+      expect(judged).toBe(true);
+      expect(sentVerdict).toEqual(unsentVerdict);
+      expect(sentVerdict!.kind).toBe(verdict.kind === "adopted" ? (key === "E1" ? "changeRequest" : "ok") : verdict.kind);
+      expect(review.view().sending).toMatchObject({ message: null, unsentCount: 0, missingCount: 0 });
+    }
+  });
+
+  it("attend qu'aucun verdict ne manque, et compte ceux du composer", () => {
+    const review = reviewOf(["agent", presented]);
+    review.judge({ E1: adopted, E2: adopted });
+    expect(review.view().sending).toMatchObject({ message: null, missingCount: 3 });
+    expect(review.view().reviewLine).toMatchObject({ verdictCount: 2, expectedCount: 5 });
+
+    review.say(["human", "E3 : ok\nE4 : non, laisse"]);
+    expect(review.view().sending).toMatchObject({ message: null, missingCount: 1 });
+    review.judge({ E5: adopted });
+
+    expect(review.view().sending.message).toBe("E1 : oui\nE2 : oui\nE5 : oui");
+    expect(review.view().reviewLine).toMatchObject({ verdictCount: 5, expectedCount: 5 });
+  });
+
+  it("attend aussi le verdict d'une vérification manuelle, qui se tape dans le composer", () => {
+    const review = reviewOf(["agent", separated(full("E1"), full("V1", { verdict: "ok si ça marche" }))]);
+    review.judge({ E1: adopted });
+
+    expect(review.view().sending).toMatchObject({ message: null, missingCount: 1 });
+    expect(review.view().firstOpened).toBe("V1");
+    expect(itemIn(review.view(), "V1").judging).toBeNull();
+  });
+
+  it("n'adopte pas un verdict que l'agent ne propose pas", () => {
+    const review = reviewOf(["agent", "🔎 **E1** illisible"]);
+    review.judge({ E1: adopted });
+
+    expect(review.unsent("E1")).toBeNull();
+  });
+
+  it("change d'identifiant quand un message de verdicts arrive, et lui seul", () => {
+    const review = reviewOf(["agent", separated(full("E1"), full("E2"))]);
+    const { sendingId } = review.view().sending;
+    review.judge({ E1: adopted });
+    review.say(["human", "Une question."], ["agent", full("E3")], ["human", "E2 : en suspens"]);
+    expect(review.view().sending.sendingId).toBe(sendingId);
+
+    review.say(["human", "E1 : oui"]);
+    expect(review.view().sending.sendingId).not.toBe(sendingId);
+  });
+
+  it.each([
+    [{}, false],
+    [{ agentWorking: true }, true],
+    [{ queuedMessages: ["Bonjour.\nE1 : oui"] }, true],
+    [{ queuedMessages: ["Bonjour."] }, false],
+  ])("dit s'il peut encore arriver : %j", (activity, canArrive) => {
+    expect(readGuidedReview({ messages: thread(["agent", full("E1")]), ...activity }).sending.canArrive).toBe(canArrive);
+  });
+});
+
+describe("élément en suspens et envoi", () => {
+  const presentedOnHold = () => reviewOf(["agent", separated(proposedRequest("E1"), full("E2"), full("V1"))], ["human", "E1 : en suspens\nV1 : en suspens"]);
+
+  it("ne bloque pas l'envoi des autres verdicts, et n'y a pas de ligne", () => {
+    const review = presentedOnHold();
+    expect(review.view().sending).toMatchObject({ message: null, missingCount: 1 });
+    review.judge({ E2: adopted });
+
+    expect(review.view().sending).toMatchObject({ message: "E2 : oui", missingCount: 0, unsentCount: 1 });
+    expect(review.view().reviewLine).toEqual({ verdictCount: 1, expectedCount: 1, trivialCount: 0, onHoldCount: 2 });
+  });
+
+  it("attend de nouveau un verdict quand l'agent le présente de nouveau", () => {
+    const review = presentedOnHold();
+    review.judge({ E2: adopted });
+    review.say(["agent", proposedRequest("E1")]);
+
+    expect(review.view().sending).toMatchObject({ message: null, missingCount: 1 });
+  });
+
+  it("n'est plus en suspens dès que l'humain le juge dans l'app, et part avec les autres", () => {
+    const review = presentedOnHold();
+    review.judge({ E1: ok, E2: adopted });
+
+    expect(itemIn(review.view(), "E1")).toMatchObject({ onHold: false, judged: false, unsentVerdict: { kind: "ok" } });
+    expect(review.view().sending.message).toBe("E1 : ok\nE2 : oui");
+    expect(review.view().reviewLine).toEqual({ verdictCount: 2, expectedCount: 2, trivialCount: 0, onHoldCount: 1 });
+
+    review.say(["human", "E1 : en suspens"]);
+    expect(itemIn(review.view(), "E1")).toMatchObject({ onHold: true, unsentVerdict: null });
+    expect(review.view().sending.message).toBe("E2 : oui");
+  });
+
+  it("ne s'adopte pas avec les ok proposés", () => {
+    const review = reviewOf(["agent", separated(full("E1"), full("E2"))], ["human", "E1 : en suspens"]);
+
+    expect(keys(review.view().adoptableOks)).toEqual(["E2"]);
+  });
+
+  it("n'est pas accepté par l'envoi quand il est trivial, et ne l'est plus une fois rouvert", () => {
+    const review = reviewOf(["agent", `${trivial("E1")}\n${trivial("E2")}`], ["human", "E1 : en suspens"]);
+    expect(review.view().sending).toMatchObject({ message: "E2 : oui", acceptedTrivialCount: 1 });
+
+    review.say(["agent", full("E3")], ["human", "E3 : oui"]);
+    expect(itemIn(review.view(), "E1")).toMatchObject({ onHold: true, judged: false });
+    expect(itemIn(review.view(), "E2").judged).toBe(true);
+
+    review.say(["human", "Je reviens sur E2 : en suspens"]);
+    expect(itemIn(review.view(), "E2")).toMatchObject({ onHold: true, judged: false });
+
+    review.say(["human", "Je rouvre E1"]);
+    expect(itemIn(review.view(), "E1")).toMatchObject({ onHold: false, judged: false });
+    expect(review.view().sending).toMatchObject({ message: null, acceptedTrivialCount: 0 });
+  });
+});
+
+describe("triviaux acceptés par l'envoi", () => {
+  const trivials = `${trivial("E1")}\n${trivial("E2")}`;
+
+  it("se comptent avant l'envoi, sans ligne à eux, et n'attendent plus rien après", () => {
+    const review = reviewOf(["agent", separated(trivials, full("E3"))]);
+    review.judge({ E3: adopted });
+    expect(review.view().sending).toMatchObject({ message: "E3 : oui", acceptedTrivialCount: 2 });
+
+    review.say(["human", "E3 : oui"]);
+
+    expect(review.view().sending).toMatchObject({ message: null, acceptedTrivialCount: 0 });
+    expect(review.view().trivialItems.map(({ judged }) => judged)).toEqual([true, true]);
+  });
+
+  it("ont chacun leur ligne quand il n'y a qu'eux", () => {
+    const review = reviewOf(["agent", trivials]);
+    expect(review.view().sending).toMatchObject({ message: "E1 : oui\nE2 : oui", acceptedTrivialCount: 2, unsentCount: 0 });
+
+    review.say(["human", review.view().sending.message!]);
+    expect(review.view().sending).toMatchObject({ message: null, acceptedTrivialCount: 0 });
+
+    review.say(["agent", trivial("E3")]);
+    expect(review.view().sending.message).toBe("E3 : oui");
+  });
+
+  it("ne comptent pas un trivial que l'humain a rouvert", () => {
+    const review = reviewOf(["agent", trivials], ["human", "Je rouvre E2"]);
+    expect(review.view().sending).toMatchObject({ message: "E1 : oui", acceptedTrivialCount: 1 });
+
+    review.say(["human", "E1 : oui"]);
+    expect(itemIn(review.view(), "E2").judged).toBe(false);
+  });
+});
+
+describe("verdict et texte non envoyés", () => {
+  it("se remplacent, et survivent à un autre message de l'humain comme à une présentation inchangée", () => {
+    const review = reviewOf(["agent", proposedRequest("E1")]);
+    review.judge({ E1: adopted });
+    review.judge({ E1: request("Fais autrement") });
+    review.type("E1", "Fais autrement, ou");
+    review.say(["human", "Où en es-tu ?"], ["agent", proposedRequest("E1")]);
+
+    expect(review.unsent("E1")).toBe("Fais autrement");
+    expect(review.changeRequestText("E1")).toBe("Fais autrement, ou");
+    review.type("E1", "");
+    expect(review.changeRequestText("E1")).toBe("Fais autrement");
+  });
+
+  const lost = (review: ReturnType<typeof reviewOf>) => {
+    expect(review.unsent("E1")).toBeNull();
+    expect(review.changeRequestText("E1") ?? "").toBe("");
+  };
+  const judged = () => {
+    const review = reviewOf(["agent", proposedRequest("E1")]);
+    review.judge({ E1: ok });
+    review.type("E1", "Un texte");
+    return review;
+  };
+
+  const onlyUnsentVerdictLost = (review: ReturnType<typeof reviewOf>) => {
+    expect(review.unsent("E1")).toBeNull();
+    expect(review.changeRequestText("E1")).toBe("Un texte");
+  };
+
+  it("perdent le verdict, et lui seul, quand l'agent en propose un autre, même s'il revient ensuite au premier", () => {
+    const review = judged();
+    review.say(["agent", proposedRequest("E1", "« y »")]);
+    onlyUnsentVerdictLost(review);
+
+    review.say(["agent", proposedRequest("E1")]);
+    onlyUnsentVerdictLost(review);
+  });
+
+  it("perdent le verdict, et lui seul, quand l'humain laisse l'élément en suspens par le composer", () => {
+    const review = judged();
+    review.say(["human", "E1 : en suspens"]);
+    onlyUnsentVerdictLost(review);
+    review.say(["agent", proposedRequest("E1")]);
+    onlyUnsentVerdictLost(review);
+
+    review.type("E1", "Un autre texte");
+    review.judge({ E1: adopted });
+    expect(review.changeRequestText("E1")).toBe("Un autre texte");
+    expect(review.unsent("E1")).toBe("oui");
+  });
+
+  it("sont perdus quand un envoi accepte l'élément devenu trivial, même s'il revient en entier", () => {
+    const review = judged();
+    review.say(["agent", separated(trivial("E1"), full("E2"))], ["human", "E2 : ok"], ["agent", proposedRequest("E1")]);
+
+    lost(review);
+  });
+
+  it("sont perdus quand l'humain juge par le composer, même si l'élément revient inchangé ou est remis à plus tard", () => {
+    const review = judged();
+    review.say(["human", "E1 : oui"]);
+    lost(review);
+    review.say(["agent", proposedRequest("E1")]);
+    lost(review);
+
+    review.say(["human", "E1 : oui"], ["human", "Je reviens sur E1 : en suspens"]);
+    lost(review);
+    review.judge({ E1: adopted });
+    expect(review.unsent("E1")).toBe("oui");
+  });
+
+  it("sont perdus quand une soumission clôt l'élément, même s'il revient", () => {
+    const review = judged();
+    review.say(["agent", submission], ["agent", proposedRequest("E1")]);
+
+    lost(review);
+  });
+
+  it("ne valent rien sous une forme inconnue", () => {
+    const messages = thread(["agent", full("E1")]);
+    for (const value of ["ok", { messageId: "1", verdict: { kind: "autre" } }, { verdict: ok }])
+      expect(readGuidedReview({ messages, metadata: { "unsentVerdict/E1": value } }).proposedOks[0]!.unsentVerdict).toBeNull();
+  });
+});
+
+it("ouvre après une demande jugée la suivante sans verdict, puis la première laissée, puis aucune", () => {
+  const review = reviewOf(["agent", separated(proposedRequest("E1"), full("E2"), proposedRequest("E3"), proposedRequest("E4"))]);
+  const openedAfter = (key: string) => itemIn(review.view(), key).judging!.openedByVerdict;
+
+  expect([openedAfter("E1"), openedAfter("E3"), openedAfter("E4"), openedAfter("E2")]).toEqual(["E3", "E4", "E1", null]);
+  review.judge({ E1: ok, E3: adopted });
+  expect([openedAfter("E1"), openedAfter("E4")]).toEqual(["E4", null]);
+  expect(review.view().firstOpened).toBe("E4");
 });

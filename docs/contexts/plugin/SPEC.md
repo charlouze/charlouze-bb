@@ -114,12 +114,24 @@ Les éléments jugés sur le diff forment trois paquets : les demandes proposée
 
 ### Verdicts
 
+Un élément se juge ouvert, avec tout ce que l'agent en présente. Seuls les « ok » proposés s'adoptent aussi ensemble, d'un geste qui ne change aucun verdict déjà donné.
+
+Sur un élément jugé sur le diff, l'humain adopte le verdict proposé, répond « ok », ou écrit sa propre demande.
+
+Un élément n'a qu'un verdict non envoyé : le dernier donné remplace le précédent, jusqu'à l'envoi. Il est perdu quand l'humain juge l'élément par le composer, quand il y écrit `E<n> : en suspens`, ou quand l'agent présente de nouveau l'élément avec un autre verdict proposé.
+
+L'envoi des verdicts accepte les triviaux présentés, ni rouverts ni en suspens, et le plugin dit combien avant l'envoi. Quand il n'y a que des triviaux à envoyer, chacun a sa ligne, `E<n> : oui`.
+
 Un verdict écrit par l'humain dans le composer compte comme un verdict envoyé quand une ligne commence par le numéro de l'élément, `E<n> : …`, ou par `Je reviens sur E<n> : …`. Une soumission montrée par l'agent clôt tous les éléments présentés avant elle, quelle que soit la façon dont l'humain les a jugés.
 
 `en suspens`, écrit de même à la place du verdict, n'en est pas un. L'élément se montre « en suspens », sans le verdict envoyé avant, et n'attend plus de verdict jusqu'à ce que l'agent le présente de nouveau : il ne bloque pas l'envoi des autres verdicts, ceux des vérifications manuelles compris. L'humain peut tout de même le juger avant.
 
+Pendant l'envoi, aucun verdict ne change. Un envoi qui échoue garde les verdicts, que l'humain peut changer avant de réessayer.
+
 ### Emplacement et ligne de la revue
 
 Un nouvel élément ou une soumission n'ouvre rien de lui-même : l'humain choisit quand il y répond.
+
+Quand le panneau couvre le thread, il se ferme une fois les verdicts envoyés depuis l'onglet Revue. Les autres envois le laissent ouvert.
 
 Le composer reste disponible pendant toute la revue guidée.

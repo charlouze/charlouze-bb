@@ -1,35 +1,65 @@
-// Les éléments de la revue guidée, à lire : la bannière dépliée et l'onglet Revue montrent les mêmes. Un seul est ouvert à la fois.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+// Les éléments de la revue guidée, par liste, et tout ce que l'agent présente de celui qui est ouvert.
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Excerpt } from "./excerpt";
-import type { FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, SentVerdict } from "./guided-review/reader";
+import type { FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, WrittenVerdict } from "./guided-review/reader";
+import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { cn } from "@/lib/utils";
 
-/** Les éléments par liste, celui que désigne la vue ouvert d'abord. Un élément qui arrive ensuite n'ouvre rien. */
-export function ReviewItems({ view }: { view: GuidedReviewView }) {
-  const [opened, setOpened] = useState(view.firstOpened);
+/** Les éléments par liste, `opened` seul ouvert. `onAdoptOks` adopte d'un geste ces « ok » proposés ; sans lui, rien ne change. `adoptDisabled` : un verdict s'enregistre encore, que l'adoption remplacerait. */
+export function ReviewItems({
+  view,
+  opened,
+  onToggle,
+  onAdoptOks,
+  adoptDisabled,
+  ref,
+}: {
+  view: GuidedReviewView;
+  opened: string | null;
+  onToggle: (key: string) => void;
+  onAdoptOks?: (oks: ReviewItem[]) => void;
+  adoptDisabled?: boolean;
+  ref?: Ref<HTMLDivElement>;
+}) {
   const [trivialsUnfolded, setTrivialsUnfolded] = useState(false);
+  const allJudged = view.sending.missingCount === 0;
   const cards = (label: string, items: ReviewItem[]) => (
     <ul aria-label={label} className="flex flex-col gap-1.5">
       {items.map((item) => (
-        <ReviewItemCard key={item.key} item={item} open={item.key === opened} onToggle={() => setOpened(item.key === opened ? null : item.key)} />
+        <ReviewItemCard key={item.key} item={item} open={item.key === opened} onToggle={() => onToggle(item.key)} />
       ))}
     </ul>
   );
-  const section = (title: string, items: ReviewItem[]) =>
+  const section = (title: string, items: ReviewItem[], action?: ReactNode) =>
     items.length > 0 && (
       <section className="flex flex-col gap-1.5">
-        <h3 className={SECTION_TITLE_CLASS}>
-          <SectionTitle title={title} count={items.length} />
-        </h3>
+        <div className="flex items-center gap-1.5">
+          <h3 className={cn(SECTION_TITLE_CLASS, "flex-1")}>
+            <SectionTitle title={title} count={items.length} />
+          </h3>
+          {action}
+        </div>
         {cards(title, items)}
       </section>
     );
+  /** Une fois tout jugé, une liste dont chaque verdict est `kind` en prend le nom. */
+  const titleOf = (items: ReviewItem[], kind: WrittenVerdict["kind"], proposed: string, given: string) =>
+    allJudged && items.every((item) => verdictOf(item)?.kind === kind) ? given : proposed;
+  const { adoptableOks } = view;
   return (
-    <div className="flex flex-col gap-1.5">
-      {section("Demandes proposées", view.proposedChangeRequests)}
-      {section("Proposés ok", view.proposedOks)}
+    <div ref={ref} className="flex flex-col gap-1.5">
+      {section(titleOf(view.proposedChangeRequests, "changeRequest", "Demandes proposées", "Demandes"), view.proposedChangeRequests)}
+      {section(
+        titleOf(view.proposedOks, "ok", "Proposés ok", "ok"),
+        view.proposedOks,
+        adoptableOks.length > 0 && onAdoptOks !== undefined && (
+          <Button type="button" size="sm" variant="outline" disabled={adoptDisabled} onClick={() => onAdoptOks(adoptableOks)}>
+            {adoptableOks.length === 1 ? "Adopter l'ok" : `Adopter les ${adoptableOks.length} ok`}
+          </Button>
+        ),
+      )}
       {view.trivialItems.length > 0 && (
         <section className="flex flex-col gap-1.5">
           <h3>
@@ -43,7 +73,11 @@ export function ReviewItems({ view }: { view: GuidedReviewView }) {
               )}
             >
               <span className="flex-1">
-                <SectionTitle title="Triviaux" count={view.trivialItems.length} />
+                <SectionTitle
+                  title="Triviaux"
+                  count={view.trivialItems.length}
+                  detail={view.sending.acceptedTrivialCount > 0 ? "acceptés à l'envoi" : undefined}
+                />
               </span>
               <span aria-hidden className={cn("text-muted-foreground", trivialsUnfolded && "rotate-90")}>
                 ›
@@ -60,9 +94,10 @@ export function ReviewItems({ view }: { view: GuidedReviewView }) {
 
 const SECTION_TITLE_CLASS = "py-1.5 leading-(--text-sm--line-height)";
 
-const SectionTitle = ({ title, count }: { title: string; count: number }) => (
+const SectionTitle = ({ title, count, detail }: { title: string; count: number; detail?: string }) => (
   <>
-    <span className="font-semibold">{title}</span> <span className="ml-0.5 font-normal text-muted-foreground">{count}</span>
+    <span className="font-semibold">{title}</span>{" "}
+    <span className="ml-0.5 font-normal text-muted-foreground">{detail === undefined ? count : `${count} · ${detail}`}</span>
   </>
 );
 
@@ -76,7 +111,7 @@ interface VerdictLook {
 
 const OK_LOOK = { mark: "✓", markClass: "text-success-foreground", barClass: "bg-success" };
 const CHANGE_LOOK = { mark: "↩", markClass: "text-warning-text", barClass: "bg-(--attention)" };
-const SENT_LOOKS: Record<SentVerdict["kind"], VerdictLook> = {
+const VERDICT_LOOKS: Record<WrittenVerdict["kind"], VerdictLook> = {
   ok: { ...OK_LOOK, tag: <Tag tone="success">ok</Tag> },
   changeRequest: { ...CHANGE_LOOK, tag: <Tag tone="attention">demande</Tag> },
   failed: { ...CHANGE_LOOK, tag: <Tag tone="attention">échec</Tag> },
@@ -90,11 +125,15 @@ const PROPOSED_TAGS: Record<ProposedVerdict["kind"], ReactNode> = {
 };
 const ON_HOLD_TAG = <Tag tone="neutral">en suspens</Tag>;
 
+/** Le verdict de l'élément, envoyé ou non. */
+const verdictOf = ({ sentVerdict, unsentVerdict }: ReviewItem) => sentVerdict ?? unsentVerdict;
+
 function lookOf(item: ReviewItem): VerdictLook {
-  if (item.sentVerdict !== null) return SENT_LOOKS[item.sentVerdict.kind];
+  const verdict = verdictOf(item);
+  if (verdict !== null) return VERDICT_LOOKS[verdict.kind];
   const pending = { mark: "○", markClass: "text-muted-foreground", barClass: "bg-border" };
   if (item.onHold) return { ...pending, tag: ON_HOLD_TAG };
-  // Clos par la soumission : l'agent a compris le verdict, le plugin ne le connaît pas.
+  // Clos sans ligne à lui : un trivial que l'envoi a accepté, ou un verdict que l'agent a compris et que le plugin ne connaît pas.
   if (item.judged) return { ...OK_LOOK, tag: <Tag tone="neutral">{item.kind === "trivial" ? "trivial" : "jugé"}</Tag> };
   if (item.kind === "full") return { ...pending, tag: PROPOSED_TAGS[item.proposedVerdict.kind] };
   return { ...pending, tag: <Tag tone="neutral">{item.kind === "trivial" ? "trivial" : "illisible"}</Tag> };
@@ -103,17 +142,23 @@ function lookOf(item: ReviewItem): VerdictLook {
 /** Un élément, replié sur son titre et son verdict, ou ouvert sur tout ce que l'agent en présente. */
 function ReviewItemCard({ item, open, onToggle }: { item: ReviewItem; open: boolean; onToggle: () => void }) {
   const { mark, markClass, barClass, tag } = lookOf(item);
+  const card = useRef<HTMLLIElement>(null);
   const header = useRef<HTMLButtonElement>(null);
   // L'élément ouvert juste avant se replie : sans cela, un long extrait qui disparaît emporterait celui-ci hors de l'écran.
+  // Tout l'élément d'abord, pour en voir le plus possible, sous le titre de sa liste, puis son en-tête, d'où il se lit.
   useEffect(() => {
-    if (open) header.current?.scrollIntoView({ block: "nearest" });
+    if (!open) return;
+    card.current?.scrollIntoView({ block: "nearest" });
+    header.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
   const title = item.kind === "unreadable" ? "Élément illisible" : item.title;
   const layer = item.kind === "unreadable" ? null : item.layer;
   return (
     <li
+      ref={card}
+      data-item={item.key}
       className={cn(
-        "relative flex flex-col rounded-lg border bg-card",
+        "relative flex scroll-mt-9 flex-col rounded-lg border bg-card",
         open ? "gap-2.5 border-timeline-accent px-[13px] py-[11px]" : "overflow-hidden border-border",
       )}
     >
@@ -148,7 +193,7 @@ function ReviewItemCard({ item, open, onToggle }: { item: ReviewItem; open: bool
 const TEXT_CLASS = "text-sm leading-relaxed [&>:first-child]:!mt-0 [&>:last-child]:!mb-0";
 
 /** Un texte de l'élément sous son étiquette, ou seul quand l'agent ne l'étiquette pas. */
-function LabelledTextBlock({ label, text }: LabelledText) {
+export function LabelledTextBlock({ label, text }: LabelledText) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       {label !== null && <span className="text-xs font-medium text-muted-foreground">{label}</span>}
@@ -158,6 +203,7 @@ function LabelledTextBlock({ label, text }: LabelledText) {
 }
 
 function ReviewItemContent({ item }: { item: ReviewItem }) {
+  const verdict = verdictOf(item);
   return (
     <>
       {item.kind === "full" && <FullItemContent item={item} />}
@@ -168,7 +214,7 @@ function ReviewItemContent({ item }: { item: ReviewItem }) {
         </>
       )}
       {item.kind === "unreadable" && <pre className="font-sans text-sm leading-relaxed break-words whitespace-pre-wrap">{item.text}</pre>}
-      {item.sentVerdict !== null && <LabelledTextBlock label="Ton verdict" text={item.sentVerdict.text} />}
+      {verdict !== null && <LabelledTextBlock label="Ton verdict" text={verdict.text} />}
       {item.onHold && <div>{ON_HOLD_TAG}</div>}
     </>
   );

@@ -1,10 +1,27 @@
 // Le lecteur de la revue guidée : pur, sans rien de bb. Il lit les messages du thread, élément par élément, et rend la vue de
 // la revue, que l'app affiche sans rien recalculer. Le format des éléments est fixé par le framework : aucune consigne ne le demande.
-import type { ThreadMessage } from "../thread";
+// Il tient aussi la forme sous laquelle les verdicts non envoyés et le texte pas encore validé d'une demande sont stockés, et
+// écrit le message des verdicts là où il le relit.
+import { z } from "zod";
+import type { MetadataPatch, ThreadMessage } from "../thread";
 
 export interface GuidedReviewInput {
   messages: ThreadMessage[];
+  /** Les métadonnées du plugin pour le thread, telles que stockées, sans garantie de forme. */
+  metadata?: unknown;
+  /** Vrai tant que l'agent travaille : son tour n'est pas fini. */
+  agentWorking?: boolean;
+  /** Le texte de chaque message qui attend dans la file de bb. */
+  queuedMessages?: string[];
 }
+
+/** Un verdict non envoyé : le verdict proposé adopté, un « ok » que l'agent ne proposait pas, ou une demande écrite par l'humain. */
+export const unsentVerdictSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("adopted") }).strict(),
+  z.object({ kind: z.literal("ok") }).strict(),
+  z.object({ kind: z.literal("changeRequest"), text: z.string().refine((text) => text.trim() !== "") }).strict(),
+]);
+export type UnsentVerdict = z.infer<typeof unsentVerdictSchema>;
 
 /** Une ligne d'un extrait. `number` est `null` quand l'extrait ne donne pas les numéros de ses lignes. */
 export interface DiffLine {
@@ -38,8 +55,8 @@ export interface ProposedVerdict {
   text: string;
 }
 
-/** Le dernier verdict que l'humain a envoyé pour un élément, et le texte qu'il a écrit. */
-export interface SentVerdict {
+/** Un verdict tel qu'un message le porte : ce qu'il vaut, et ce qui y est écrit. */
+export interface WrittenVerdict {
   kind: "ok" | "changeRequest" | "failed" | "postponed";
   text: string;
 }
@@ -47,11 +64,27 @@ export interface SentVerdict {
 interface ReviewItemBase {
   /** Le nom de l'élément, `E4`, ou `V2` pour une vérification manuelle. */
   key: string;
-  sentVerdict: SentVerdict | null;
-  /** Vrai quand son verdict est envoyé, ou qu'une soumission montrée après lui l'a clos, en suspens ou non. */
+  /** Le dernier verdict que l'humain a envoyé. */
+  sentVerdict: WrittenVerdict | null;
+  /** Le verdict que l'humain a donné sans l'avoir encore envoyé, tel qu'il partira. */
+  unsentVerdict: WrittenVerdict | null;
+  /** Vrai quand son verdict est envoyé, qu'un envoi l'a accepté s'il est trivial, ou qu'une soumission montrée après lui l'a clos, en suspens ou non. */
   judged: boolean;
-  /** Vrai quand l'humain l'a mis en suspens : il n'attend pas de verdict, jusqu'à ce que l'agent le présente de nouveau. */
+  /** Vrai quand l'humain l'a mis en suspens sans le juger depuis : il n'attend pas de verdict, jusqu'à ce que l'agent le présente de nouveau. */
   onHold: boolean;
+  /** De quoi juger l'élément sur le diff, ou `null` quand il ne s'y juge pas : trivial, vérification manuelle, ou déjà jugé. */
+  judging: Judging | null;
+}
+
+export interface Judging {
+  /** Le message auquel le verdict répond, à enregistrer avec lui. */
+  messageId: string;
+  /** Le message auquel le texte de la demande répond, à enregistrer avec lui : le même jusqu'à l'envoi, même quand `messageId` change. */
+  changeRequestTextMessageId: string;
+  /** Le texte de la demande de l'humain, validée ou non ; vide quand il n'en a pas écrit. */
+  changeRequestText: string;
+  /** L'élément à ouvrir une fois celui-ci jugé, ou `null`. */
+  openedByVerdict: string | null;
 }
 
 interface ReviewItemHeader {
@@ -84,12 +117,29 @@ export interface UnreadableItem extends ReviewItemBase {
 
 export type ReviewItem = FullItem | TrivialItem | UnreadableItem;
 
-/** La ligne de la revue : combien d'éléments ont un verdict envoyé, parmi ceux qui en attendent un, combien de triviaux restent, et combien d'éléments, triviaux compris, sont en suspens. */
+/** La ligne de la revue : combien d'éléments ont un verdict, envoyé ou non, parmi ceux qui en attendent un, combien de triviaux restent, et combien d'éléments, triviaux compris, sont en suspens. */
 export interface ReviewLine {
   verdictCount: number;
   expectedCount: number;
   trivialCount: number;
   onHoldCount: number;
+}
+
+/** L'envoi des verdicts. */
+export interface VerdictSending {
+  /** Ce qui désigne cet envoi dans le thread : il change dès qu'un message de verdicts arrive. */
+  sendingId: string;
+  /** Le message à envoyer, ou `null` tant qu'il manque un verdict ou qu'il n'y a rien à envoyer. */
+  message: string | null;
+  /** Combien d'éléments, hors triviaux, attendent encore un verdict. */
+  missingCount: number;
+  unsentCount: number;
+  /** Combien de triviaux l'envoi accepte. */
+  acceptedTrivialCount: number;
+  /** Vrai tant qu'un message de verdicts peut encore arriver : l'agent travaille, ou le message attend dans la file. */
+  canArrive: boolean;
+  /** Vrai quand le message de ces verdicts attend dans la file, même si l'app ne le sait plus ou si un autre message de verdicts est arrivé avant. */
+  queued: boolean;
 }
 
 /** La vue de la revue guidée d'un thread. Chaque liste suit l'ordre où l'agent a présenté ses éléments pour la première fois. */
@@ -99,94 +149,213 @@ export interface GuidedReviewView {
   /** Les demandes proposées, et les éléments sans verdict proposé. */
   proposedChangeRequests: (FullItem | UnreadableItem)[];
   proposedOks: FullItem[];
+  /** Les « ok » proposés sans verdict, que l'humain peut adopter ensemble. */
+  adoptableOks: FullItem[];
   trivialItems: TrivialItem[];
   manualChecks: (FullItem | UnreadableItem)[];
   /** `null` avant le premier élément, et quand une soumission a clos tous les éléments. */
   reviewLine: ReviewLine | null;
   /** L'élément à ouvrir quand l'humain ouvre la revue : le premier, demande proposée puis vérification manuelle, qui attend un verdict. */
   firstOpened: string | null;
+  sending: VerdictSending;
 }
 
 type PresentedItem = Presented<FullItem> | Presented<TrivialItem> | Presented<UnreadableItem>;
-type Presented<Item> = Omit<Item, "sentVerdict" | "judged" | "onHold">;
+type Presented<Item> = Omit<Item, keyof ReviewItemBase> & Pick<ReviewItemBase, "key">;
 
 /** Ce que le thread dit d'un élément : sa dernière présentation, et ce qui l'a suivie. */
 interface ItemHistory {
   presented: PresentedItem;
-  sentVerdict: SentVerdict | null;
+  sentVerdict: WrittenVerdict | null;
   onHold: boolean;
   /** Vrai quand une soumission a suivi sa dernière présentation. */
   closedBySubmission: boolean;
+  /**
+   * Les messages auxquels un verdict non envoyé peut encore répondre, le dernier étant celui d'un nouveau verdict : depuis eux, le
+   * verdict proposé n'a pas changé, aucun verdict n'est parti et l'humain n'a pas laissé l'élément en suspens. Un verdict stocké
+   * pour un autre message est périmé.
+   */
+  verdictMessageIds: string[];
+  /** Le message auquel le texte pas encore validé d'une demande répond : le premier qui attend un verdict depuis le dernier envoi ou la dernière soumission. */
+  changeRequestTextMessageId: string | null;
+  /** Pour un élément trivial : accepté par un message de verdicts qui l'a suivi. */
+  accepted: boolean;
+  /** Pour un élément trivial : rouvert par l'humain, donc plus accepté par un envoi. */
+  reopened: boolean;
 }
 
 /** Lit les messages du thread, dans leur ordre, et rend la vue de la revue guidée. */
-export function readGuidedReview({ messages }: GuidedReviewInput): GuidedReviewView {
-  const histories = [...readHistories(messages).values()];
-  const items = histories.map(
-    ({ presented, sentVerdict, onHold, closedBySubmission }): ReviewItem => ({ ...presented, sentVerdict, judged: closedBySubmission || sentVerdict !== null, onHold }),
-  );
+export function readGuidedReview({ messages, metadata, agentWorking = false, queuedMessages = [] }: GuidedReviewInput): GuidedReviewView {
+  const { histories: byKey, lastVerdictMessageId } = readHistories(messages);
+  const histories = [...byKey.values()];
+  const stored = z.record(z.string(), z.unknown()).safeParse(metadata).data ?? {};
+  const items = histories.map((history): ReviewItem => {
+    const { presented, sentVerdict, closedBySubmission, accepted, onHold, verdictMessageIds, changeRequestTextMessageId } = history;
+    const judged = closedBySubmission || accepted || sentVerdict !== null;
+    const judgeable = !judged && presented.kind !== "trivial" && !isManualCheck(presented);
+    const given = judgeable ? storedVerdict(stored, history) : null;
+    return {
+      ...presented,
+      sentVerdict,
+      unsentVerdict: given && readWrittenVerdict(composeVerdict(given), presented),
+      judged,
+      onHold: onHold && given === null,
+      judging: judgeable
+        ? {
+            messageId: verdictMessageIds.at(-1)!,
+            changeRequestTextMessageId: changeRequestTextMessageId!,
+            changeRequestText: changeRequestTextOf(stored, history, given),
+            openedByVerdict: null,
+          }
+        : null,
+    };
+  });
   const trivialItems = items.filter((item) => item.kind === "trivial");
   const nonTrivialItems = items.filter((item) => item.kind !== "trivial");
   const manualChecks = nonTrivialItems.filter(isManualCheck);
   const proposedOks = nonTrivialItems.filter((item): item is FullItem => !isManualCheck(item) && item.kind === "full" && item.proposedVerdict.kind === "ok");
   const proposedChangeRequests = nonTrivialItems.filter((item) => !isManualCheck(item) && !proposedOks.some((ok) => ok === item));
+  proposedChangeRequests.forEach((item, position) => {
+    const others = [...proposedChangeRequests.slice(position + 1), ...proposedChangeRequests.slice(0, position)];
+    if (item.judging !== null) item.judging.openedByVerdict = others.find(isMissingVerdict)?.key ?? null;
+  });
 
-  const open = histories.filter(({ closedBySubmission }) => !closedBySubmission);
+  const open = items.filter((_, index) => !histories[index]!.closedBySubmission);
   const notOnHold = open.filter(({ onHold }) => !onHold);
-  const expected = notOnHold.filter(({ presented }) => presented.kind !== "trivial");
+  const expected = notOnHold.filter(({ kind }) => kind !== "trivial");
+  const missingCount = expected.filter(isMissingVerdict).length;
+  const unsent = items.filter(({ unsentVerdict }) => unsentVerdict !== null);
+  const acceptable = trivialItems.filter(({ key, judged, onHold }) => !judged && !onHold && !byKey.get(key)!.reopened);
+  const lines = composeVerdictLines(unsent, acceptable);
   return {
     itemCount: items.length,
     proposedChangeRequests,
     proposedOks,
+    adoptableOks: proposedOks.filter(isMissingVerdict),
     trivialItems,
     manualChecks,
     reviewLine:
       open.length === 0
         ? null
         : {
-            verdictCount: expected.filter(({ sentVerdict }) => sentVerdict !== null).length,
+            verdictCount: expected.length - missingCount,
             expectedCount: expected.length,
             trivialCount: notOnHold.length - expected.length,
             onHoldCount: open.length - notOnHold.length,
           },
     firstOpened: [...proposedChangeRequests, ...manualChecks].find(isMissingVerdict)?.key ?? null,
+    sending: {
+      sendingId: `verdicts-after/${lastVerdictMessageId}`,
+      message: missingCount > 0 || lines.length === 0 ? null : lines.join("\n"),
+      missingCount,
+      unsentCount: unsent.length,
+      acceptedTrivialCount: acceptable.length,
+      canArrive: agentWorking || queuedMessages.some((text) => verdictLines(text).length > 0),
+      queued: lines.length > 0 && queuedMessages.some((text) => lines.every((line) => text.split("\n").includes(line))),
+    },
   };
 }
 
 const isManualCheck = ({ key }: { key: string }) => key.startsWith("V");
-const isMissingVerdict = ({ judged, onHold }: ReviewItem) => !judged && !onHold;
+const isMissingVerdict = ({ judged, onHold, unsentVerdict }: ReviewItem) => !judged && !onHold && unsentVerdict === null;
+
+/** Les lignes du message des verdicts, une par élément ; les triviaux n'y ont la leur que quand il n'y a rien d'autre. */
+const composeVerdictLines = (unsent: ReviewItem[], acceptable: TrivialItem[]): string[] =>
+  unsent.length > 0 ? unsent.map(({ key, unsentVerdict }) => `${key} : ${unsentVerdict!.text}`) : acceptable.map(({ key }) => `${key} : oui`);
 
 /**
  * Chaque élément du thread, par son nom : la dernière présentation remplace les précédentes. Présenté de nouveau autrement qu'en
  * trivial, il perd son verdict envoyé : il en attend un autre. Présenté de nouveau, il n'est plus en suspens.
  */
-function readHistories(messages: ThreadMessage[]): Map<string, ItemHistory> {
+function readHistories(messages: ThreadMessage[]): { histories: Map<string, ItemHistory>; lastVerdictMessageId: string | null } {
   const histories = new Map<string, ItemHistory>();
-  for (const { author, text } of messages) {
+  let lastVerdictMessageId: string | null = null;
+  for (const { id, author, text } of messages) {
     if (author === "human") {
-      for (const [key, verdict] of verdictLines(text)) {
-        const history = histories.get(key);
-        if (history === undefined) continue;
-        history.sentVerdict = readSentVerdict(verdict, history.presented);
-        history.onHold = history.sentVerdict === null;
-      }
+      if (readHumanMessage(id, text, histories)) lastVerdictMessageId = id;
       continue;
     }
     for (const part of splitAgentMessage(text)) {
       if (part === "submission") {
-        for (const history of histories.values()) history.closedBySubmission = true;
+        for (const history of histories.values()) Object.assign(history, { closedBySubmission: true, verdictMessageIds: [], changeRequestTextMessageId: null });
         continue;
       }
       const previous = histories.get(part.key);
+      const unchanged = previous !== undefined && proposalOf(previous.presented) === proposalOf(part);
       histories.set(part.key, {
         presented: part,
         sentVerdict: part.kind === "trivial" ? (previous?.sentVerdict ?? null) : null,
         onHold: false,
         closedBySubmission: false,
+        verdictMessageIds: [...(unchanged ? previous.verdictMessageIds : []), id],
+        changeRequestTextMessageId: previous?.changeRequestTextMessageId ?? id,
+        accepted: false,
+        reopened: false,
       });
     }
   }
-  return histories;
+  return { histories, lastVerdictMessageId };
+}
+
+/** Le verdict proposé, à comparer à celui d'une autre présentation du même élément. */
+const proposalOf = (item: PresentedItem) => (item.kind === "full" ? `${item.proposedVerdict.kind} : ${item.proposedVerdict.text}` : item.kind);
+
+const REOPENING_LINE = /^\s*Je rouvre\s+(?:\*\*)?(E\d+)(?!\d)/i;
+
+/** Applique aux éléments ce que dit un message de l'humain ; vrai quand il porte au moins un verdict, qui accepte alors les triviaux qu'il ne nomme pas. */
+function readHumanMessage(id: string, text: string, histories: Map<string, ItemHistory>): boolean {
+  for (const line of text.split("\n")) {
+    const reopened = histories.get(REOPENING_LINE.exec(line)?.[1]!.toUpperCase() ?? "");
+    if (reopened?.presented.kind === "trivial") Object.assign(reopened, { reopened: true, accepted: false, sentVerdict: null, onHold: false });
+  }
+  const lines = verdictLines(text).filter(([key]) => histories.has(key));
+  let hasVerdict = false;
+  for (const [key, verdict] of lines) {
+    const history = histories.get(key)!;
+    const sentVerdict = readWrittenVerdict(verdict, history.presented);
+    // Un verdict donné après « en suspens » répond à ce message.
+    history.verdictMessageIds = sentVerdict === null ? [id] : [];
+    history.changeRequestTextMessageId = sentVerdict === null ? (history.changeRequestTextMessageId ?? id) : null;
+    history.sentVerdict = sentVerdict;
+    history.onHold = sentVerdict === null;
+    history.accepted = false;
+    hasVerdict ||= sentVerdict !== null;
+  }
+  if (!hasVerdict) return false;
+  for (const [key, history] of histories)
+    if (history.presented.kind === "trivial" && !history.reopened && !history.onHold && !lines.some(([named]) => named === key))
+      Object.assign(history, { accepted: true, changeRequestTextMessageId: null });
+  return true;
+}
+
+// Une clé par élément pour son verdict, une autre pour le texte de sa demande : deux écritures qui se croisent n'effacent rien.
+// Chaque valeur garde le message auquel elle répond, qui dit si elle vaut encore : rien n'est à effacer.
+const unsentVerdictKey = (key: string) => `unsentVerdict/${key}`;
+const changeRequestTextKey = (key: string) => `changeRequestText/${key}`;
+
+/** Donne à chaque élément son verdict non envoyé, qui remplace le précédent. */
+export const unsentVerdictsPatch = (given: { key: string; messageId: string; verdict: UnsentVerdict }[]): MetadataPatch => ({
+  set: Object.fromEntries(given.map(({ key, messageId, verdict }) => [unsentVerdictKey(key), { messageId, verdict }])),
+});
+
+/** Garde le texte pas encore validé d'une demande ; vide, il s'oublie. */
+export const changeRequestTextPatch = (key: string, messageId: string, text: string): MetadataPatch =>
+  text === "" ? { remove: [changeRequestTextKey(key)] } : { set: { [changeRequestTextKey(key)]: { messageId, text } } };
+
+const storedVerdictSchema = z.object({ messageId: z.string(), verdict: unsentVerdictSchema });
+const storedTextSchema = z.object({ messageId: z.string(), text: z.string() });
+
+/** Le verdict non envoyé d'un élément, ou `null` quand il est absent, périmé, ou qu'il adopte un verdict que l'agent ne propose pas. */
+function storedVerdict(stored: Record<string, unknown>, { presented, verdictMessageIds }: ItemHistory): UnsentVerdict | null {
+  const { data } = storedVerdictSchema.safeParse(stored[unsentVerdictKey(presented.key)]);
+  if (data === undefined || !verdictMessageIds.includes(data.messageId)) return null;
+  return data.verdict.kind === "adopted" && presented.kind !== "full" ? null : data.verdict;
+}
+
+function changeRequestTextOf(stored: Record<string, unknown>, { presented, changeRequestTextMessageId }: ItemHistory, given: UnsentVerdict | null): string {
+  const { data } = storedTextSchema.safeParse(stored[changeRequestTextKey(presented.key)]);
+  if (data !== undefined && data.messageId === changeRequestTextMessageId) return data.text;
+  return given?.kind === "changeRequest" ? given.text : "";
 }
 
 // E4 : <verdict>, ou Je reviens sur E4 : <verdict>, le numéro en gras ou non.
@@ -199,17 +368,30 @@ const verdictLines = (text: string): [key: string, verdict: string][] =>
     return match === null ? [] : [[match[1]!.toUpperCase(), match[2]!.trim()] as [string, string]];
   });
 
+/** Un verdict écrit sans sa ponctuation finale ni ses majuscules : `OK !` se lit `ok`. */
+const bareVerdict = (text: string) => text.replace(/[\s.!]+$/, "").toLowerCase();
+/** Ce qui ne se lit pas comme une demande. */
+const KEYWORD = /^(?:en suspens|oui|ok(?:\s*:.*)?)$/;
+
 /** Ce que vaut le verdict écrit, ou `null` pour `en suspens`, qui n'en est pas un : `oui` adopte le verdict proposé, et tout autre texte que `ok` ou un report demande un changement. */
-function readSentVerdict(text: string, item: PresentedItem): SentVerdict | null {
-  const bare = text.replace(/[\s.!]+$/, "").toLowerCase();
+function readWrittenVerdict(text: string, item: PresentedItem): WrittenVerdict | null {
+  const bare = bareVerdict(text);
   if (bare === "en suspens") return null;
-  if (bare === "ok" || /^ok\s*:/.test(bare)) return { kind: "ok", text };
   if (bare === "oui") {
     const proposed = item.kind === "full" ? item.proposedVerdict.kind : "ok";
     return { kind: proposed === "okIf" ? "ok" : proposed, text };
   }
+  if (KEYWORD.test(bare)) return { kind: "ok", text };
   if (!isManualCheck(item)) return { kind: "changeRequest", text };
   return { kind: /^reportée?(?!\p{L})/u.test(bare) ? "postponed" : "failed", text };
+}
+
+/** Ce qui s'écrit pour un verdict, sur une ligne. Une demande qui se lirait autrement, comme « ok », s'écrit à la façon du framework, `Demander : « ok »`. */
+function composeVerdict(verdict: UnsentVerdict): string {
+  if (verdict.kind === "adopted") return "oui";
+  if (verdict.kind === "ok") return "ok";
+  const line = verdict.text.trim().replace(/\s*[\r\n\u2028\u2029]\s*/g, " ");
+  return KEYWORD.test(bareVerdict(line)) ? `Demander : « ${line} »` : line;
 }
 
 const ITEM_START = /^\s*(?:[-*+]\s+|#+\s+)?🔎️?\s*(?:\*\*)?([EV]\d+)(?!\d)/u;

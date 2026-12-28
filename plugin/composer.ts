@@ -7,8 +7,20 @@ type Composer = Pick<PluginComposerApi, "draft" | "replace" | "submit" | "isSubm
 const MAX_RENDER_FRAMES = 30;
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-/** Envoie `text` tel quel par le composer, sans mention ni pièce jointe, puis y remet le brouillon de l'humain. */
-export async function sendText(composer: Composer, text: string): Promise<void> {
+/** Le dernier envoi demandé, fini une fois le brouillon de l'humain remis. */
+let lastSend: Promise<unknown> = Promise.resolve();
+
+/**
+ * Envoie `text` tel quel par le composer, sans mention ni pièce jointe, puis y remet le brouillon de l'humain. Un envoi attend
+ * la fin du précédent : la série et les verdicts peuvent partir ensemble, et le second prendrait le premier pour le brouillon.
+ */
+export function sendText(composer: Composer, text: string): Promise<void> {
+  const sent = lastSend.then(() => sendAlone(composer, text));
+  lastSend = sent.catch(() => {});
+  return sent;
+}
+
+async function sendAlone(composer: Composer, text: string): Promise<void> {
   const draft = composer.draft;
   composer.replace({ text, mentions: [], attachments: [] });
   try {

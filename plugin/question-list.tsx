@@ -5,9 +5,9 @@ import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
 import { reportError, type Refetch } from "./thread-view";
 import { questionKey, type Answer, type AnswerState, type CurrentSeries, type CurrentSeriesQuestion } from "./grilling/reader";
 import { useSending, whileSaving } from "./sending";
+import { useSaves } from "./saves";
 import type { rpcContract } from "./server";
-import { Button } from "@/components/ui/button";
-import { COARSE_POINTER_TEXT_BASE_CLASS } from "@/components/ui/coarse-pointer-sizing";
+import { ValidatedTextField } from "./validated-text-field";
 import { Tag } from "@/components/ui/tag";
 import { cn } from "@/lib/utils";
 
@@ -20,49 +20,6 @@ function answerText(answerState: AnswerState): string | null {
   const { unsentAnswer } = answerState;
   if (unsentAnswer.kind === "yes") return "Oui";
   return unsentAnswer.kind === "choice" ? unsentAnswer.label : unsentAnswer.text;
-}
-
-const TEXT_SAVE_DELAY_MS = 400;
-
-/**
- * Les écritures d'une série, l'une après l'autre : un texte parti avant une réponse ne peut pas arriver après elle et
- * revenir. Le texte s'enregistre quand la frappe marque une pause, et au plus tard quand la liste disparaît.
- */
-function useSaves(threadId: string, seriesId: string) {
-  const rpc = useRpc<typeof rpcContract>();
-  const last = useRef<Promise<unknown>>(Promise.resolve());
-  const unsavedText = useRef<{ number: number; text: string; timer: ReturnType<typeof setTimeout> } | null>(null);
-
-  const write = (run: () => Promise<unknown>) => {
-    const done = last.current.then(run);
-    last.current = done.catch(() => {});
-    return done;
-  };
-  const flushText = () => {
-    if (unsavedText.current === null) return;
-    const { number, text, timer } = unsavedText.current;
-    clearTimeout(timer);
-    unsavedText.current = null;
-    write(() => rpc.call("saveUnvalidatedText", { threadId, seriesId, number, text })).catch(reportError);
-  };
-  const saveText = (number: number, text: string) => {
-    if (unsavedText.current?.number === number) clearTimeout(unsavedText.current.timer);
-    else flushText();
-    unsavedText.current = { number, text, timer: setTimeout(flushText, TEXT_SAVE_DELAY_MS) };
-  };
-  const saveAnswer = (number: number, answer: Answer) => {
-    flushText();
-    return write(() => rpc.call("saveAnswer", { threadId, seriesId, number, answer }));
-  };
-  // La liste est remontée à chaque thread et à chaque série : ce que capture ce premier rendu ne change pas.
-  useEffect(() => {
-    window.addEventListener("pagehide", flushText);
-    return () => {
-      window.removeEventListener("pagehide", flushText);
-      flushText();
-    };
-  }, []);
-  return { saveText, saveAnswer };
 }
 
 type QuestionListProps = {
@@ -81,14 +38,16 @@ export function QuestionList(props: QuestionListProps) {
 }
 
 function SeriesQuestions({ threadId, series, refetch }: QuestionListProps) {
-  const { saveText, saveAnswer } = useSaves(threadId, series.seriesId);
+  const rpc = useRpc<typeof rpcContract>();
+  const { saveText, save } = useSaves();
+  const { seriesId } = series;
   const [requested, setRequested] = useState(series.firstUnanswered);
   // Ce que l'humain tape, tant que sa question n'a pas reçu de réponse : la vue relue peut être en retard sur sa frappe.
   const [typedTexts, setTypedTexts] = useState<Record<number, string | undefined>>({});
   const list = useRef<HTMLUListElement>(null);
   const justAnswered = useRef<number | null>(null);
 
-  const frozen = useSending(threadId, series.seriesId) === "inProgress";
+  const frozen = useSending(threadId, seriesId) === "inProgress";
   // Une question répondue entre-temps depuis le composer ne s'ouvre plus.
   const requestedIsSent = series.questions.some((q) => q.number === requested && q.answerState.kind === "sent");
   const opened = frozen ? null : requestedIsSent ? series.firstUnanswered : requested;
@@ -108,7 +67,7 @@ function SeriesQuestions({ threadId, series, refetch }: QuestionListProps) {
 
   const answer = async ({ number, openedByAnswer }: CurrentSeriesQuestion, given: Answer) => {
     try {
-      await whileSaving(threadId, series.seriesId, () => saveAnswer(number, given), refetch);
+      await whileSaving(threadId, seriesId, () => save(() => rpc.call("saveAnswer", { threadId, seriesId, number, answer: given })), refetch);
       setTypedTexts((texts) => ({ ...texts, [number]: undefined }));
       // L'humain a pu ouvrir une autre question entre-temps : il y reste.
       if (openedNow.current !== number) return;
@@ -132,7 +91,7 @@ function SeriesQuestions({ threadId, series, refetch }: QuestionListProps) {
                 freeAnswerText={typedTexts[number] ?? question.freeAnswerText}
                 onType={(text) => {
                   setTypedTexts((texts) => ({ ...texts, [number]: text }));
-                  saveText(number, text);
+                  saveText(String(number), () => rpc.call("saveUnvalidatedText", { threadId, seriesId, number, text }));
                 }}
                 onAnswer={(given) => void answer(question, given)}
                 onFold={() => setRequested(null)}
@@ -213,8 +172,9 @@ function OpenQuestion({
         {choices.length > 0 && recommendedChoiceLabel === null && <Markdown content={`➡️ ${recommendation}`} />}
       </div>
       <AnswerCards question={question} onAnswer={onAnswer} />
-      <FreeAnswerField
+      <ValidatedTextField
         label={`Réponse libre à ${questionKey(number)}`}
+        placeholder="Ou une autre réponse…"
         text={freeAnswerText}
         onType={onType}
         onValidate={() => onAnswer({ kind: "free", text: freeAnswerText })}
@@ -316,54 +276,6 @@ function AnswerCards({ question, onAnswer }: { question: CurrentSeriesQuestion; 
           />
         ))
       )}
-    </div>
-  );
-}
-
-/** Une réponse libre, sur plusieurs lignes : Entrée en ajoute une, seul le bouton valide. */
-function FreeAnswerField({
-  label,
-  text,
-  onType,
-  onValidate,
-}: {
-  label: string;
-  text: string;
-  onType: (text: string) => void;
-  onValidate: () => void;
-}) {
-  const field = useRef<HTMLDivElement>(null);
-  const keepVisible = () => {
-    if (field.current?.contains(document.activeElement)) field.current.scrollIntoView({ block: "nearest" });
-  };
-  // Le champ grandit avec son texte, et le clavier d'un téléphone réduit la fenêtre : dans les deux cas, il reste visible.
-  useEffect(keepVisible, [text]);
-  useEffect(() => {
-    // Une image plus tard : bb a alors remis la page en place.
-    const onResize = () => requestAnimationFrame(keepVisible);
-    const viewport = window.visualViewport;
-    viewport?.addEventListener("resize", onResize);
-    return () => viewport?.removeEventListener("resize", onResize);
-  }, []);
-  return (
-    <div
-      ref={field}
-      className="flex scroll-mb-3 gap-2 rounded-md border border-input bg-card py-2 pr-2 pl-3 focus-within:ring-1 focus-within:ring-ring"
-    >
-      <textarea
-        aria-label={label}
-        value={text}
-        onChange={(event) => onType(event.target.value)}
-        placeholder="Ou une autre réponse…"
-        rows={2}
-        className={cn(
-          "field-sizing-content max-h-40 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent placeholder:text-subtle-foreground focus:outline-none",
-          COARSE_POINTER_TEXT_BASE_CLASS,
-        )}
-      />
-      <Button type="button" size="sm" className="self-end" disabled={text.trim() === ""} onClick={onValidate}>
-        Valider
-      </Button>
     </div>
   );
 }
