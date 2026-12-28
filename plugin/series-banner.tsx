@@ -2,16 +2,16 @@
 // des questions ou, quand le panneau couvre le thread, ouvre l'onglet Grilling.
 import { useLayoutEffect, useRef, useState } from "react";
 import type { CurrentSeries } from "./grilling/reader";
-import { useOpenGrillingTab, usePanelOverThread } from "./panel";
+import { grillingTab, useOpenTab, usePanelOverThread } from "./panel";
 import { QuestionList } from "./question-list";
-import { useSeriesSending } from "./series-sending";
+import { useSending } from "./sending";
 import { SeriesSubmit } from "./series-submit";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 export function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: string; series: CurrentSeries; refetch: () => Promise<void> }) {
   const overThread = usePanelOverThread();
-  const openGrillingTab = useOpenGrillingTab();
+  const openGrillingTab = useOpenTab(grillingTab);
   const [unfolded, setUnfolded] = useState(false);
   const expanded = unfolded && !overThread;
   const banner = useAvailableHeight(expanded);
@@ -57,7 +57,7 @@ export function CurrentSeriesStatus({
   series: CurrentSeries;
   submitShown?: boolean;
 }) {
-  const sending = useSeriesSending(threadId, seriesId);
+  const sending = useSending(threadId, seriesId);
   const className = "min-w-0 flex-1 truncate leading-(--text-sm--line-height)";
   if (!submitShown && sending === "inProgress") return <span className={className}>Envoi en cours…</span>;
   if (!submitShown && sending === "failed")

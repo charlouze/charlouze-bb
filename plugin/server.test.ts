@@ -33,7 +33,7 @@ type Harness = Awaited<ReturnType<typeof load>>;
 const viewIn = async (harness: Harness) => (await harness.callRpc("getView", { threadId: "t" })) as GrillingView;
 
 describe("message terminé", () => {
-  it("ne lit pas le message de l'agent en cours d'écriture, dernier élément du thread pendant que l'agent travaille", () => {
+  it("ne lit pas le message de l'agent en cours d'écriture, dernière entrée du thread pendant que l'agent travaille", () => {
     const rows = [human(1, "/grill-with-docs"), tool(5), agent(10, "Q1"), tool(20), agent(30, "Q5 en cours")];
 
     expect(finishedMessages(rows, true).map((m) => m.id)).toEqual(["1", "10"]);
@@ -236,7 +236,7 @@ describe("série en cours pendant le travail d'un sous-agent", () => {
     (await viewOf(status, [human(1, "/grill-with-docs"), delegation(5, [tool(8)]), agent(10, series)], lastTurnEvent)).currentSeries?.seriesId;
   const mainRun = (state: string) => ({ type: "turn/mainRun/updated", data: { state } });
 
-  it("montre la série, dernier élément du thread, dès que l'agent s'arrête pendant qu'un sous-agent travaille", async () => {
+  it("montre la série, dernière entrée du thread, dès que l'agent s'arrête pendant qu'un sous-agent travaille", async () => {
     expect(await seriesShown("active", mainRun("idle"))).toBe("10");
   });
 
@@ -286,6 +286,7 @@ describe("thread d'un autre provider que claude-code", () => {
     const { instructions } = await (await loaded("idle")).resolveAgentConfiguration({ ...context, provider: { ...context.provider, id: "codex" } });
 
     expect(instructions).toContain("grilling.json");
+    expect(instructions).toContain("le plugin Charlouze de bb lit tes séries");
   });
 
   it("prévient l'app quand le thread change", async () => {

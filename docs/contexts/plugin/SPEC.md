@@ -20,7 +20,7 @@ Les choix d'une question sont la liste qui clôt son corps, juste avant la recom
 
 Le choix recommandé est celui dont l'étiquette ouvre la recommandation ; le reste de la recommandation en est la raison. Quand la recommandation ne s'ouvre sur l'étiquette d'aucun choix, aucun choix n'est recommandé.
 
-Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'un élément le suit dans le thread : un autre message, un appel d'outil, une délégation à un sous-agent. Ce que fait un sous-agent sous sa délégation n'est pas un élément du thread. Le dernier élément du thread, quand il est un message de l'agent, est terminé dès que l'agent a fini de l'écrire et s'est arrêté, même si un sous-agent en arrière-plan travaille encore ; tant que l'agent l'écrit, il n'ouvre pas de série.
+Un message de l'agent n'est lu qu'une fois terminé, et il l'est dès qu'une entrée le suit dans le thread : un autre message, un appel d'outil, une délégation à un sous-agent. Ce que fait un sous-agent sous sa délégation n'est pas une entrée du thread. La dernière entrée du thread, quand elle est un message de l'agent, est terminée dès que l'agent a fini de l'écrire et s'est arrêté, même si un sous-agent en arrière-plan travaille encore ; tant que l'agent l'écrit, il n'ouvre pas de série.
 
 Un message de l'agent qui contient le début d'une question au format des séries sans se découper entièrement n'est pas une série : il reste un message ordinaire du fil.
 

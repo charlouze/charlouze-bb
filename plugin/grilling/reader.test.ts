@@ -7,9 +7,8 @@ import {
   unsentAnswerPatch,
   unvalidatedTextPatch,
   type GrillingView,
-  type MetadataPatch,
-  type ThreadMessage,
 } from "./reader";
+import type { MetadataPatch, ThreadMessage } from "../thread";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");

@@ -2,7 +2,7 @@
 // le lecteur la donne.
 import { useBbContext } from "@get-bb/plugin-sdk/app";
 import { useGrillingView } from "./grilling-view";
-import { useOpenGrillingTab, usePanelOverThread } from "./panel";
+import { grillingTab, useOpenTab, usePanelOverThread } from "./panel";
 import { CurrentSeriesBanner } from "./series-banner";
 import { Button } from "@/components/ui/button";
 
@@ -27,7 +27,7 @@ const counted = (count: number, one: string, many: string) => `${count} ${count 
 /** Où en est le grilling hors d'une série en cours, et « Voir le suivi » ; `detail` ne se montre pas sur téléphone, faute de place. */
 function FollowUpLine({ status, detail }: { status: string; detail?: string }) {
   const overThread = usePanelOverThread();
-  const openGrillingTab = useOpenGrillingTab();
+  const openGrillingTab = useOpenTab(grillingTab);
   return (
     <div className="flex items-center gap-2 py-[9px] pr-[9px] pl-[13px] text-sm">
       <span className="min-w-0 flex-1 truncate leading-(--text-sm--line-height)">

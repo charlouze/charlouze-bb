@@ -12,7 +12,7 @@ _Code_: `framework`
 **Plugin** :
 Le plugin bb qui met en lumière le flux du framework. À ne pas confondre avec un plugin Claude Code.
 _Avoid_: extension
-_Code_: `plugin`
+_Code_: `plugin`, « Charlouze » dans l'interface
 
 **Grilling** :
 Une session où l'agent pose des séries de questions jusqu'à épuiser l'arbre de décisions.

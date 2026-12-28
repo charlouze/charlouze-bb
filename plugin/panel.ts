@@ -1,5 +1,5 @@
-// Le seul module de l'app qui parle aux API expérimentales du panneau de bb : il ouvre l'onglet Grilling sur une vue, dit si le
-// panneau couvre le thread et le ferme alors. Si ces API changent, la parade vit ici seule.
+// Le seul module de l'app qui parle aux API expérimentales du panneau de bb : il ouvre un onglet du plugin sur une cible, dit si
+// le panneau couvre le thread et le ferme alors. Si ces API changent, la parade vit ici seule.
 import { useEffect, useSyncExternalStore } from "react";
 import { experimental_useAppPanel, experimental_useFixedTabTarget, type JsonValue } from "@get-bb/plugin-sdk/app";
 
@@ -16,15 +16,23 @@ export const grillingTab = {
   experimental_target: { validate: isTabViewId },
 } as const;
 
-/** Ouvre l'onglet Grilling sur une vue : bb le garde monté, et le rouvrirait sinon sur la dernière consultée. */
-export function useOpenGrillingTab(): (view: TabViewId) => void {
-  const panel = experimental_useAppPanel();
-  return (view) => void panel.openTab({ tab: grillingTab, target: view });
+/** Un onglet du plugin, qui s'ouvre sur une cible : pour l'onglet Grilling, une vue. */
+interface PluginTab<Target extends JsonValue> {
+  id: string;
+  context: { kind: "thread" };
+  availability: "fixed";
+  experimental_target: { validate: (value: JsonValue) => value is Target };
 }
 
-/** Donne à `show` la vue sur laquelle l'onglet est ouvert, une fois par ouverture. */
-export function useTargetTabView(show: (view: TabViewId) => void) {
-  const state = experimental_useFixedTabTarget(grillingTab);
+/** Ouvre `tab` sur une cible : bb le garde monté, et le rouvrirait sinon sur ce qu'il montrait en dernier. */
+export function useOpenTab<Target extends JsonValue>(tab: PluginTab<Target>): (target: Target) => void {
+  const panel = experimental_useAppPanel();
+  return (target) => void panel.openTab({ tab, target });
+}
+
+/** Donne à `show` la cible sur laquelle `tab` est ouvert, une fois par ouverture. */
+export function useTabTarget<Target extends JsonValue>(tab: PluginTab<Target>, show: (target: Target) => void) {
+  const state = experimental_useFixedTabTarget(tab);
   useEffect(() => {
     if (state === null) return;
     show(state.target);

@@ -6,8 +6,9 @@ import type { ComponentType } from "react";
 import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
-import { readGrilling, unsentAnswerPatch, unvalidatedTextPatch, type Answer, type MetadataPatch, type ThreadMessage } from "./grilling/reader";
+import { readGrilling, unsentAnswerPatch, unvalidatedTextPatch, type Answer } from "./grilling/reader";
 import { OVER_THREAD_QUERY } from "./panel";
+import type { MetadataPatch, ThreadMessage } from "./thread";
 
 const app = await loadPluginApp(() => import("./app"));
 // Les onglets enregistrés forment une union qu'une garde ne resserre pas : celui-ci est l'onglet fixe du thread.
