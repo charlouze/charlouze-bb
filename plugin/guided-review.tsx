@@ -2,11 +2,12 @@
 // ouvert ou l'envoi des verdicts ; puis la soumission, une fois montrée. La bannière dépliée et l'onglet Revue montrent la même.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
-import { isManualCheck, type GuidedReviewView, type ReviewItem, type UnsentVerdict, type VerdictSending, type VerdictTextKind } from "./guided-review/reader";
+import { ExchangeFailure, ExchangeGesture, useSendExchange } from "./exchange-gesture";
+import { isManualCheck, type Exchange, type GuidedReviewView, type ReviewItem, type UnsentVerdict, type VerdictSending, type VerdictTextKind } from "./guided-review/reader";
 import { MessageSending } from "./message-sending";
 import { LabelledTextBlock, ReviewItems } from "./review-items";
 import { useSaves } from "./saves";
-import { useSaving, useSending, whileSaving } from "./sending";
+import { useSaving, useSending, useSendingCount, whileSaving } from "./sending";
 import type { rpcContract } from "./server";
 import { SubmissionReviews } from "./submission";
 import { reportError, type Refetch } from "./thread-view";
@@ -42,9 +43,11 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
   const frozen = useSending(threadId, sendingId) === "inProgress";
   const saving = useSaving(threadId, sendingId);
   const [opened, setOpened] = useState(view.firstOpened);
-  /** Le verdict que l'humain écrit sur l'élément ouvert, ou `null`. */
-  const [writing, setWriting] = useState<VerdictTextKind | null>(null);
-  // Ce que l'humain tape, par élément, par message auquel il répond et par sorte de verdict : la vue relue peut être en retard sur sa frappe.
+  /** Ce que l'humain écrit sur l'élément ouvert, ou `null`. */
+  const [writing, setWriting] = useState<WrittenTextKind | null>(null);
+  // Un trivial qui se rouvre bloque l'envoi avant même que son message arrive : les verdicts l'accepteraient.
+  const reopeningCount = useSendingCount(threadId, view.trivialItems.flatMap(({ exchanges }) => exchanges.reopening?.sendingId ?? []), "inProgress");
+  // Ce que l'humain tape, par élément, par message auquel il répond et par sorte de texte : la vue relue peut être en retard sur sa frappe.
   const [typedTexts, setTypedTexts] = useState<Record<string, string>>({});
   const items = useRef<HTMLDivElement>(null);
   /** L'élément à qui donner le focus, quand ce que l'humain vient de toucher disparaît. Un état : il s'applique au rendu qui le fait disparaître. */
@@ -90,27 +93,28 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
     ? undefined
     : [...view.proposedChangeRequests, ...view.proposedOks, ...view.manualChecks].find(({ key, judging }) => key === opened && judging !== null);
   const footer = () => {
-    if (openedItem === undefined) return <SendVerdicts threadId={threadId} sending={view.sending} onSent={onSent} />;
+    if (openedItem === undefined) return <SendVerdicts threadId={threadId} sending={view.sending} reopeningCount={reopeningCount} onSent={onSent} />;
     // Les clés remontent le pied à chaque élément : le focus ne reste pas sur un bouton qui jugerait le suivant.
     if (writing === null) {
       const ItemGestures = isManualCheck(openedItem) ? ManualCheckGestures : DiffGestures;
-      return <ItemGestures key={openedItem.key} item={openedItem} onJudge={(verdict) => void judgeOpened(openedItem, verdict)} onWrite={setWriting} />;
+      return <ItemGestures key={openedItem.key} threadId={threadId} item={openedItem} onJudge={(verdict) => void judgeOpened(openedItem, verdict)} onWrite={setWriting} />;
     }
     const { key } = openedItem;
-    const { verdictTextMessageId, verdictTexts } = openedItem.judging!;
-    const typedKey = `${key}/${verdictTextMessageId}/${writing}`;
-    const text = typedTexts[typedKey] ?? verdictTexts[writing];
     return (
-      <VerdictTextField
+      <WritingFooter
         key={key}
+        threadId={threadId}
         item={openedItem}
         kind={writing}
-        text={text}
-        onType={(typed) => {
-          setTypedTexts((texts) => ({ ...texts, [typedKey]: typed }));
-          saveText(typedKey, () => rpc.call("saveVerdictText", { threadId, key, messageId: verdictTextMessageId, kind: writing, text: typed }));
+        typedTexts={typedTexts}
+        onType={(textKey, typed) => setTypedTexts((texts) => ({ ...texts, [textKey]: typed }))}
+        saveText={saveText}
+        onJudge={(verdict) => void judgeOpened(openedItem, verdict)}
+        onBlockedSent={() => {
+          // L'humain a pu ouvrir un autre élément ou écrire autre chose entre-temps : il y reste.
+          setFocusTarget({ key });
+          if (openedNow.current === key) setWriting((kind) => (kind === "environmentBlocked" ? null : kind));
         }}
-        onValidate={() => void judgeOpened(openedItem, { kind: writing, text })}
         onBack={() => {
           setFocusTarget({ key });
           setWriting(null);
@@ -118,7 +122,7 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
       />
     );
   };
-  const nothingToSend = view.sending.message === null && view.sending.missingCount === 0;
+  const nothingToSend = view.sending.message === null && view.sending.missingCount === 0 && view.sending.reopenedTrivialCount === 0;
   return (
     <>
       <div className={cn("min-h-0 overflow-y-auto", itemsClassName)}>
@@ -129,6 +133,18 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
           onToggle={(key) => open(key === opened ? null : key)}
           onAdoptOks={frozen ? undefined : (oks) => void adoptOks(oks)}
           adoptDisabled={saving}
+          reopenGesture={
+            frozen
+              ? undefined
+              : (exchange) => (
+                  <>
+                    <ExchangeFailure threadId={threadId} exchanges={[exchange]} />
+                    <ExchangeGesture threadId={threadId} exchange={exchange} variant="outline" className="self-start max-md:self-stretch">
+                      Rouvrir
+                    </ExchangeGesture>
+                  </>
+                )
+          }
         />
       </div>
       {(openedItem !== undefined || !nothingToSend) && <div className={cn("shrink-0", footerClassName)}>{footer()}</div>}
@@ -136,28 +152,48 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
   );
 }
 
+/** Ce que l'humain écrit : le texte d'un verdict, ou ce qui bloque l'environnement d'une vérification manuelle. */
+type WrittenTextKind = VerdictTextKind | "environmentBlocked";
+
 interface GesturesProps {
+  threadId: string;
   item: ReviewItem;
   onJudge: (verdict: UnsentVerdict) => void;
-  onWrite: (kind: VerdictTextKind) => void;
+  onWrite: (kind: WrittenTextKind) => void;
 }
 
-const GestureGroup = ({ item, children }: { item: ReviewItem; children: ReactNode }) => (
-  <div role="group" aria-label={`Juger ${item.key}`} className="flex flex-wrap gap-2 max-md:grid max-md:grid-cols-2">
-    {children}
-  </div>
-);
+/** Les gestes de l'élément ouvert, « Détails » en dernier. Sur mobile, ils se rangent par trois puis par deux, ou par deux avec `pairs`. */
+const GestureGroup = ({ threadId, item, pairs, children }: { threadId: string; item: ReviewItem; pairs: boolean; children: ReactNode }) => {
+  const { details, environmentBlocked } = item.exchanges;
+  return (
+    <div className="flex flex-col gap-2">
+      <ExchangeFailure threadId={threadId} exchanges={[details, environmentBlocked]} />
+      <div
+        role="group"
+        aria-label={`Juger ${item.key}`}
+        className={cn("flex flex-wrap gap-2 max-md:grid", pairs ? "max-md:grid-cols-2" : "max-md:grid-cols-6 max-md:*:col-span-2 max-md:*:nth-[n+4]:col-span-3")}
+      >
+        {children}
+        {details !== null && (
+          <ExchangeGesture threadId={threadId} exchange={details} variant="ghost">
+            Détails
+          </ExchangeGesture>
+        )}
+      </div>
+    </div>
+  );
+};
 
 const Gesture = (props: { variant: "default" | "outline" | "ghost"; onClick: () => void; children: string }) => <Button type="button" size="sm" {...props} />;
 
 /** Les gestes qui jugent sur le diff l'élément ouvert, selon ce que l'agent propose. */
-function DiffGestures({ item, onJudge, onWrite }: GesturesProps) {
+function DiffGestures({ threadId, item, onJudge, onWrite }: GesturesProps) {
   const proposed = item.kind === "full" ? item.proposedVerdict.kind : null;
   const adopt = () => onJudge({ kind: "adopted" });
   const ok = () => onJudge({ kind: "ok" });
   const write = () => onWrite("changeRequest");
   return (
-    <GestureGroup item={item}>
+    <GestureGroup threadId={threadId} item={item} pairs={proposed !== "ok"}>
       {proposed === "ok" ? (
         <>
           <Gesture variant="default" onClick={adopt}>OK</Gesture>
@@ -180,36 +216,130 @@ function DiffGestures({ item, onJudge, onWrite }: GesturesProps) {
 }
 
 /** Les gestes qui jugent la vérification manuelle ouverte ; un échec que l'agent propose se confirme d'abord. */
-function ManualCheckGestures({ item, onJudge, onWrite }: GesturesProps) {
+function ManualCheckGestures({ threadId, item, onJudge, onWrite }: GesturesProps) {
   const failureProposed = item.kind === "full" && item.proposedVerdict.kind === "failed";
   return (
-    <GestureGroup item={item}>
+    <GestureGroup threadId={threadId} item={item} pairs={failureProposed || item.kind !== "full"}>
       {failureProposed && <Gesture variant="default" onClick={() => onJudge({ kind: "adopted" })}>Confirmer l'échec</Gesture>}
       <Gesture variant={failureProposed ? "outline" : "default"} onClick={() => onJudge({ kind: "passed" })}>OK</Gesture>
       <Gesture variant="outline" onClick={() => onWrite("failed")}>Échec…</Gesture>
+      <ExchangeGesture threadId={threadId} exchange={item.exchanges.environmentBlocked!} variant="outline" onClick={() => onWrite("environmentBlocked")}>
+        Banc bloqué…
+      </ExchangeGesture>
       <Gesture variant="ghost" onClick={() => onWrite("postponed")}>Reporter…</Gesture>
     </GestureGroup>
   );
 }
 
-const TEXT_FIELDS: Record<VerdictTextKind, { label: (key: string) => string; placeholder: string; optional?: boolean }> = {
+const TEXT_FIELDS: Record<WrittenTextKind, { label: (key: string) => string; placeholder: string; optional?: boolean }> = {
   changeRequest: { label: (key) => `Ta demande sur ${key}`, placeholder: "Ta demande…" },
   failed: { label: (key) => `Ce que tu as vu sur ${key}`, placeholder: "Qu'as-tu vu ?" },
   postponed: { label: (key) => `Pourquoi reporter ${key}`, placeholder: "Pourquoi reporter ? (facultatif)", optional: true },
+  environmentBlocked: { label: (key) => `Ce qui bloque ${key}`, placeholder: "Qu'est-ce qui bloque ? (facultatif)", optional: true },
 };
 
-/** Le texte que l'humain écrit pour un verdict, sous celui que l'agent proposait quand c'est le même verdict. */
-function VerdictTextField({
+/** Le pied où l'humain écrit sur l'élément ouvert. Le parent tient `typedTexts`, qui survit au champ, et `saveText`, qui passe avant le verdict. */
+function WritingFooter({
+  threadId,
+  item,
+  kind,
+  typedTexts,
+  onType,
+  saveText,
+  onJudge,
+  onBlockedSent,
+  onBack,
+}: {
+  threadId: string;
+  item: ReviewItem;
+  kind: WrittenTextKind;
+  typedTexts: Record<string, string>;
+  onType: (textKey: string, text: string) => void;
+  saveText: ReturnType<typeof useSaves>["saveText"];
+  onJudge: (verdict: UnsentVerdict) => void;
+  onBlockedSent: () => void;
+  onBack: () => void;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const { key } = item;
+  if (kind === "environmentBlocked") {
+    // Il ne répond pas à une présentation, et n'est pas conservé : la clé ne nomme pas le message, dont un nouveau l'effacerait.
+    const blockedTextKey = `${key}/${kind}`;
+    return (
+      <EnvironmentBlockedField
+        threadId={threadId}
+        item={item}
+        exchange={item.exchanges.environmentBlocked!}
+        text={typedTexts[blockedTextKey] ?? ""}
+        onType={(typed) => onType(blockedTextKey, typed)}
+        onSent={() => {
+          onType(blockedTextKey, "");
+          onBlockedSent();
+        }}
+        onBack={onBack}
+      />
+    );
+  }
+  const { verdictTextMessageId, verdictTexts } = item.judging!;
+  const verdictTextKey = `${key}/${verdictTextMessageId}/${kind}`;
+  const text = typedTexts[verdictTextKey] ?? verdictTexts[kind];
+  return (
+    <WrittenTextField
+      item={item}
+      kind={kind}
+      text={text}
+      onType={(typed) => {
+        onType(verdictTextKey, typed);
+        saveText(verdictTextKey, () => rpc.call("saveVerdictText", { threadId, key, messageId: verdictTextMessageId, kind, text: typed }));
+      }}
+      onValidate={() => onJudge({ kind, text })}
+      onBack={onBack}
+    />
+  );
+}
+
+/** Ce qui bloque l'environnement d'une vérification manuelle ; le texte reste quand le message ne part pas. */
+function EnvironmentBlockedField({
+  threadId,
+  exchange,
+  onSent,
+  ...field
+}: {
+  threadId: string;
+  item: ReviewItem;
+  exchange: Exchange;
+  text: string;
+  onType: (text: string) => void;
+  onSent: () => void;
+  onBack: () => void;
+}) {
+  const send = useSendExchange(threadId);
+  const inProgress = useSending(threadId, exchange.sendingId) === "inProgress";
+  const validate = async () => {
+    if (await send(exchange, field.text)) onSent();
+  };
+  return (
+    <>
+      <ExchangeFailure threadId={threadId} exchanges={[exchange]} />
+      <WrittenTextField kind="environmentBlocked" disabled={inProgress} onValidate={() => void validate()} {...field} />
+    </>
+  );
+}
+
+/** Le texte que l'humain écrit, sous celui que l'agent proposait quand c'est le même verdict. */
+function WrittenTextField({
   item,
   kind,
   text,
+  disabled,
   onType,
   onValidate,
   onBack,
 }: {
   item: ReviewItem;
-  kind: VerdictTextKind;
+  kind: WrittenTextKind;
   text: string;
+  disabled?: boolean;
   onType: (text: string) => void;
   onValidate: () => void;
   onBack: () => void;
@@ -226,14 +356,26 @@ function VerdictTextField({
           Retour
         </Button>
       </div>
-      <ValidatedTextField label={label(item.key)} {...field} autoFocus text={text} onType={onType} onValidate={onValidate} />
+      <ValidatedTextField label={label(item.key)} {...field} autoFocus text={text} disabled={disabled} onType={onType} onValidate={onValidate} />
     </div>
   );
 }
 
 /** Ce qui manque aux verdicts pour partir, ou ce que l'envoi emporte et accepte. */
-function SendVerdicts({ threadId, sending, onSent }: { threadId: string; sending: VerdictSending; onSent?: () => void }) {
+function SendVerdicts({
+  threadId,
+  sending,
+  reopeningCount,
+  onSent,
+}: {
+  threadId: string;
+  sending: VerdictSending;
+  /** Combien de triviaux se rouvrent, par un message pas encore arrivé. */
+  reopeningCount: number;
+  onSent?: () => void;
+}) {
   const { sendingId, message, missingCount, unsentCount, acceptedTrivialCount } = sending;
+  const awaitedTrivialCount = sending.reopenedTrivialCount + reopeningCount;
   const toSend = [
     ...(unsentCount > 0 ? [counted(unsentCount, "verdict", "verdicts")] : []),
     ...(acceptedTrivialCount > 0 ? [counted(acceptedTrivialCount, "trivial accepté", "triviaux acceptés")] : []),
@@ -242,8 +384,14 @@ function SendVerdicts({ threadId, sending, onSent }: { threadId: string; sending
     <MessageSending
       threadId={threadId}
       sendingId={sendingId}
-      message={message}
-      status={missingCount > 0 ? `Il manque ${counted(missingCount, "verdict", "verdicts")}` : toSend.join(", ")}
+      message={reopeningCount > 0 ? null : message}
+      status={
+        missingCount > 0
+          ? `Il manque ${counted(missingCount, "verdict", "verdicts")}`
+          : awaitedTrivialCount > 0
+            ? counted(awaitedTrivialCount, "trivial rouvert, pas encore présenté", "triviaux rouverts, pas encore présentés")
+            : toSend.join(", ")
+      }
       label="Envoyer les verdicts"
       failure="L'envoi a échoué. Les verdicts sont gardés."
       onSent={onSent}

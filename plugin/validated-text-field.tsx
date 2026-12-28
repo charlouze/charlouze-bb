@@ -10,6 +10,7 @@ export function ValidatedTextField({
   text,
   autoFocus,
   optional = false,
+  disabled = false,
   onType,
   onValidate,
 }: {
@@ -19,6 +20,8 @@ export function ValidatedTextField({
   autoFocus?: boolean;
   /** Vrai quand un texte vide se valide aussi. */
   optional?: boolean;
+  /** Vrai quand le texte part déjà : il ne se change ni ne se valide plus. */
+  disabled?: boolean;
   onType: (text: string) => void;
   onValidate: () => void;
 }) {
@@ -43,6 +46,7 @@ export function ValidatedTextField({
       <textarea
         aria-label={label}
         value={text}
+        readOnly={disabled}
         onChange={(event) => onType(event.target.value)}
         placeholder={placeholder}
         autoFocus={autoFocus}
@@ -52,7 +56,7 @@ export function ValidatedTextField({
           COARSE_POINTER_TEXT_BASE_CLASS,
         )}
       />
-      <Button type="button" size="sm" className="self-end" disabled={!optional && text.trim() === ""} onClick={onValidate}>
+      <Button type="button" size="sm" className="self-end" disabled={disabled || (!optional && text.trim() === "")} onClick={onValidate}>
         Valider
       </Button>
     </div>

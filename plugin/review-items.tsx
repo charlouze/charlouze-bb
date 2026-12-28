@@ -1,19 +1,21 @@
 // Les éléments de la revue guidée, par liste, et tout ce que l'agent présente de celui qui est ouvert.
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
+import { AgentMessage } from "./agent-message";
 import { Excerpt } from "./excerpt";
-import type { FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, WrittenVerdict } from "./guided-review/reader";
+import type { Exchange, FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, WrittenVerdict } from "./guided-review/reader";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { cn } from "@/lib/utils";
 
-/** Les éléments par liste, `opened` seul ouvert. `onAdoptOks` adopte d'un geste ces « ok » proposés ; sans lui, rien ne change. `adoptDisabled` : un verdict s'enregistre encore, que l'adoption remplacerait. */
+/** Les éléments par liste, `opened` seul ouvert. `onAdoptOks` adopte d'un geste ces « ok » proposés ; sans lui, rien ne change. `adoptDisabled` : un verdict s'enregistre encore, que l'adoption remplacerait. `reopenGesture` est le geste qui rouvre un trivial ouvert. */
 export function ReviewItems({
   view,
   opened,
   onToggle,
   onAdoptOks,
   adoptDisabled,
+  reopenGesture,
   ref,
 }: {
   view: GuidedReviewView;
@@ -21,6 +23,7 @@ export function ReviewItems({
   onToggle: (key: string) => void;
   onAdoptOks?: (oks: ReviewItem[]) => void;
   adoptDisabled?: boolean;
+  reopenGesture?: (exchange: Exchange) => ReactNode;
   ref?: Ref<HTMLDivElement>;
 }) {
   const [trivialsUnfolded, setTrivialsUnfolded] = useState(false);
@@ -28,7 +31,12 @@ export function ReviewItems({
   const cards = (label: string, items: ReviewItem[]) => (
     <ul aria-label={label} className="flex flex-col gap-1.5">
       {items.map((item) => (
-        <ReviewItemCard key={item.key} item={item} open={item.key === opened} onToggle={() => onToggle(item.key)} />
+        <li key={item.key} className="flex flex-col gap-1.5">
+          <ReviewItemCard item={item} open={item.key === opened} onToggle={() => onToggle(item.key)}>
+            {item.exchanges.reopening !== null && reopenGesture?.(item.exchanges.reopening)}
+          </ReviewItemCard>
+          {item.key === opened && item.agentReply !== null && <AgentMessage label="Réponse de l'agent" text={item.agentReply} whole />}
+        </li>
       ))}
     </ul>
   );
@@ -76,7 +84,7 @@ export function ReviewItems({
                 <SectionTitle
                   title="Triviaux"
                   count={view.trivialItems.length}
-                  detail={view.sending.acceptedTrivialCount > 0 ? "acceptés à l'envoi" : undefined}
+                  detail={acceptedDetail(view)}
                 />
               </span>
               <span aria-hidden className={cn("text-muted-foreground", trivialsUnfolded && "rotate-90")}>
@@ -90,6 +98,13 @@ export function ReviewItems({
       {section("Vérifications manuelles", view.manualChecks)}
     </div>
   );
+}
+
+/** Combien de triviaux l'envoi accepte, quand ce n'est pas tous. */
+function acceptedDetail({ sending: { acceptedTrivialCount }, trivialItems }: GuidedReviewView): string | undefined {
+  if (acceptedTrivialCount === 0) return undefined;
+  const accepted = acceptedTrivialCount > 1 ? "acceptés à l'envoi" : "accepté à l'envoi";
+  return acceptedTrivialCount === trivialItems.length ? accepted : `${acceptedTrivialCount} ${accepted}`;
 }
 
 const SECTION_TITLE_CLASS = "py-1.5 leading-(--text-sm--line-height)";
@@ -137,13 +152,13 @@ function lookOf(item: ReviewItem): VerdictLook {
   // Clos sans ligne à lui : un trivial que l'envoi a accepté, ou un verdict que l'agent a compris et que le plugin ne connaît pas.
   if (item.judged) return { ...OK_LOOK, tag: <Tag tone="neutral">{item.kind === "trivial" ? "trivial" : "jugé"}</Tag> };
   if (item.kind === "full") return { ...pending, tag: PROPOSED_TAGS[item.proposedVerdict.kind] };
-  return { ...pending, tag: <Tag tone="neutral">{item.kind === "trivial" ? "trivial" : "illisible"}</Tag> };
+  return { ...pending, tag: <Tag tone="neutral">{item.kind === "unreadable" ? "illisible" : item.reopened ? "rouvert" : "trivial"}</Tag> };
 }
 
-/** Un élément, replié sur son titre et son verdict, ou ouvert sur tout ce que l'agent en présente. */
-function ReviewItemCard({ item, open, onToggle }: { item: ReviewItem; open: boolean; onToggle: () => void }) {
+/** Un élément, replié sur son titre et son verdict, ou ouvert sur tout ce que l'agent en présente, suivi de `children`. */
+function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; open: boolean; onToggle: () => void; children?: ReactNode }) {
   const { mark, markClass, barClass, tag } = lookOf(item);
-  const card = useRef<HTMLLIElement>(null);
+  const card = useRef<HTMLDivElement>(null);
   const header = useRef<HTMLButtonElement>(null);
   // L'élément ouvert juste avant se replie : sans cela, un long extrait qui disparaît emporterait celui-ci hors de l'écran.
   // Tout l'élément d'abord, pour en voir le plus possible, sous le titre de sa liste, puis son en-tête, d'où il se lit.
@@ -155,7 +170,7 @@ function ReviewItemCard({ item, open, onToggle }: { item: ReviewItem; open: bool
   const title = item.kind === "unreadable" ? "Élément illisible" : item.title;
   const layer = item.kind === "unreadable" ? null : item.layer;
   return (
-    <li
+    <div
       ref={card}
       data-item={item.key}
       className={cn(
@@ -187,7 +202,8 @@ function ReviewItemCard({ item, open, onToggle }: { item: ReviewItem; open: bool
         {!open && <span className="flex shrink-0">{tag}</span>}
       </button>
       {open && <ReviewItemContent item={item} />}
-    </li>
+      {open && children}
+    </div>
   );
 }
 

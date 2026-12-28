@@ -1,12 +1,13 @@
-// Le texte que l'agent a écrit avant ou après les questions de la série en cours, montré quand le panneau couvre le thread.
+// Un texte de l'agent : ce qu'il a écrit avant ou après les questions de la série en cours, montré quand le panneau couvre le
+// thread, ou sa réponse sous un élément de la revue guidée.
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { cn } from "@/lib/utils";
 
-/** Un texte de l'agent, réduit au-delà de trois lignes, que seul l'humain déplie ou replie ; rien pour un texte vide. */
-export function AgentMessage({ label, text }: { label: string; text: string }) {
+/** Un texte de l'agent, réduit au-delà de trois lignes, que seul l'humain déplie ou replie, ou entier avec `whole` ; rien pour un texte vide. */
+export function AgentMessage({ label, text, whole = false }: { label: string; text: string; whole?: boolean }) {
   const content = useRef<HTMLDivElement>(null);
-  const [unfolded, setUnfolded] = useState(false);
+  const [unfolded, setUnfolded] = useState(whole);
   const [foldable, setFoldable] = useState(false);
 
   useEffect(() => {

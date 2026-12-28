@@ -16,9 +16,10 @@ export function useGuidedReviewView(threadId: string | null) {
 /** Un envoi change d'identifiant, quand son message arrive par exemple : le précédent ne se montre plus, il n'est plus suivi. */
 function followSendings(
   threadId: string,
-  { sending, submission }: GuidedReviewView,
+  { sending, submission, proposedChangeRequests, proposedOks, trivialItems, manualChecks }: GuidedReviewView,
   reading: { requestedAt: number; refetch: () => void },
 ) {
-  for (const { sendingId, canArrive, queued } of submission === null ? [sending] : [sending, submission.sending])
-    followSending(threadId, sendingId, { canArrive, queued, ...reading });
+  const items = [...proposedChangeRequests, ...proposedOks, ...trivialItems, ...manualChecks];
+  for (const followed of [sending, submission?.sending, ...items.flatMap(({ exchanges }) => Object.values(exchanges))])
+    if (followed) followSending(threadId, followed.sendingId, { canArrive: followed.canArrive, queued: followed.queued, ...reading });
 }

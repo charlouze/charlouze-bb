@@ -25,14 +25,20 @@ function setSending(key: string, sending: Sending | null) {
   listeners.forEach((listener) => listener());
 }
 
-/** Où en est l'envoi : en cours, échoué, ou `null` quand rien n'est parti. */
-export function useSending(threadId: string, sendingId: string): "inProgress" | "failed" | null {
-  return useSyncExternalStore(subscribe, () => {
-    const sending = sendings.get(sendingKey(threadId, sendingId));
-    if (sending === undefined) return null;
-    return sending.phase === "failed" ? "failed" : "inProgress";
-  });
+type SendingState = "inProgress" | "failed" | null;
+
+function stateOf(threadId: string, sendingId: string): SendingState {
+  const sending = sendings.get(sendingKey(threadId, sendingId));
+  if (sending === undefined) return null;
+  return sending.phase === "failed" ? "failed" : "inProgress";
 }
+
+/** Où en est l'envoi : en cours, échoué, ou `null` quand rien n'est parti. */
+export const useSending = (threadId: string, sendingId: string): SendingState => useSyncExternalStore(subscribe, () => stateOf(threadId, sendingId));
+
+/** Combien de ces envois en sont à `state`. */
+export const useSendingCount = (threadId: string, sendingIds: string[], state: SendingState): number =>
+  useSyncExternalStore(subscribe, () => sendingIds.filter((id) => stateOf(threadId, id) === state).length);
 
 /** Combien d'enregistrements sont en cours, par envoi ; un envoi qui n'en attend aucun n'y est pas. */
 const savesInProgress = new Map<string, number>();
