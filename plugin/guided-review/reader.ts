@@ -187,7 +187,7 @@ export interface PostedReview {
 }
 
 /** La review, telle que l'agent la montre avant de la poster, puis postée. */
-export interface Submission extends Pick<ShownSubmission, "pullRequest" | "body" | "outcomes"> {
+export interface Submission extends Pick<ShownSubmission, "pullRequest" | "body" | "outcomes" | "resolvedCount" | "checkedCount"> {
   /** Le message de l'agent qui la montre, à enregistrer avec l'événement choisi. */
   messageId: string;
   /** L'événement choisi par l'humain ou, à défaut, celui que propose l'agent. */
@@ -359,14 +359,14 @@ function submissionOf(
   stored: StoredValues,
   { agentWorking, queuedMessages, readingReviews }: ThreadActivity,
 ): Submission {
-  const { messageId, pullRequest, body, outcomes, proposedEvent } = shown;
+  const { messageId, pullRequest, body, outcomes, resolvedCount, checkedCount, proposedEvent } = shown;
   const reading = storedReading(stored);
   /** La lecture de GitHub qui a suivi le dernier message de l'humain. */
   const lastReading = reading?.messageId === lastHumanMessageId ? reading : null;
   const agentIs = lastPostingMessageId === lastHumanMessageId ? "posting" : "replying";
   const posting = postingOf(shown, stored, lastReading, agentWorking || readingReviews ? agentIs : null);
   // L'agent ne demande des changements que pour une demande ou un échec : il y en a, même si aucune ligne ne se lit ainsi.
-  const approvable = proposedEvent !== "requestChanges" && outcomes.requested + outcomes.refused + outcomes.failed === 0;
+  const approvable = proposedEvent !== "requestChanges" && outcomes.every(({ kind }) => kind === "postponed");
   // Un événement qui ne se lit pas vaut une demande de changements dès que la review porte une demande ou un échec.
   const wanted = storedEvent(stored, shown) ?? proposedEvent ?? (approvable ? "comment" : "requestChanges");
   const event = wanted === "approve" && !approvable ? "requestChanges" : wanted;
@@ -376,6 +376,8 @@ function submissionOf(
     pullRequest,
     body,
     outcomes,
+    resolvedCount,
+    checkedCount,
     event,
     approvable,
     posting,

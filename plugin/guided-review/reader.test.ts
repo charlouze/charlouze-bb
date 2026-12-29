@@ -836,14 +836,26 @@ describe("soumission", () => {
     };
   }
 
-  it("se lit dans une vraie revue, avec sa pull request, son message et son bilan", () => {
+  it("se lit dans une vraie revue, avec sa pull request, son message et ses demandes", () => {
     const { submission } = read(...realGuidedReview.slice(0, 5));
 
     expect(submission).toMatchObject({
       pullRequest: { number: 222, url: "https://github.com/charlouze/charlouze-skills/pull/222" },
       event: "requestChanges",
       approvable: false,
-      outcomes: { requested: 3, refused: 1, failed: 0, resolved: 20, checked: 1, postponed: 0 },
+      outcomes: [
+        { kind: "requested", key: "E1", location: "skills/setup-charlouze-skills/claude-md-block.md:41-41" },
+        {
+          kind: "requested",
+          key: "E22",
+          location: "docs/adr/0004-completer-matt-par-consignes.md:12-12",
+          text: "D'accord avec l'amendement de l'ADR 0004 proposé ici, applique-le tel quel.",
+        },
+        { kind: "requested", key: "E23", location: "docs/adr/0011-bloc-du-plugin-ne-porte-que-des-lignes.md:13-13" },
+        { kind: "refused", key: "E25", location: null, text: "corriger les deux renvois, comme dans le message" },
+      ],
+      resolvedCount: 20,
+      checkedCount: 1,
       posting: { kind: "toPost" },
     });
     expect(submission!.body).toMatch(/^Relu\. Il manque une phrase .*leurs fils\.\n\nSur le point .*`docs\/agents\/subagent-models\.md`\.$/s);
@@ -884,7 +896,56 @@ describe("soumission", () => {
     expect(review.event()).toBe("approve");
     review.say(["agent", shown("Commenter", resolved, resolved.replace("E1", "E2"))]);
 
-    expect(review.submission()).toMatchObject({ event: "comment", outcomes: { resolved: 2 } });
+    expect(review.submission()).toMatchObject({ event: "comment", resolvedCount: 2 });
+  });
+
+  it.each([
+    ["une demande", request, { kind: "requested", key: "E1", location: "src/a.ts:41-41", text: "Renomme-le" }],
+    ["une demande sans fichier", "↩ E1 : « Renomme-le »", { kind: "requested", key: "E1", location: null, text: "Renomme-le" }],
+    ["un point refusé", refused, { kind: "refused", key: "E1", location: null, text: "renomme-le" }],
+    ["un point refusé avec son fichier", "✗ E1 · `src/a.ts:1-2` · refusé : renomme-le", { kind: "refused", key: "E1", location: "src/a.ts:1-2", text: "renomme-le" }],
+    ["un échec", failedCheck, { kind: "failed", key: "V1", location: null, text: "rien ne se passe" }],
+    ["un report", postponedCheck, { kind: "postponed", key: "V1", location: null, text: "à l'usage réel" }],
+    ["un report sans raison", "⏸️ **V1** · reportée", { kind: "postponed", key: "V1", location: null, text: "" }],
+    ["une ligne qui s'écarte du format", "↩ E1 — voir `a` : renomme-le", { kind: "requested", key: "E1", location: null, text: "— voir `a` : renomme-le" }],
+    ["une demande qui en cite une autre", "↩ E1 : « Un « mot » à changer »", { kind: "requested", key: "E1", location: null, text: "Un « mot » à changer" }],
+    ["une demande en deux citations", "↩ E1 : « Un » ou « deux »", { kind: "requested", key: "E1", location: null, text: "« Un » ou « deux »" }],
+  ])("lit %s, avec son élément, son fichier et son texte", (_, line, outcome) => {
+    expect(submissionOf(shown("Commenter", line)).submission()).toMatchObject({ outcomes: [outcome], resolvedCount: 0, checkedCount: 0 });
+  });
+
+  it("compte les points résolus et les cases cochées, sans les ranger parmi les demandes", () => {
+    const review = submissionOf(shown("Commenter", resolved, "✓ E2 · résolu", "☑ V1 · cochée : le bouton répond"));
+    expect(review.submission()).toMatchObject({ outcomes: [], resolvedCount: 2, checkedCount: 1 });
+  });
+
+  it.each([
+    ["en retrait", "Un.\n\n  Deux.\n  ```ts\n  a\n\n  b\n  ```", "Un.\n\nDeux.\n```ts\na\n\nb\n```"],
+    ["tant que sa citation n'est pas fermée", "« Un.\n\nDeux :\n- trois »", "Un.\n\nDeux :\n- trois"],
+    ["jusqu'à la fin du paragraphe", "Un,\ndeux.", "Un,\ndeux."],
+  ])("lit le texte entier d'une demande, sur plusieurs lignes, %s, sans ce que l'agent écrit ensuite", (_, written, text) => {
+    const review = submissionOf(`${shown("Commenter", `↩ E1 : ${written}`, resolved)}\n`);
+    expect(review.submission()).toMatchObject({ outcomes: [{ text }], resolvedCount: 1 });
+
+    expect(submissionOf(`${shown("Commenter", `↩ E1 : ${written}`)}\n\nJe poste cette review ?`).submission()!.outcomes).toMatchObject([{ text }]);
+  });
+
+  it.each([
+    ["de plusieurs paragraphes sans retrait ni guillemets", "Un.\n\nDeux :\n\n```ts\na\n```", "Un.\n\nDeux :\n\n```ts\na\n```"],
+    ["dont le code a son propre retrait", "« Écris :\n```yaml\na:\n  b: 1\n``` »", "Écris :\n```yaml\na:\n  b: 1\n```"],
+  ])("lit en entier un texte %s, jusqu'à la ligne suivante de la soumission", (_, written, text) => {
+    const review = submissionOf(shown("Commenter", `✗ E1 · refusé : ${written}`, resolved));
+    expect(review.submission()).toMatchObject({ outcomes: [{ text }], resolvedCount: 1 });
+  });
+
+  it("garde avec le dernier texte la liste qui le suit", () => {
+    expect(submissionOf(`${shown("Commenter", "✗ E1 · refusé : corrige :")}\n- a\n- b\n\nJe poste ?`).submission()!.outcomes).toMatchObject([{ text: "corrige :\n- a\n- b" }]);
+  });
+
+  it("lit sous son élément une ligne sans tiret, et des lignes que termine un retour chariot", () => {
+    const text = shown("Commenter", resolved).concat("\n↩ E2 : « Renomme-le »\n- ✗ E3 · refusé : non");
+    for (const written of [text, text.replaceAll("\n", "\r\n")])
+      expect(submissionOf(written).submission()).toMatchObject({ approvable: false, resolvedCount: 1, outcomes: [{ key: "E2", text: "Renomme-le" }, { key: "E3", text: "non" }] });
   });
 
   it.each([
@@ -902,6 +963,26 @@ describe("soumission", () => {
 
   it("ne se laisse pas approuver quand l'agent demande des changements sans qu'aucune demande se lise", () => {
     expect(submissionOf(shown("Demander des changements")).submission()!.approvable).toBe(false);
+  });
+
+  it.each([
+    ["↩ général : « Renomme-le »", { kind: "requested", key: null, location: null, text: "général : « Renomme-le »" }],
+    ["✗ · échouée : rien ne se passe", { kind: "refused", key: null, location: null, text: "échouée : rien ne se passe" }],
+  ])("garde « %s », sans numéro d'élément, après un point résolu, et ne se laisse pas approuver", (line, outcome) => {
+    const review = submissionOf(shown("Approuver", resolved, line, "☑ V1 · cochée : le bouton répond"));
+
+    expect(review.submission()).toMatchObject({ outcomes: [outcome], resolvedCount: 1, checkedCount: 1, event: "requestChanges", approvable: false });
+  });
+
+  it("garde après un report une demande sans numéro d'élément, qui empêche d'approuver", () => {
+    const review = submissionOf(shown("Approuver", resolved, "⏸ plus tard", "↩ général : renomme-le"));
+
+    expect(review.submission()).toMatchObject({ outcomes: [{ kind: "postponed", key: null, text: "plus tard" }, { kind: "requested", key: null }], approvable: false });
+  });
+
+  it("laisse au texte d'une demande ses lignes qui commencent par une marque", () => {
+    const marked = "✗ `a()`\n✓ `b()`\n⏸ plus tard";
+    expect(submissionOf(shown("Commenter", `↩ E1 : écris :\n${marked}`, resolved)).submission()).toMatchObject({ outcomes: [{ key: "E1", text: `écris :\n${marked}` }], resolvedCount: 1 });
   });
 
   it("se laisse approuver avec des points résolus et des reports", () => {

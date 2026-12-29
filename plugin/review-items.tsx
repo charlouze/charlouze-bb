@@ -237,7 +237,7 @@ function TicketLink({ ticket: { number, url } }: { ticket: Ticket }) {
   );
 }
 
-const TEXT_CLASS = "text-sm leading-relaxed [&>:first-child]:!mt-0 [&>:last-child]:!mb-0";
+export const TEXT_CLASS = "text-sm leading-relaxed [&>:first-child]:!mt-0 [&>:last-child]:!mb-0";
 
 /** Un texte de l'élément sous son étiquette, ou seul quand l'agent ne l'étiquette pas. */
 export function LabelledTextBlock({ label, text }: LabelledText) {

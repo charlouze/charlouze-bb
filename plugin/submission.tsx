@@ -1,5 +1,5 @@
-// La soumission de la revue guidée : la pull request, le message de la review et son événement, ou son lien une fois postée, puis
-// le geste qui la fait poster. La bannière dépliée et l'onglet Revue montrent la même.
+// La soumission de la revue guidée : la pull request, le message de la review, le texte de ce qu'elle porte et son événement, ou son
+// lien une fois postée, puis le geste qui la fait poster. La bannière dépliée et l'onglet Revue montrent la même.
 import { useId, type ReactNode } from "react";
 import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
 import {
@@ -14,6 +14,7 @@ import {
 } from "./guided-review/reader";
 import { MessageSending } from "./message-sending";
 import { useClosePanelOverThread, usePanelOverThread } from "./panel";
+import { TEXT_CLASS } from "./review-items";
 import { useSaves } from "./saves";
 import { useSending, whileSaving } from "./sending";
 import type { rpcContract } from "./server";
@@ -39,10 +40,14 @@ export function SubmissionReview({
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const { save } = useSaves();
-  const { messageId, pullRequest, body, outcomes, posting, sending } = submission;
+  const { messageId, pullRequest, body, outcomes, resolvedCount, checkedCount, posting, sending } = submission;
   const { sendingId, message } = sending;
   const inProgress = useSending(threadId, sendingId) === "inProgress";
   const overThread = usePanelOverThread();
+  const counts = [
+    ...(resolvedCount > 0 ? [counted(resolvedCount, "point résolu", "points résolus")] : []),
+    ...(checkedCount > 0 ? [counted(checkedCount, "case cochée", "cases cochées")] : []),
+  ];
   const choosing = posting.kind === "toPost" && !inProgress;
 
   const choose = async (event: ReviewEvent) => {
@@ -70,8 +75,17 @@ export function SubmissionReview({
             </span>
             {choosing ? <EventChoice submission={submission} onChoose={(event) => void choose(event)} /> : <PostingTag posting={posting} />}
           </div>
-          <Markdown content={body} className="text-sm leading-relaxed [&>:first-child]:!mt-0 [&>:last-child]:!mb-0" />
-          <span className="text-xs text-muted-foreground">{summaryOf(outcomes)}</span>
+          <Markdown content={body} className={SUBMISSION_TEXT_CLASS} />
+          {outcomes.length > 0 && (
+            <ul className="flex flex-col gap-2">
+              {outcomes.map((outcome, index) => (
+                <OutcomeLine key={index} outcome={outcome} />
+              ))}
+            </ul>
+          )}
+          {(counts.length > 0 || outcomes.length === 0) && (
+            <span className="text-xs text-muted-foreground">{counts.length > 0 ? counts.join(" · ") : "aucun élément"}</span>
+          )}
         </div>
       </section>
       <div className={cn("shrink-0", footerClassName)}>
@@ -182,19 +196,33 @@ function EventChoice({ submission: { event, approvable }, onChoose }: { submissi
   );
 }
 
-const OUTCOME_NAMES: Record<Outcome, [one: string, many: string]> = {
-  requested: ["demande", "demandes"],
-  refused: ["point refusé", "points refusés"],
-  failed: ["échec", "échecs"],
-  resolved: ["point résolu", "points résolus"],
-  checked: ["case cochée", "cases cochées"],
-  postponed: ["reportée", "reportées"],
+/** Rien n'y défile de côté : le code aussi revient à la ligne. */
+const SUBMISSION_TEXT_CLASS = cn(TEXT_CLASS, "[&_pre]:!whitespace-pre-wrap [&_pre]:!wrap-anywhere");
+
+/**
+ * La marque de chaque ligne et son mot, qu'une demande ne montre pas : elle le garde pour un lecteur d'écran. Aucune ne doit s'afficher
+ * en emoji sur un téléphone : U+FE0E l'évite pour ↩, pas pour le ⏸ de l'agent, que remplace un signe sans version emoji.
+ */
+const OUTCOME_LOOKS: Record<Outcome["kind"], { mark: string; name: string }> = {
+  requested: { mark: "↩\uFE0E", name: "demande" },
+  refused: { mark: "✗", name: "refusé" },
+  failed: { mark: "✗", name: "échouée" },
+  postponed: { mark: "❚❚", name: "reportée" },
 };
 
-/** Le bilan de la review : `2 points résolus · 1 case cochée`. */
-function summaryOf(outcomes: Submission["outcomes"]): string {
-  const parts = (Object.keys(OUTCOME_NAMES) as Outcome[])
-    .filter((outcome) => outcomes[outcome] > 0)
-    .map((outcome) => counted(outcomes[outcome], ...OUTCOME_NAMES[outcome]));
-  return parts.length === 0 ? "aucun élément" : parts.join(" · ");
+/** Une demande, un point refusé, un échec ou un report : son élément, son fichier s'il en a un, et son texte entier. */
+function OutcomeLine({ outcome: { kind, key, location, text } }: { outcome: Outcome }) {
+  const { mark, name } = OUTCOME_LOOKS[kind];
+  return (
+    <li className="flex min-w-0 flex-col gap-0.5 border-t border-border-hairline pt-2">
+      <div className="flex gap-1.5 text-xs text-muted-foreground">
+        <span className="shrink-0 font-medium text-warning-text">
+          <span aria-hidden>{mark}</span> {key}
+        </span>{" "}
+        <span className={kind === "requested" ? "sr-only" : "shrink-0"}>{name}</span>
+        {location !== null && <span className="min-w-0 wrap-anywhere"> {location}</span>}
+      </div>
+      {text !== "" && <Markdown content={text} className={SUBMISSION_TEXT_CLASS} />}
+    </li>
+  );
 }

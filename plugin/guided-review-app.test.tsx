@@ -752,12 +752,11 @@ describe.each([
   const chosen = (slot: Slot) => events(slot).filter(({ checked }) => checked).map(({ value }) => value);
   const postButton = (slot: Slot) => slot.getByRole("button", { name: "Poster la review" }) as HTMLButtonElement;
 
-  it("montre la pull request, le message de la review, son bilan et les trois événements, celui de l'agent déjà choisi", async () => {
+  it("montre la pull request, le message de la review et les trois événements, celui de l'agent déjà choisi", async () => {
     const slot = await open([presentation, realSubmission]);
 
     expect(slot.getByRole("link", { name: "PR #222" }).getAttribute("href")).toBe("https://github.com/charlouze/charlouze-skills/pull/222");
     expect(slot.getByText(/^Relu\. Il manque une phrase/)).toBeTruthy();
-    expect(slot.getByText("3 demandes · 1 point refusé · 20 points résolus · 1 case cochée")).toBeTruthy();
     expect(events(slot).map((radio) => radio.closest("label")!.textContent)).toEqual([
       "Commenter",
       device === "phone" ? "Changements" : "Demander des changements",
@@ -765,6 +764,55 @@ describe.each([
     ]);
     expect(chosen(slot)).toEqual(["requestChanges"]);
     expect(slot.getByText("Rien n'est encore posté")).toBeTruthy();
+  });
+
+  /** Chaque ligne : son repère, puis son texte. */
+  const outcomes = (slot: Slot) =>
+    within(slot.getByRole("region", { name: "Soumission" })).queryAllByRole("listitem").map((line) => Array.from(line.children, ({ textContent }) => textContent));
+
+  it("montre chaque demande, point refusé, échec et report avec son texte entier, et compte le reste", async () => {
+    const lines = [
+      "- ↩ E1 · `src/a.ts:41-41` : « Renomme-le »",
+      "- ✗ E2 · refusé : pas ce fichier",
+      "- ✗ V1 · échouée : rien ne se passe",
+      "- ⏸ V2 · reportée : pas de téléphone",
+      "- ⏸ V3 · reportée",
+      "- ✓ E3 · résolu",
+      "- ☑ V4 · cochée : le bouton répond",
+    ];
+    const slot = await open([presentation, agent("900", `${submission.text}\n\n${lines.join("\n")}`)]);
+
+    // Le mot « demande » n'est que pour un lecteur d'écran, à qui la flèche ne dit rien.
+    expect(outcomes(slot)).toEqual([
+      ["↩\uFE0E E1 demande src/a.ts:41-41", "Renomme-le"],
+      ["✗ E2 refusé", "pas ce fichier"],
+      ["✗ V1 échouée", "rien ne se passe"],
+      ["❚❚ V2 reportée", "pas de téléphone"],
+      ["❚❚ V3 reportée"],
+    ]);
+    expect(slot.getByText("1 point résolu · 1 case cochée")).toBeTruthy();
+    expect(slot.queryByText(/réponse/i)).toBeNull();
+  });
+
+  it("montre en entier les demandes d'une vraie revue", async () => {
+    const slot = await open([presentation, realSubmission]);
+
+    expect(outcomes(slot).map(([mark]) => mark)).toEqual([
+      "↩\uFE0E E1 demande skills/setup-charlouze-skills/claude-md-block.md:41-41",
+      "↩\uFE0E E22 demande docs/adr/0004-completer-matt-par-consignes.md:12-12",
+      "↩\uFE0E E23 demande docs/adr/0011-bloc-du-plugin-ne-porte-que-des-lignes.md:13-13",
+      "✗ E25 refusé",
+    ]);
+    expect(outcomes(slot)[0]![1]).toMatch(/^Ajoute dans .* sans l'avoir lu\.$/);
+    expect(slot.getByText("20 points résolus · 1 case cochée")).toBeTruthy();
+  });
+
+  it("ne compte rien quand la review ne porte que des demandes, et dit quand elle ne porte aucun élément", async () => {
+    const slot = await open([presentation, agent("900", `${submission.text}\n\n- ↩ E1 : « Renomme-le »`)]);
+    expect(slot.queryByText(/résolu|cochée|aucun élément/)).toBeNull();
+    cleanup();
+
+    expect((await open([presentation, submission])).getByText("aucun élément")).toBeTruthy();
   });
 
   it("désactive « Approuver » quand la review porte une demande, et lui seul", async () => {

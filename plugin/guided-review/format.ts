@@ -83,8 +83,17 @@ export interface PresentedUnreadableItem extends Pick<PresentedItemHeader, "key"
 /** Un élément tel que l'agent le présente dans un message. */
 export type PresentedItem = PresentedFullItem | PresentedTrivialItem | PresentedUnreadableItem;
 
-/** Ce qu'une review fait d'un élément : une demande dans son fil, un point refusé, une vérification échouée, un fil résolu, une case cochée, une vérification reportée. */
-export type Outcome = "requested" | "refused" | "failed" | "resolved" | "checked" | "postponed";
+/** Ce que la review fait d'un élément et que l'humain relit avant de la faire poster : une demande, un point refusé, un échec ou un report. */
+export interface Outcome {
+  /** `requested` et `refused` sont toutes deux des demandes au sens du glossaire : `changeRequest`, qui les couvre, n'en nomme donc aucune. */
+  kind: "requested" | "refused" | "failed" | "postponed";
+  /** Le nom de l'élément, `E4` ou `V2`, ou `null` quand la ligne n'en donne pas : `text` garde alors tout ce qu'elle dit. */
+  key: string | null;
+  /** Le fichier et ses lignes, `chemin:41-41`, ou `null` quand la ligne n'en donne pas. */
+  location: string | null;
+  /** Le texte entier, sans les guillemets qui l'entourent ; vide quand l'agent n'en écrit pas. */
+  text: string;
+}
 
 /** La soumission, telle qu'un message la montre. */
 export interface ShownSubmission {
@@ -95,8 +104,10 @@ export interface ShownSubmission {
   proposedEvent: ReviewEvent | null;
   /** Le message de la review, qui sera posté. */
   body: string;
-  /** Combien d'éléments ont chaque issue. */
-  outcomes: Record<Outcome, number>;
+  /** Dans l'ordre où l'agent les montre. */
+  outcomes: Outcome[];
+  resolvedCount: number;
+  checkedCount: number;
 }
 
 /** Vrai pour une vérification manuelle, faux pour un élément jugé sur le diff. */
@@ -105,9 +116,10 @@ export const isManualCheck = ({ key }: { key: string }) => key.startsWith("V");
 const ITEM_START = /^\s*(?:[-*+]\s+|#+\s+)?🔎️?\s*(?:\*\*)?([EV]\d+)(?!\d)/u;
 // 📤 **Soumission** - **événement** : [PR #n](lien). Sans lien en https, la ligne n'ouvre rien : le message reste ordinaire.
 const SUBMISSION_START = /^\s*📤️?\s*\*\*Soumission\*\*([^[]*):\s*\[[^\]]*#(\d+)\]\((https:\/\/[^\s)]+)\)/u;
-// - ↩ E4 · le reste. Sur une vérification manuelle, ✗ dit un échec.
-const OUTCOME_BY_MARK: Record<string, Outcome> = { "↩": "requested", "✓": "resolved", "☑": "checked", "✗": "refused", "⏸": "postponed" };
-const OUTCOME_LINE = /^\s*[-*+]\s+(↩|✓|☑|✗|⏸)\uFE0F?\s*(?:\*\*)?([EV])\d/u;
+// - ↩ E4 · le reste. Sur une vérification manuelle, ✗ dit un échec. Le numéro peut manquer : `outcomeStartsIn` dit quand.
+const OUTCOME_LINE = /^\s*(?:[-*+]\s+)?(↩|✓|☑|✗|⏸)\uFE0F?\s*(?:(?:\*\*)?([EV]\d+)(?:\*\*)?\s*)?(.*)$/u;
+// · `chemin:10-18` · refusé : le texte. Le fichier et le mot peuvent manquer.
+const OUTCOME_DETAILS = /^(?:·\s*`([^`]+)`\s*)?(?:·\s*(?:refusé|échoué|reporté)e?\s*)?(?::\s*(.*))?$/su;
 // 🔎 **E4** - **titre** : le reste. Le titre peut contenir une mise en forme : il va jusqu'au dernier gras fermant que suit « : » ou la fin de la ligne.
 const ITEM_HEADER = /^\s*(?:[-*+]\s+|#+\s+)?🔎️?\s*\*\*[EV]\d+\*\*\s*[-–—]\s*\*\*(.+)\*\*\s*(?::\s*(.*))?$/u;
 // Le lien vient du texte de l'agent et devient cliquable : seul le https en est un.
@@ -140,7 +152,7 @@ function fenceEnd(lines: string[], start: number): number | null {
 }
 
 function readLines(text: string): MessageLine[] {
-  const lines = text.split("\n");
+  const lines = text.split(/\r?\n/);
   let quotedUntil = -1;
   return lines.map((line, index) => {
     if (index > quotedUntil) quotedUntil = fenceEnd(lines, index) ?? quotedUntil;
@@ -169,12 +181,13 @@ export function splitAgentMessage(text: string): { parts: (PresentedItem | Shown
 /** La soumission qui s'ouvre à la première de ces lignes. */
 function readSubmission([header, ...lines]: MessageLine[]): ShownSubmission {
   const [, eventName, number, url] = SUBMISSION_START.exec(header!.text)!;
-  const outcomes: ShownSubmission["outcomes"] = { requested: 0, refused: 0, failed: 0, resolved: 0, checked: 0, postponed: 0 };
-  const outcomeAt = lines.findIndex(({ text, quoted }) => !quoted && OUTCOME_LINE.test(text));
-  for (const { text, quoted } of lines) {
-    const [, mark, type] = (!quoted && OUTCOME_LINE.exec(text)) || [];
-    if (mark !== undefined) outcomes[mark === "✗" && type === "V" ? "failed" : OUTCOME_BY_MARK[mark]!]++;
-  }
+  const outcomeStarts = outcomeStartsIn(lines);
+  const outcomeAt = outcomeStarts[0] ?? -1;
+  const marked = outcomeStarts.map((start, k) => {
+    const next = outcomeStarts[k + 1];
+    // Entre deux lignes, tout est à la première ; après la dernière, l'agent écrit autre chose.
+    return readOutcome(lines[start]!.text, next === undefined ? textContinuation(lines.slice(start)) : lines.slice(start + 1, next));
+  });
   const text = joinLines(outcomeAt === -1 ? lines : lines.slice(0, outcomeAt)).replace(/^\*\*Message\s*:?\*\*\s*:?\s*/, "");
   return {
     kind: "submission",
@@ -182,8 +195,66 @@ function readSubmission([header, ...lines]: MessageLine[]): ShownSubmission {
     proposedEvent: reviewEventSchema.options.find((event) => REVIEW_EVENT_NAMES[event].toLowerCase() === eventName!.replace(/^[\s*–—-]+|[\s*]+$/g, "").toLowerCase()) ?? null,
     // Sans ligne d'élément, rien ne sépare le message de ce que l'agent écrit après la soumission.
     body: outcomeAt === -1 ? text.split(/\n\s*\n/)[0]! : text,
-    outcomes,
+    outcomes: marked.filter((outcome) => typeof outcome !== "string"),
+    resolvedCount: marked.filter((outcome) => outcome === "resolved").length,
+    checkedCount: marked.filter((outcome) => outcome === "checked").length,
   };
+}
+
+/**
+ * Où s'ouvre chaque ligne de la soumission. Sans numéro d'élément, `↩`, `✗` et `⏸` n'en ouvrent une qu'après `✓`, `☑` ou `⏸`, où une
+ * demande ou un échec passerait inaperçu. Avant toute ligne, c'est le message de la review ; après `↩` ou `✗`, c'est la suite de leur texte.
+ */
+function outcomeStartsIn(lines: MessageLine[]): number[] {
+  let openMark: string | null = null;
+  return lines.flatMap(({ text, quoted }, index) => {
+    const [, mark, key] = (quoted ? null : OUTCOME_LINE.exec(text)) ?? [];
+    if (mark === undefined) return [];
+    if (key === undefined && ("✓☑".includes(mark) || openMark === null || "↩✗".includes(openMark))) return [];
+    openMark = mark;
+    return [index];
+  });
+}
+
+/** Ce que dit cette ligne, avec la suite de son texte ; un point résolu et une case cochée ne font que se compter. */
+function readOutcome(line: string, continuation: MessageLine[]): Outcome | "resolved" | "checked" {
+  const [, mark, key, rest] = OUTCOME_LINE.exec(line)!;
+  if (mark === "✓") return "resolved";
+  if (mark === "☑") return "checked";
+  const kind = mark === "↩" ? "requested" : mark === "⏸" ? "postponed" : key !== undefined && isManualCheck({ key }) ? "failed" : "refused";
+  const written = [rest!, ...withoutCommonIndent(continuation.map(({ text }) => text))].join("\n").trim();
+  // Une ligne qui s'écarte du format garde tout ce qu'elle dit.
+  const [, location = null, text = ""] = (key === undefined ? null : OUTCOME_DETAILS.exec(written)) ?? [undefined, undefined, written.replace(/^·\s*/, "")];
+  return { kind, key: key ?? null, location, text: withoutOuterQuotes(text.trim()) };
+}
+
+/** Les lignes qui continuent le texte de la première : celles de sa citation « … », puis de son paragraphe, puis en retrait. */
+function textContinuation([first, ...following]: MessageLine[]): MessageLine[] {
+  const quoteDepth = (text: string) => text.split("«").length - text.split("»").length;
+  const continuation: MessageLine[] = [];
+  let openQuotes = quoteDepth(first!.text);
+  let previous = first!;
+  for (const line of following) {
+    const indentedOrBlank = /^(?:\s|$)/.test(line.text);
+    const sameParagraph = previous.text.trim() !== "" && !SEPARATOR.test(line.text);
+    if (openQuotes <= 0 && !indentedOrBlank && !sameParagraph && !(line.quoted && previous.quoted)) break;
+    openQuotes += quoteDepth(line.text);
+    continuation.push(line);
+    previous = line;
+  }
+  return continuation;
+}
+
+/** Ces lignes sans le retrait qui les range toutes sous leur puce : celui du code qu'elles citent reste. */
+function withoutCommonIndent(lines: string[]): string[] {
+  const indent = Math.min(...lines.filter((line) => line.trim() !== "").map((line) => line.search(/\S/)));
+  return lines.map((line) => line.slice(indent));
+}
+
+/** Le texte sans ses guillemets, quand une seule citation le prend en entier : « un » ou « deux » les garde. */
+function withoutOuterQuotes(text: string): string {
+  const inner = /^«\s*(.*?)\s*»$/su.exec(text)?.[1];
+  return inner === undefined || /^[^«]*»/.test(inner) ? text : inner;
 }
 
 /** Le texte de ces lignes, sans les `---` qui le séparent des éléments voisins. */

@@ -156,6 +156,8 @@ La soumission est ce que montre l'agent à partir de la ligne `📤 **Soumission
 
 Une soumission dont le lien vers la pull request ne se lit pas n'en est pas une : elle reste un message ordinaire du fil.
 
+Le plugin montre la pull request que vise la soumission, le message de la review, et le texte entier de chaque demande, point refusé compris, de chaque échec et de chaque report. Il ne fait que compter les points résolus et les cases cochées.
+
 L'humain choisit l'événement de la review, « Commenter », « Demander des changements » ou « Approuver », à partir de celui que propose l'agent. Une review qui porte une demande ou un échec ne peut pas être approuvée.
 
 L'événement choisi est conservé jusqu'à l'envoi. Il est perdu quand l'agent montre de nouveau la soumission.
