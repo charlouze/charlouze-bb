@@ -860,9 +860,9 @@ describe.each([
     expect(slot.inspection.experimental_panelCalls).toEqual([]);
   });
 
-  /** La soumission une fois l'agent arrêté, après cette lecture de GitHub. */
-  async function openAfterPosting(reading: GithubReading) {
-    const server = serverOf([presentation, submission, human("910", "approuve")]);
+  /** La soumission une fois l'agent arrêté, après cette lecture de GitHub ; `before` la précède dans le thread. */
+  async function openAfterPosting(reading: GithubReading, before = [presentation]) {
+    const server = serverOf([...before, submission, human("910", "approuve")]);
     server.readReviews(reading);
     setWidth(device);
     const slot = renderSubmission(server);
@@ -870,6 +870,19 @@ describe.each([
     await slot.findByRole("region", { name: "Soumission" });
     return slot;
   }
+
+  it("se montre, se fait poster et se dit postée sans aucun élément", async () => {
+    const slot = await open([submission]);
+    expect(slot.getByText("aucun élément")).toBeTruthy();
+    expect(events(slot).map(({ disabled }) => disabled)).toEqual([false, false, false]);
+    fireEvent.click(postButton(slot));
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    cleanup();
+
+    threadId += "_postée";
+    const posted = await openAfterPosting(readingOf("approve"), []);
+    expect(posted.getByRole("link", { name: "approuvée" }).getAttribute("href")).toBe("https://github.com/r/pull/222#1");
+  });
 
   it.each([
     ["comment", "commentée ↗"],
@@ -929,7 +942,7 @@ describe.each([
 
     readable = false;
     fireEvent.click(event(slot, "Approuver"));
-    await waitFor(() => expect(server.getGuidedReview().submission!.sending.message).toBe("Poste la review : Approuver"));
+    await waitFor(() => expect(server.getGuidedReview().stage).toMatchObject({ submission: { sending: { message: "Poste la review : Approuver" } } }));
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(postButton(slot).disabled).toBe(true);
 
@@ -995,6 +1008,23 @@ describe.each(["desktop", "phone"] as const)("ligne de la revue, une fois la sou
     messages.push(agent("930", proposedOk("E99")));
     await changed();
     await slot.findByText("Revue · 0 verdict sur 1");
+  });
+
+  it("revient aussi avec une nouvelle soumission sans élément", async () => {
+    const messages = [submission, human("910", "Poste la review")];
+    const server = serverOf(messages);
+    server.readReviews(readingOf("approve"));
+    const slot = renderLine(server);
+    const changed = () => slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await slot.findByText("Review postée · approuvée");
+
+    messages.push(human("920", "/guided-review 222"));
+    await changed();
+    await waitFor(() => expect(slot.queryByRole("button")).toBeNull());
+
+    messages.push({ ...submission, id: "930" });
+    await changed();
+    await slot.findByText("À poster · Commenter");
   });
 
   it.each([
@@ -1088,7 +1118,7 @@ describe("existence des onglets", () => {
     return { tabs: () => slot.getByRole("status").textContent, slot };
   };
 
-  it("ne montre l'onglet Revue que quand le panneau couvre le thread, à partir du premier élément", async () => {
+  it("ne montre l'onglet Revue que quand le panneau couvre le thread, dès qu'un élément ou une soumission ouvre la revue", async () => {
     const probe = await visibleTabs([presentation, submission]);
     expect(probe.tabs()).toBe("");
     expect(probe.slot.inspection.rpcCalls.map(({ method }) => method)).toEqual(["getView"]);
@@ -1098,6 +1128,10 @@ describe("existence des onglets", () => {
     cleanup();
 
     expect((await visibleTabs([agent("1", "Bonjour.")])).tabs()).toBe("");
+    cleanup();
+
+    const alone = await visibleTabs([submission]);
+    await waitFor(() => expect(alone.tabs()).toBe("guided-review"));
   });
 
   it("montre les deux onglets dans un thread qui a un grilling et une revue", async () => {

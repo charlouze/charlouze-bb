@@ -102,7 +102,7 @@ export interface ShownSubmission {
   pullRequest: { number: number; url: string };
   /** `null` quand l'événement ne se lit pas. */
   proposedEvent: ReviewEvent | null;
-  /** Le message de la review, qui sera posté. */
+  /** Le message de la review, qui sera posté ; sans ligne d'élément, suivi de ce que l'agent écrit ensuite, que rien n'en distingue. */
   body: string;
   /** Dans l'ordre où l'agent les montre. */
   outcomes: Outcome[];
@@ -182,19 +182,17 @@ export function splitAgentMessage(text: string): { parts: (PresentedItem | Shown
 function readSubmission([header, ...lines]: MessageLine[]): ShownSubmission {
   const [, eventName, number, url] = SUBMISSION_START.exec(header!.text)!;
   const outcomeStarts = outcomeStartsIn(lines);
-  const outcomeAt = outcomeStarts[0] ?? -1;
   const marked = outcomeStarts.map((start, k) => {
     const next = outcomeStarts[k + 1];
     // Entre deux lignes, tout est à la première ; après la dernière, l'agent écrit autre chose.
     return readOutcome(lines[start]!.text, next === undefined ? textContinuation(lines.slice(start)) : lines.slice(start + 1, next));
   });
-  const text = joinLines(outcomeAt === -1 ? lines : lines.slice(0, outcomeAt)).replace(/^\*\*Message\s*:?\*\*\s*:?\s*/, "");
   return {
     kind: "submission",
     pullRequest: { number: Number(number), url: url! },
     proposedEvent: reviewEventSchema.options.find((event) => REVIEW_EVENT_NAMES[event].toLowerCase() === eventName!.replace(/^[\s*–—-]+|[\s*]+$/g, "").toLowerCase()) ?? null,
-    // Sans ligne d'élément, rien ne sépare le message de ce que l'agent écrit après la soumission.
-    body: outcomeAt === -1 ? text.split(/\n\s*\n/)[0]! : text,
+    // Sans ligne d'élément, rien ne sépare le message de ce que l'agent écrit ensuite : tout se montre, pour ne rien cacher de ce qui sera posté.
+    body: withoutOuterSeparators(lines.slice(0, outcomeStarts[0])).replace(/^\*\*Message\s*:?\*\*\s*:?\s*/, ""),
     outcomes: marked.filter((outcome) => typeof outcome !== "string"),
     resolvedCount: marked.filter((outcome) => outcome === "resolved").length,
     checkedCount: marked.filter((outcome) => outcome === "checked").length,

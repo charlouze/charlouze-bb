@@ -102,7 +102,9 @@ Un élément est ce que l'agent présente au format de la revue guidée. Présen
 
 Après le titre, l'en-tête donne ce que l'élément a parmi trois choses, après un deux-points et séparées par ` · ` : la mention `réponse à ton commentaire`, ses tickets en liens, puis le fichier et les lignes qu'il vise. Un ticket cité ailleurs dans l'élément n'est pas l'un des siens.
 
-Le premier élément d'un thread y ouvre la revue guidée, quelle que soit la façon dont elle a été lancée. Les messages de l'agent s'y lisent une fois terminés, comme ceux du grilling.
+Le premier élément ou la première soumission d'un thread y ouvre la revue guidée, quelle que soit la façon dont elle a été lancée. Les messages de l'agent s'y lisent une fois terminés, comme ceux du grilling.
+
+Un élément ou une soumission que l'agent présente après une soumission postée ouvre une nouvelle revue guidée, qui ne garde rien de la précédente.
 
 Un élément se lit même quand le reste du message ne se lit pas. Une mise en forme à l'intérieur de son titre ne le rend pas illisible.
 
@@ -172,13 +174,13 @@ Quand GitHub ne se lit pas, le plugin le dit et renvoie au thread.
 
 ### Emplacement et ligne de la revue
 
-L'humain juge les éléments et fait poster la soumission au-dessus du composer ou, quand le panneau couvre le thread, dans l'onglet Revue. L'onglet Revue n'existe que dans ce cas, à partir du premier élément.
+L'humain juge les éléments et fait poster la soumission au-dessus du composer ou, quand le panneau couvre le thread, dans l'onglet Revue. L'onglet Revue n'existe que dans ce cas, dès que la revue guidée est ouverte.
 
 Dès que la revue guidée est ouverte, la ligne de la revue dit où elle en est : combien d'éléments qui attendent un verdict en ont un, envoyé ou non ; puis l'événement de la review à poster ; puis que la review est postée, et sous quel événement. Elle mène à la revue.
 
 Un nouvel élément ou une soumission n'ouvre rien de lui-même : l'humain choisit quand il y répond.
 
-Une fois toutes les reviews postées, la ligne de la revue disparaît au message suivant de l'humain. Un nouvel élément la fait revenir.
+Une fois la review postée, la ligne de la revue disparaît au message suivant de l'humain. Une nouvelle revue guidée la fait revenir.
 
 Quand le panneau couvre le thread, il se ferme une fois les verdicts envoyés depuis l'onglet Revue. Les autres envois le laissent ouvert.
 

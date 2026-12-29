@@ -134,14 +134,15 @@ describe("réponses non envoyées", () => {
   });
 });
 
+const guidedReviewIn = async (harness: Harness) => (await harness.callRpc("getGuidedReview", { threadId: "t" })) as GuidedReviewView;
+
 describe("revue guidée", () => {
   const item = (key: string) => `🔎 **${key}** - **Titre**\n\n**Enjeu** : x\n\n➡️ ok`;
-  const guidedReviewIn = async (harness: Harness) => (await harness.callRpc("getGuidedReview", { threadId: "t" })) as GuidedReviewView;
 
   it("se lit dans le transcript du thread", async () => {
     const harness = await load({ rows: [human(1, "/guided-review 1"), agent(10, item("E1")), human(20, "E1 : oui")] });
 
-    expect((await guidedReviewIn(harness)).reviewLine).toEqual({ verdictCount: 1, expectedCount: 1, trivialCount: 0, onHoldCount: 0 });
+    expect((await guidedReviewIn(harness)).stage).toEqual({ kind: "judging", reviewLine: { verdictCount: 1, expectedCount: 1, trivialCount: 0, onHoldCount: 0 } });
   });
 
   it("ne montre pas l'élément que l'agent écrit encore", async () => {
@@ -151,7 +152,7 @@ describe("revue guidée", () => {
       threads: { events: { list: async () => [] } },
     });
 
-    expect((await guidedReviewIn(harness)).itemCount).toBe(1);
+    expect((await guidedReviewIn(harness)).stage).toMatchObject({ reviewLine: { expectedCount: 1 } });
   });
 
   it("garde les verdicts et le texte enregistrés en même temps, et prévient l'app", async () => {
@@ -187,7 +188,7 @@ describe("revue guidée", () => {
     await expect(save("dismiss")).rejects.toThrow();
     await save("approve");
 
-    expect((await guidedReviewIn(harness)).submission!.sending.message).toBe("Poste la review : Approuver");
+    expect((await guidedReviewIn(harness)).stage).toMatchObject({ submission: { sending: { message: "Poste la review : Approuver" } } });
   });
 
   it("dit si un message de verdicts attend dans la file", async () => {
@@ -210,7 +211,10 @@ describe("review postée", () => {
     const rows = [agent(10, shown)];
     const harness = await load({ rows, thread, threads: { ...inMemoryMetadata(), ...threads }, files: { read: async () => Promise.reject(new Error("absent")) }, readReviews });
     const stop = (event: "thread.idle" | "thread.failed" = "thread.idle") => harness.emitThreadEvent(event, { thread: { id: "t" } } as never);
-    const submission = async () => ((await harness.callRpc("getGuidedReview", { threadId: "t" })) as GuidedReviewView).submission!;
+    const submission = async () => {
+      const { stage } = await guidedReviewIn(harness);
+      return stage.kind === "submission" ? stage.submission : null;
+    };
     return { rows, harness, stop, submission };
   }
 
@@ -225,7 +229,7 @@ describe("review postée", () => {
 
     expect(harness.experimental_hostRpcCalls).toHaveLength(1);
     expect(harness.experimental_hostRpcCalls[0]).toMatchObject({ method: "readReviews", input: { pullRequestUrl: "https://github.com/r/pull/7" }, hostId: "h" });
-    expect((await submission()).posting).toEqual({ kind: "posted", event: "comment", url: "u" });
+    expect((await submission())!.posting).toEqual({ kind: "posted", event: "comment", url: "u" });
     expect(harness.realtimeSignals.at(-1)).toEqual({ channel: VIEW_CHANGED, payload: { threadId: "t" } });
   });
 
@@ -236,10 +240,10 @@ describe("review postée", () => {
     const stopped = stop();
     while (harness.experimental_hostRpcCalls.length === 0) await new Promise((resolve) => setTimeout(resolve));
 
-    expect((await submission()).posting).toEqual({ kind: "awaited", agentIs: "replying" });
+    expect((await submission())!.posting).toEqual({ kind: "awaited", agentIs: "replying" });
     answer(posted);
     await stopped;
-    expect((await submission()).posting.kind).toBe("posted");
+    expect((await submission())!.posting.kind).toBe("posted");
   });
 
   it("se lit une fois après l'autre quand l'agent s'arrête deux fois, et reste attendue jusqu'à la dernière lecture", async () => {
@@ -257,7 +261,7 @@ describe("review postée", () => {
     await first;
     await readingStarted(2);
 
-    expect((await submission()).posting).toEqual({ kind: "awaited", agentIs: "replying" });
+    expect((await submission())!.posting).toEqual({ kind: "awaited", agentIs: "replying" });
     answers[1]!(posted);
     await second;
     expect(await submission()).toMatchObject({ posting: { kind: "posted" }, lineHidden: false });

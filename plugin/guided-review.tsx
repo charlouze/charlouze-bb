@@ -29,8 +29,8 @@ interface GuidedReviewProps {
 
 export function GuidedReview(props: GuidedReviewProps) {
   const { threadId, view, refetch, itemsClassName, footerClassName } = props;
-  if (view.submission !== null)
-    return <SubmissionReview key={threadId} {...{ threadId, refetch, footerClassName }} submission={view.submission} reviewClassName={itemsClassName} />;
+  if (view.stage.kind === "submission")
+    return <SubmissionReview key={threadId} {...{ threadId, refetch, footerClassName }} submission={view.stage.submission} reviewClassName={itemsClassName} />;
   // La clé oublie l'élément ouvert à chaque thread.
   return <ThreadGuidedReview key={threadId} {...props} />;
 }

@@ -201,10 +201,15 @@ export interface Submission extends Pick<ShownSubmission, "pullRequest" | "body"
   sending: Pick<VerdictSending, "sendingId" | "message" | "canArrive" | "queued">;
 }
 
+/**
+ * Où en est la revue guidée : pas ouverte, tant que l'agent n'a ni présenté d'élément ni montré de soumission ; au jugement, tant
+ * qu'un élément y est ouvert ; puis à la soumission, même une fois sa review postée.
+ */
+export type GuidedReviewStage = { kind: "notOpened" } | { kind: "judging"; reviewLine: ReviewLine } | { kind: "submission"; submission: Submission };
+
 /** La vue de la revue guidée d'un thread. Chaque liste suit l'ordre où l'agent a présenté ses éléments pour la première fois. */
 export interface GuidedReviewView {
-  /** Combien d'éléments l'agent a présentés dans le thread, clos ou non. */
-  itemCount: number;
+  stage: GuidedReviewStage;
   /** Les demandes proposées, et les éléments sans verdict proposé. */
   proposedChangeRequests: (FullItem | UnreadableItem)[];
   proposedOks: FullItem[];
@@ -212,10 +217,6 @@ export interface GuidedReviewView {
   adoptableOks: FullItem[];
   trivialItems: TrivialItem[];
   manualChecks: (FullItem | UnreadableItem)[];
-  /** `null` avant le premier élément, et quand une soumission a clos tous les éléments : la ligne dit alors où en est `submission`. */
-  reviewLine: ReviewLine | null;
-  /** `null` tant qu'un élément est ouvert au jugement, et quand l'agent n'en a pas montré. */
-  submission: Submission | null;
   /** L'élément à ouvrir quand l'humain ouvre la revue : le premier, demande proposée puis vérification manuelle, qui attend un verdict. */
   firstOpened: string | null;
   sending: VerdictSending;
@@ -257,7 +258,7 @@ export function readGuidedReview({
   const threadHistories = readHistories(messages, stored);
   const histories = [...threadHistories.histories.values()];
   const activity = { agentWorking, queuedMessages, readingReviews };
-  const items = histories.map((history) => reviewItemOf(history, stored, activity));
+  const items = histories.map((history) => reviewItemOf(history, threadHistories, stored, activity));
   const trivialItems = items.filter((item) => item.kind === "trivial");
   const nonTrivialItems = items.filter((item) => item.kind !== "trivial");
   const manualChecks = nonTrivialItems.filter(isManualCheck);
@@ -278,26 +279,28 @@ export function readGuidedReview({
   const acceptable = unjudgedTrivials.filter(({ reopened }) => !reopened);
   const reopenedTrivialCount = unjudgedTrivials.length - acceptable.length;
   const lines = composeVerdictLines(unsent, acceptable);
+  const reviewLine = {
+    verdictCount: expected.length - missingCount,
+    expectedCount: expected.length,
+    trivialCount: notOnHold.length - expected.length,
+    onHoldCount: open.length - notOnHold.length,
+  };
+  const { submission } = threadHistories;
   return {
-    itemCount: items.length,
+    stage:
+      open.length > 0
+        ? { kind: "judging", reviewLine }
+        : submission !== null
+          ? { kind: "submission", submission: submissionOf(submission, threadHistories, stored, activity) }
+          : { kind: "notOpened" },
     proposedChangeRequests,
     proposedOks,
     adoptableOks: proposedOks.filter(isMissingVerdict),
     trivialItems,
     manualChecks,
-    reviewLine:
-      open.length === 0
-        ? null
-        : {
-            verdictCount: expected.length - missingCount,
-            expectedCount: expected.length,
-            trivialCount: notOnHold.length - expected.length,
-            onHoldCount: open.length - notOnHold.length,
-          },
-    submission: items.length === 0 || open.length > 0 || threadHistories.submission === null ? null : submissionOf(threadHistories.submission, threadHistories, stored, activity),
     firstOpened: [...proposedChangeRequests, ...manualChecks].find(isMissingVerdict)?.key ?? null,
     sending: {
-      sendingId: `verdicts-after/${threadHistories.lastVerdictMessageId}`,
+      sendingId: `verdicts-after/${threadHistories.lastVerdictMessageId ?? threadHistories.openingMessageId}`,
       message: missingCount > 0 || reopenedTrivialCount > 0 || lines.length === 0 ? null : lines.join("\n"),
       missingCount,
       reopenedTrivialCount,
@@ -313,7 +316,12 @@ export function readGuidedReview({
 type ThreadActivity = Required<Pick<GuidedReviewInput, "agentWorking" | "queuedMessages" | "readingReviews">>;
 
 /** L'élément tel que la vue le montre ; `readGuidedReview` y ajoute celui que son verdict ouvre, qui dépend des autres. */
-function reviewItemOf(history: ItemHistory, stored: StoredValues, { agentWorking, queuedMessages }: ThreadActivity): ReviewItem {
+function reviewItemOf(
+  history: ItemHistory,
+  { openingMessageId }: Histories,
+  stored: StoredValues,
+  { agentWorking, queuedMessages }: ThreadActivity,
+): ReviewItem {
   const { presented, sentVerdict, closedBySubmission, accepted, verdictMessageIds, verdictTextMessageId, lastExchangeMessageId, agentReply } = history;
   const queuedKeysIn = (pattern: RegExp) => queuedMessages.flatMap((text) => keysIn(text, pattern));
   const queuedReopening = queuedKeysIn(REOPENING_LINE).includes(presented.key);
@@ -327,7 +335,7 @@ function reviewItemOf(history: ItemHistory, stored: StoredValues, { agentWorking
     if (!possible) return null;
     const message = EXCHANGE_MESSAGES[kind](presented.key);
     const queued = queuedMessages.some((text) => text.split("\n").some((line) => line === message || line.startsWith(`${message} `)));
-    return { message, sendingId: `${kind}/${presented.key}/after/${lastExchangeMessageId}`, canArrive: agentWorking || queued, queued };
+    return { message, sendingId: `${kind}/${presented.key}/after/${lastExchangeMessageId ?? openingMessageId}`, canArrive: agentWorking || queued, queued };
   };
   return {
     ...(presented.kind === "trivial" ? { ...presented, reopened } : presented),
@@ -405,77 +413,108 @@ type LastSubmission = Omit<ShownSubmission, "kind"> & {
   followed: boolean;
 };
 
-interface Histories {
+/** Ce que le thread dit de la revue guidée en cours : une nouvelle revue repart de `newGuidedReview`, sans rien en garder. */
+interface GuidedReviewHistory {
+  /**
+   * Le message qui ouvre la revue guidée en cours, `null` pour la première du thread : tant qu'aucun verdict n'y est envoyé, ou
+   * aucun échange sur l'élément, l'identifiant de leur envoi en part, pour ne pas reprendre celui de la précédente.
+   */
+  openingMessageId: string | null;
   histories: Map<string, ItemHistory>;
   lastVerdictMessageId: string | null;
-  /** La dernière soumission montrée ; `null` une fois qu'un élément suit une soumission postée. */
+  /** La dernière soumission que montre la revue en cours. */
   submission: LastSubmission | null;
+  /** Les éléments sur lesquels porte le dernier message de l'humain, et ce que l'agent a écrit depuis, hors éléments. */
+  keysAwaitingReply: string[];
+  replies: string[];
+}
+
+const newGuidedReview = (openingMessageId: string | null): GuidedReviewHistory => ({
+  openingMessageId,
+  histories: new Map(),
+  lastVerdictMessageId: null,
+  submission: null,
+  keysAwaitingReply: [],
+  replies: [],
+});
+
+interface Histories extends GuidedReviewHistory {
+  // Ceux du thread, qu'une nouvelle revue garde : la lecture de GitHub et l'envoi d'une review se rapportent à eux.
   lastPostingMessageId: string | null;
   lastHumanMessageId: string | null;
 }
 
-/**
- * Chaque élément du thread et sa soumission : la dernière présentation remplace les précédentes. Présenté de nouveau autrement
- * qu'en trivial, un élément perd son verdict envoyé : il en attend un autre. Présenté de nouveau, il n'est plus en suspens.
- */
+/** La dernière revue du thread : chacun de ses éléments et sa soumission. */
 function readHistories(messages: ThreadMessage[], stored: StoredValues): Histories {
-  const histories = new Map<string, ItemHistory>();
-  let submission: LastSubmission | null = null;
-  let lastVerdictMessageId: string | null = null;
+  let guidedReview = newGuidedReview(null);
   let lastPostingMessageId: string | null = null;
   let lastHumanMessageId: string | null = null;
-  /** Les éléments sur lesquels porte le dernier message de l'humain, et ce que l'agent a écrit depuis, hors éléments. */
-  let keysAwaitingReply: string[] = [];
-  let replies: string[] = [];
-  for (const { id, author, text, startedAt } of messages) {
-    if (author === "human") {
-      keysAwaitingReply = readExchanges(id, text, histories);
-      replies = [];
-      if (readVerdicts(id, text, histories)) lastVerdictMessageId = id;
-      if (POSTING_LINE.test(text)) lastPostingMessageId = id;
-      lastHumanMessageId = id;
-      if (submission !== null) submission.followed = true;
+  for (const message of messages) {
+    if (message.author === "agent") {
+      guidedReview = readAgentMessage(message, guidedReview, stored);
       continue;
     }
-    const { parts, otherText } = splitAgentMessage(text);
-    for (const part of parts) {
-      if (part.kind === "submission") {
-        const { kind: _, ...shown } = part;
-        submission = { ...shown, messageId: id, shownAt: startedAt, followed: false };
-        for (const history of histories.values()) Object.assign(history, { closedBySubmission: true, verdictMessageIds: [], verdictTextMessageId: null, reopened: false, agentReply: null });
-        continue;
-      }
-      // Une autre revue commence : la soumission de la précédente ne la concerne pas.
-      if (submission !== null && storedPostedReview(stored, submission) !== null) submission = null;
-      const previous = histories.get(part.key);
-      const unchanged = previous !== undefined && proposalOf(previous.presented) === proposalOf(part);
-      histories.set(part.key, {
-        presented: part,
-        sentVerdict: part.kind === "trivial" ? (previous?.sentVerdict ?? null) : null,
-        onHold: false,
-        closedBySubmission: false,
-        verdictMessageIds: [...(unchanged ? previous.verdictMessageIds : []), id],
-        verdictTextMessageId: previous?.verdictTextMessageId ?? id,
-        accepted: false,
-        reopened: part.kind === "trivial" && (previous?.reopened ?? false),
-        lastExchangeMessageId: previous?.lastExchangeMessageId ?? null,
-        agentReply: previous?.agentReply ?? null,
-      });
-    }
-    if (otherText !== "") {
-      replies.push(otherText);
-      for (const key of keysAwaitingReply) histories.get(key)!.agentReply = replies.join("\n\n");
-    }
-    // Les messages qui suivent parlent de la soumission, plus de l'échange.
-    if (parts.some(({ kind }) => kind === "submission")) keysAwaitingReply = [];
+    readHumanMessage(message, guidedReview);
+    if (POSTING_LINE.test(message.text)) lastPostingMessageId = message.id;
+    lastHumanMessageId = message.id;
   }
-  return {
-    histories,
-    lastVerdictMessageId,
-    submission,
-    lastPostingMessageId,
-    lastHumanMessageId,
-  };
+  return { ...guidedReview, lastPostingMessageId, lastHumanMessageId };
+}
+
+function readHumanMessage({ id, text }: ThreadMessage, guidedReview: GuidedReviewHistory) {
+  guidedReview.keysAwaitingReply = readExchanges(id, text, guidedReview.histories);
+  guidedReview.replies = [];
+  if (readVerdicts(id, text, guidedReview.histories)) guidedReview.lastVerdictMessageId = id;
+  if (guidedReview.submission !== null) guidedReview.submission.followed = true;
+}
+
+/**
+ * Note ce que l'agent présente, et rend la revue en cours : la même, ou une nouvelle, qu'ouvre ce qu'il présente après une
+ * soumission dont la review est connue comme postée.
+ */
+function readAgentMessage({ id, text, startedAt }: ThreadMessage, guidedReview: GuidedReviewHistory, stored: StoredValues): GuidedReviewHistory {
+  const { parts, otherText } = splitAgentMessage(text);
+  let current = guidedReview;
+  for (const part of parts) {
+    if (current.submission !== null && storedPostedReview(stored, current.submission) !== null) current = newGuidedReview(id);
+    if (part.kind === "submission") showSubmission(current, id, startedAt, part);
+    else presentItem(current.histories, id, part);
+  }
+  if (otherText !== "") {
+    current.replies.push(otherText);
+    for (const key of current.keysAwaitingReply) current.histories.get(key)!.agentReply = current.replies.join("\n\n");
+  }
+  // Les messages qui suivent parlent de la soumission, plus de l'échange.
+  if (parts.some(({ kind }) => kind === "submission")) current.keysAwaitingReply = [];
+  return current;
+}
+
+/** La soumission remplace la précédente et clôt tous les éléments présentés jusque-là. */
+function showSubmission(guidedReview: GuidedReviewHistory, messageId: string, shownAt: number, { kind: _, ...shown }: ShownSubmission) {
+  guidedReview.submission = { ...shown, messageId, shownAt, followed: false };
+  for (const history of guidedReview.histories.values())
+    Object.assign(history, { closedBySubmission: true, verdictMessageIds: [], verdictTextMessageId: null, reopened: false, agentReply: null });
+}
+
+/**
+ * La dernière présentation d'un élément remplace les précédentes, et il n'est plus en suspens. Présenté de nouveau autrement qu'en
+ * trivial, il perd son verdict envoyé : il en attend un autre.
+ */
+function presentItem(histories: Map<string, ItemHistory>, messageId: string, presented: PresentedItem) {
+  const previous = histories.get(presented.key);
+  const unchanged = previous !== undefined && proposalOf(previous.presented) === proposalOf(presented);
+  histories.set(presented.key, {
+    presented,
+    sentVerdict: presented.kind === "trivial" ? (previous?.sentVerdict ?? null) : null,
+    onHold: false,
+    closedBySubmission: false,
+    verdictMessageIds: [...(unchanged ? previous.verdictMessageIds : []), messageId],
+    verdictTextMessageId: previous?.verdictTextMessageId ?? messageId,
+    accepted: false,
+    reopened: presented.kind === "trivial" && (previous?.reopened ?? false),
+    lastExchangeMessageId: previous?.lastExchangeMessageId ?? null,
+    agentReply: previous?.agentReply ?? null,
+  });
 }
 
 /** Le verdict proposé, à comparer à celui d'une autre présentation du même élément. */
@@ -591,8 +630,8 @@ function postingOf(
 /** La soumission dont la review a pu être postée sans que le plugin l'ait lue, et le dernier message de l'humain. */
 function submissionToRead({ messages, metadata }: GuidedReviewInput) {
   const stored = storedValues(metadata);
-  const { histories, submission, lastHumanMessageId } = readHistories(messages, stored);
-  if (histories.size === 0 || submission === null || !submission.followed || storedPostedReview(stored, submission) !== null) return null;
+  const { submission, lastHumanMessageId } = readHistories(messages, stored);
+  if (submission === null || !submission.followed || storedPostedReview(stored, submission) !== null) return null;
   return { submission, lastHumanMessageId: lastHumanMessageId! };
 }
 

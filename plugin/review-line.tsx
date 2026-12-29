@@ -21,10 +21,11 @@ export function ReviewLine() {
 
 function ThreadReviewLine({ threadId, view, refetch }: { threadId: string; view: GuidedReviewView; refetch: Refetch }) {
   const openGuidedReviewTab = useOpenGuidedReviewTab();
-  const { reviewLine, submission } = view;
+  const { stage } = view;
+  const submission = stage.kind === "submission" ? stage.submission : null;
   const { sendingId, message } = (submission ?? view).sending;
   const inProgress = useSending(threadId, sendingId) === "inProgress" && submission !== null;
-  if (submission === null ? reviewLine === null : submission.lineHidden) return null;
+  if (stage.kind === "notOpened" || submission?.lineHidden) return null;
   const nothingPosted = submission?.posting.kind === "toPost" && !inProgress;
   return (
     <FoldableBanner
@@ -36,7 +37,7 @@ function ThreadReviewLine({ threadId, view, refetch }: { threadId: string; view:
           submitShown={expanded}
           inProgressText={submission === null ? undefined : AWAITED_STATUS.posting}
         >
-          {submission !== null ? submissionStatus(submission, expanded) : `Revue · ${progress(reviewLine!)}`}
+          {stage.kind === "submission" ? submissionStatus(stage.submission, expanded) : `Revue · ${progress(stage.reviewLine)}`}
         </SendingStatus>
       )}
       openLabel={submission === null ? "Reprendre" : nothingPosted ? "Relire" : "Voir"}
