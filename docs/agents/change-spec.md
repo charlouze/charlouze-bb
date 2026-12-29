@@ -1,6 +1,8 @@
 # Change spec
 
-These instructions complete `/to-spec`. Its steps and its template hold; this file adds three sections, `Contexts`, `Spec delta` and `Risks`, a flag by exception, the grids, and the human's review of the blocks before publishing. Section headings stay in English, like the template's.
+These instructions complete `/to-spec`. Its steps and its template hold; this file adds four sections, `Contexts`, `Spec delta`, `ADRs` and `Risks`, a flag by exception, the grids, and the human's review of the blocks and the ADRs before publishing. Section headings stay in English, like the template's.
+
+Take up the terms and the ADRs a grilling settled: reread the list a grilling ticket of `/wayfinder` carries in the comment that resolves it, even in another session; after any other grilling, take up the list from the conversation. The terms become blocks of the `Spec delta`, on the glossary of their context; the ADRs go to the `ADRs` section.
 
 ## Contexts
 
@@ -38,6 +40,10 @@ A section added to the template, right after `User Stories`. It holds the **delt
 - **A context without a functional spec**, new or existing: its blocks open its `SPEC.md`, with its `Boundary` and only the rules the change touches, its `GLOSSARY.md`, and its line on `GLOSSARY-MAP.md`, creating the map when it is missing.
 - **No block**: the section says `none`, and why the change leaves every functional spec, glossary and the map as they are.
 
+## ADRs
+
+A section added to the template, right after `Spec delta`: for each new ADR, its title and its full text in the format of `domain-modeling`, without a number; for each amended ADR, its number, its file, and the exact change of its text in a `diff` fence, like a block. With no ADR, the section says `none`, and why.
+
 ## Risks
 
 A section added to the template, right after `Out of Scope`: what could go wrong with the change, while it is delivered or once it ships. One item per risk, saying what would reveal it and the fallback when there is one.
@@ -57,5 +63,5 @@ A **flag** keeps a delivered but incomplete behaviour out of the users' reach un
 `/to-spec` writes the spec, then publishes it. Write it as a draft, with the additions above, and take these steps before publishing.
 
 1. **Grids.** Call the Skill tool with `grid-review` on the draft, at the spec hook point, then at the design hook point. Fix in the draft each remark you accept. For each other remark, write the justification that keeps the draft as it is. Done when every remark is fixed or justified.
-2. **Review.** Show the human every block of the `Spec delta` together, in full (or its `none` and the reason), then each flag's declaration, then each grid remark left unfixed with its justification. A justification the human accepts becomes a constraint of the `Implementation Decisions`, stated with its reason, so that no later review raises the remark again; a remark the human upholds is fixed in the draft. Show again what any answer changed. Done when the human has validated the blocks and every flag, and ruled on every remark.
-3. **Publish**, as `/to-spec` says.
+2. **Review.** Show the human every block of the `Spec delta` together, in full (or its `none` and the reason), then the `ADRs` section in full, then each flag's declaration, then each grid remark left unfixed with its justification. A justification the human accepts becomes a constraint of the `Implementation Decisions`, stated with its reason, so that no later review raises the remark again; a remark the human upholds is fixed in the draft. Show again what any answer changed. Done when the human has validated the blocks and every flag, accepted the ADRs, and ruled on every remark.
+3. **Publish**, as `/to-spec` says, with the `change-spec` label (`docs/agents/triage-labels.md`, `## Kinds`), which you create on the issue tracker when it is missing.
