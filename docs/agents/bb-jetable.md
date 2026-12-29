@@ -38,6 +38,7 @@ Toute autre commande est passée au `bb` jetable : `bb-jetable.sh thread show <i
 
 - `accueil.js` décoche les projets que bb propose d'importer : ne les importe pas.
 - La recommandation s'écrit `➡️ A. …`, et une ligne vide sépare deux choix, sinon le fil les affiche à la suite.
+- Un faux `gh` mis dans le `PATH` n'est pas pris par le bb jetable : l'agent d'essai lance le vrai. Vise une pull request qui n'existe pas, et interdis-lui toute commande dans son prompt : rien ne doit être posté.
 - La fenêtre d'un navigateur ne remplace pas le clavier d'un téléphone : iOS ne la réduit pas comme Android.
 
 ## Finir
