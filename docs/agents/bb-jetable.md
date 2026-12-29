@@ -32,7 +32,7 @@ Il le fait dans un second bb, avec ses propres données et ses propres ports, ja
 
 5. Compare les captures aux écrans de la maquette que nomme le ticket, puis essaie ses gestes avec tes propres scripts `browser-automation run`.
 
-Toute autre commande est passée au `bb` jetable : `bb-jetable.sh thread show <id>`, `bb-jetable.sh plugin logs grilling`.
+Toute autre commande est passée au `bb` jetable : `bb-jetable.sh thread show <id>`, `bb-jetable.sh plugin logs charlouze`.
 
 ## À savoir
 
