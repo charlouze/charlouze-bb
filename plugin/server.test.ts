@@ -135,7 +135,7 @@ describe("réponses non envoyées", () => {
 });
 
 describe("revue guidée", () => {
-  const item = (key: string) => `🔎 **${key}** - **Titre** : point libre · #1\n\n**Enjeu** : x\n\n➡️ ok`;
+  const item = (key: string) => `🔎 **${key}** - **Titre**\n\n**Enjeu** : x\n\n➡️ ok`;
   const guidedReviewIn = async (harness: Harness) => (await harness.callRpc("getGuidedReview", { threadId: "t" })) as GuidedReviewView;
 
   it("se lit dans le transcript du thread", async () => {
@@ -202,7 +202,7 @@ describe("revue guidée", () => {
 });
 
 describe("reviews postées", () => {
-  const shown = "🔎 **E1** - **Titre** : point libre · #7\n\n**Enjeu** : x\n\n➡️ ok\n\n---\n\n📤 **#7** - **Commenter**\n\n**Message** : Relu.";
+  const shown = "🔎 **E1** - **Titre**\n\n**Enjeu** : x\n\n➡️ ok\n\n---\n\n📤 **#7** - **Commenter**\n\n**Message** : Relu.";
   const posted: GithubReading = { kind: "read", account: "moi", reviews: [{ layer: 7, author: "moi", postedAt: 30, url: "u", event: "comment" }], notFoundLayers: [] };
 
   /** Un thread qui a montré la soumission, dont l'entrée hôte répond par `readReviews`. */

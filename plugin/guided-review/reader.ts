@@ -19,7 +19,7 @@ import {
 } from "./format";
 
 export { isManualCheck, REVIEW_EVENT_NAMES, reviewEventSchema };
-export type { DiffLine, ExcerptRow, LabelledText, Note, NotePart, Outcome, ProposedVerdict, ReviewEvent } from "./format";
+export type { DiffLine, ExcerptRow, LabelledText, Note, NotePart, Outcome, ProposedVerdict, ReviewEvent, Ticket } from "./format";
 
 export interface GuidedReviewInput {
   messages: ThreadMessage[];

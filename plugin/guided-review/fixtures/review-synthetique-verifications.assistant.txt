@@ -1,6 +1,6 @@
 L'environnement est prêt : voici les trois vérifications manuelles.
 
-🔎 **V1** - **L'onglet se ferme après l'envoi** : vérification · #98
+🔎 **V1** - **L'onglet se ferme après l'envoi** : [#98](https://github.com/charlouze/charlouze-bb/issues/98)
 
 **Environnement** : bb jetable, ouvert sur un téléphone.
 
@@ -16,7 +16,7 @@ L'environnement est prêt : voici les trois vérifications manuelles.
 
 ---
 
-🔎 **V2** - **Le texte en cours survit à un rechargement** : vérification · #99
+🔎 **V2** - **Le texte en cours survit à un rechargement** : [#99](https://github.com/charlouze/charlouze-bb/issues/99)
 
 **Environnement** : bb jetable, sur un ordinateur.
 
@@ -35,7 +35,7 @@ L'environnement est prêt : voici les trois vérifications manuelles.
 
 ---
 
-🔎 **V3** - **L'ancienne liste garde sa place** : vérification · #98
+🔎 **V3** - **L'ancienne liste garde sa place** : [#98](https://github.com/charlouze/charlouze-bb/issues/98)
 
 **Environnement** : bb jetable, sur un ordinateur.
 

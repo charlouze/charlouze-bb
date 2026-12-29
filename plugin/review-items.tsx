@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { AgentMessage } from "./agent-message";
 import { Excerpt } from "./excerpt";
-import type { Exchange, FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, WrittenVerdict } from "./guided-review/reader";
+import type { Exchange, FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, Ticket, WrittenVerdict } from "./guided-review/reader";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { cn } from "@/lib/utils";
@@ -140,6 +140,7 @@ const PROPOSED_TAGS: Record<ProposedVerdict["kind"], ReactNode> = {
   postponed: <Tag tone="neutral">report proposé</Tag>,
 };
 const ON_HOLD_TAG = <Tag tone="neutral">en suspens</Tag>;
+const COMMENT_REPLY_TAG = <Tag tone="neutral">réponse à ton commentaire</Tag>;
 
 /** Le verdict de l'élément, envoyé ou non. */
 const verdictOf = ({ sentVerdict, unsentVerdict }: ReviewItem) => sentVerdict ?? unsentVerdict;
@@ -167,8 +168,7 @@ function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; 
     card.current?.scrollIntoView({ block: "nearest" });
     header.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
-  const title = item.kind === "unreadable" ? "Élément illisible" : item.title;
-  const layer = item.kind === "unreadable" ? null : item.layer;
+  const { title, tickets, commentReply } = item.kind === "unreadable" ? { title: "Élément illisible", tickets: [], commentReply: false } : item;
   return (
     <div
       ref={card}
@@ -186,7 +186,7 @@ function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; 
         aria-expanded={open}
         onClick={onToggle}
         className={cn(
-          "flex cursor-pointer gap-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          "flex cursor-pointer gap-x-2 gap-y-0.5 text-left max-md:flex-wrap focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
           open ? "items-start rounded-sm" : "items-center rounded-lg py-[7px] pr-2.5 pl-3 hover:bg-state-hover focus-visible:ring-inset",
         )}
       >
@@ -195,15 +195,45 @@ function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; 
             {mark}
           </span>
         )}
-        <span className={cn("min-w-0 flex-1 leading-(--text-sm--line-height)", open ? "font-semibold break-words" : "truncate")}>
-          {item.key} · {title}
+        {/* Sur un téléphone, l'étiquette ne tient pas à côté des tickets et du verdict : elle passe sous toute la ligne. */}
+        <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 max-md:contents">
+          <span className={cn("max-w-full min-w-0 max-md:flex-1 leading-(--text-sm--line-height)", open ? "font-semibold break-words" : "truncate")}>
+            {item.key} · {title}
+          </span>{" "}
+          {!open && commentReply && <span className="flex max-md:order-last max-md:basis-full max-md:pl-[22px]">{COMMENT_REPLY_TAG}</span>}
         </span>{" "}
-        {layer !== null && <span className="shrink-0 text-xs text-muted-foreground">#{layer}</span>}{" "}
+        {!open && tickets.length > 0 && (
+          <span className="max-w-2/5 shrink-0 text-right text-xs text-muted-foreground">{tickets.map(({ number }) => `#${number}`).join(" ")}</span>
+        )}{" "}
         {!open && <span className="flex shrink-0">{tag}</span>}
       </button>
+      {/* Hors du bouton, qui ne peut pas contenir de lien. */}
+      {open && (commentReply || tickets.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {commentReply && COMMENT_REPLY_TAG}
+          {tickets.map((ticket, index) => (
+            <TicketLink key={index} ticket={ticket} />
+          ))}
+        </div>
+      )}
       {open && <ReviewItemContent item={item} />}
       {open && children}
     </div>
+  );
+}
+
+/** Un ticket, qui mène à GitHub quand son lien se lit ; la zone à toucher déborde du texte. */
+function TicketLink({ ticket: { number, url } }: { ticket: Ticket }) {
+  if (url === null) return <span>#{number}</span>;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="relative rounded-sm underline after:absolute after:-inset-x-1 after:-inset-y-2.5 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      #{number} <span aria-hidden>↗</span>
+    </a>
   );
 }
 

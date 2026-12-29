@@ -35,8 +35,8 @@ const lists = (view: GuidedReviewView) => ({
 
 /** Un élément présenté en entier, au format du framework. */
 const full = (key: string, { verdict = "ok", body = "", title = "Titre" } = {}) =>
-  `🔎 **${key}** - **${title}** : point ancré · #222 · \`src/a.ts:41-41\`\n\n${body}\n\n**Enjeu** : l'enjeu.\n\n**Avis** : l'avis.\n\n➡️ ${verdict}`;
-const trivial = (key: string) => `- 🔎 **${key}** - **Titre** : point ancré · #222 · \`src/a.ts:1-2\` ➡️ ok : rien à trancher.`;
+  `🔎 **${key}** - **${title}** : [#214](https://github.com/r/issues/214) · \`src/a.ts:41-41\`\n\n${body}\n\n**Enjeu** : l'enjeu.\n\n**Avis** : l'avis.\n\n➡️ ${verdict}`;
+const trivial = (key: string) => `- 🔎 **${key}** - **Titre** : [#214](https://github.com/r/issues/214) · \`src/a.ts:1-2\` ➡️ ok : rien à trancher.`;
 const separated = (...items: string[]) => items.join("\n\n---\n\n");
 const submission = "📤 **#222** - **Commenter**\n\n**Message** : Relu.\n\n- ✓ E1 · résolu";
 /** L'extrait d'un élément, une ligne par ligne : son numéro, son signe et son texte, ou le nom des lignes d'une note. */
@@ -45,7 +45,8 @@ const excerptOf = (body: string) =>
     row.row === "note" ? `note ${row.lines}` : `${row.number ?? ""}${{ added: "+", removed: "-", context: " " }[row.kind]}${row.text}`,
   );
 
-// thr_qntpmg6yb9 : la pile charlouze/charlouze-skills#222 → #230, de la lecture aux reviews postées.
+// thr_qntpmg6yb9 : la pile charlouze/charlouze-skills#222 → #230, de la lecture aux reviews postées. Ses éléments sont convertis à la
+// main au nouveau format : leur texte est réel, pas leur en-tête, où une réponse à un commentaire et un élément sans ticket sont inventés.
 const realGuidedReview = (
   [
     ["human", "01.human"],
@@ -57,6 +58,8 @@ const realGuidedReview = (
     ["agent", "07.assistant"],
   ] as const
 ).map(([author, name]) => [author, fixture(`review-thr_qntpmg6yb9-${name}.txt`)] as ["agent" | "human", string]);
+
+const realTicket = (number: number) => ({ number, url: `https://github.com/charlouze/charlouze-skills/issues/${number}` });
 
 describe("une vraie revue", () => {
   const view = read(...realGuidedReview.slice(0, 2));
@@ -78,7 +81,8 @@ describe("une vraie revue", () => {
 
     expect(e22).toMatchObject({
       title: "ADR 0004 : la ligne code-review nomme le mauvais fichier",
-      layer: 229,
+      tickets: [219, 220].map(realTicket),
+      commentReply: false,
       location: "docs/adr/0004-completer-matt-par-consignes.md:12-12",
       proposedVerdict: { kind: "changeRequest", text: "« D'accord avec l'amendement de l'ADR 0004 proposé ici, applique-le tel quel. »" },
     });
@@ -91,7 +95,7 @@ describe("une vraie revue", () => {
   it("lit un point libre, sans extrait, dont l'enjeu tient en deux paragraphes", () => {
     const e25 = view.proposedChangeRequests[3] as FullItem;
 
-    expect(e25).toMatchObject({ layer: 230, location: null, excerpt: [] });
+    expect(e25).toMatchObject({ tickets: [realTicket(221)], commentReply: true, location: null, excerpt: [] });
     expect(e25.texts[0]!.text).toMatch(/^🤖 2\/2 [^]*\n\nCes renvois ne se corrigeront/);
     expect(e25.proposedVerdict.text).not.toContain("À vous");
   });
@@ -99,7 +103,7 @@ describe("une vraie revue", () => {
   it("lit la raison et le fichier d'un trivial", () => {
     expect(view.trivialItems[0]).toMatchObject({
       title: "Test jamais rouge sur Grids et Run",
-      layer: 222,
+      tickets: [realTicket(214)],
       location: "skills/setup-charlouze-skills/scripts/classify-instructions.bats:1010-1022",
       reason: "il fixe un comportement déjà en place, demandé par la spec #213.",
     });
@@ -121,7 +125,7 @@ it("lit une revue avec des vérifications manuelles, à part", () => {
   expect(lists(view)).toEqual({ changeRequests: [], oks: ["E1"], trivials: [], checks: ["V1", "V2", "V3"] });
   expect(view.manualChecks[0]).toMatchObject({
     title: "L'onglet se ferme après l'envoi",
-    layer: 98,
+    tickets: [{ number: 98, url: "https://github.com/charlouze/charlouze-bb/issues/98" }],
     texts: ["Environnement", "À faire", "À regarder", "Enjeu", "Avis"].map((label) => ({ label })),
   });
   expect((view.manualChecks as FullItem[]).map(({ proposedVerdict }) => proposedVerdict)).toEqual([
@@ -143,7 +147,7 @@ describe("découpage", () => {
   });
 
   it("ne coupe ni ne présente rien dans un bloc de code", () => {
-    const body = "```diff\n+avant\n---\n+➡️ ok\n 🔎 **E9** - **Cité** : point libre · #1\n📤 **#1** - **Commenter**\n+après\n```";
+    const body = "```diff\n+avant\n---\n+➡️ ok\n 🔎 **E9** - **Cité**\n📤 **#1** - **Commenter**\n+après\n```";
     const quoted = `\`\`\`markdown\n${full("E8")}\n\`\`\``;
     const view = read(["agent", separated(full("E1", { body }), quoted, full("E2"))]);
 
@@ -155,7 +159,7 @@ describe("découpage", () => {
   it("montre en texte brut, parmi les demandes proposées, un élément dont seul le numéro se lit", () => {
     const view = read([
       "agent",
-      separated(full("E1"), "🔎 **E2** sans titre\n\nMais avec du **texte**.", "🔎 **E3** - **Sans verdict** : point libre · #1\n\n**Enjeu** : x", "- 🔎 **E4** - **Coupé** : point\n\nAutre texte.", full("E5")),
+      separated(full("E1"), "🔎 **E2** sans titre\n\nMais avec du **texte**.", "🔎 **E3** - **Sans verdict**\n\n**Enjeu** : x", "- 🔎 **E4** - **Coupé** : point\n\nAutre texte.", full("E5")),
     ]);
 
     expect(lists(view)).toEqual({ changeRequests: ["E2", "E3", "E4"], oks: ["E1", "E5"], trivials: [], checks: [] });
@@ -191,6 +195,16 @@ describe("découpage", () => {
     expect(read(["agent", full("E1", { title })]).proposedOks[0]!.title).toBe(shown);
   });
 
+  it("lit jusqu'à son dernier gras un titre qui contient un gras suivi de deux-points et un lien de ticket", () => {
+    const header = "🔎 **E1** - **La règle **Manual checks** : gardée par [#9](https://github.com/r/issues/9)** : [#12](https://github.com/r/issues/12) · `a.ts:1-2`";
+
+    expect(read(["agent", `${header}\n\n**Enjeu** : x\n\n➡️ ok`]).proposedOks[0]).toMatchObject({
+      title: "La règle Manual checks : gardée par [#9](https://github.com/r/issues/9)",
+      tickets: [{ number: 12, url: "https://github.com/r/issues/12" }],
+      location: "a.ts:1-2",
+    });
+  });
+
   it("garde, sans étiquette, un texte que le format ne prévoit pas", () => {
     const { texts } = read(["agent", full("E1", { body: "Une remarque hors format." })]).proposedOks[0]!;
 
@@ -201,6 +215,44 @@ describe("découpage", () => {
     expect(read(["agent", full("E1", { verdict: "À discuter" })]).proposedChangeRequests[0]).toMatchObject({
       proposedVerdict: { kind: "changeRequest", text: "À discuter" },
     });
+  });
+});
+
+describe("en-tête", () => {
+  const ticket = (number: number) => ({ number, url: `https://github.com/r/issues/${number}` });
+  const link = (number: number) => `[#${number}](${ticket(number).url})`;
+
+  it.each([
+    ["", { tickets: [], commentReply: false, location: null }],
+    [` : ${link(14)} · \`src/a.ts:10-18\``, { tickets: [ticket(14)], commentReply: false, location: "src/a.ts:10-18" }],
+    [` : ${link(12)} ${link(14)}`, { tickets: [ticket(12), ticket(14)], commentReply: false, location: null }],
+    [" : `src/a.ts:10-18`", { tickets: [], commentReply: false, location: "src/a.ts:10-18" }],
+    [" : réponse à ton commentaire", { tickets: [], commentReply: true, location: null }],
+    [` : réponse à ton commentaire · ${link(12)} ${link(14)} · \`src/a.ts:30-34\``, { tickets: [ticket(12), ticket(14)], commentReply: true, location: "src/a.ts:30-34" }],
+  ])("lit « %s » après le titre d'un élément entier, d'un trivial et d'une vérification manuelle", (rest, expected) => {
+    const view = read(["agent", `- 🔎 **E1** - **Titre**${rest} ➡️ ok : rien.\n\n🔎 **E2** - **Titre**${rest}\n\n**Enjeu** : x\n\n➡️ ok\n\n---\n\n🔎 **V1** - **Titre**${rest}\n\n➡️ ok si x`]);
+
+    expect(view.trivialItems).toMatchObject([{ key: "E1", kind: "trivial", title: "Titre", reason: "rien.", ...expected }]);
+    expect(view.proposedOks).toMatchObject([{ key: "E2", kind: "full", title: "Titre", ...expected }]);
+    expect(view.manualChecks).toMatchObject([{ key: "V1", kind: "full", title: "Titre", ...expected }]);
+  });
+
+  it("ne compte pas parmi les tickets de l'élément celui que cite son titre, un de ses textes ou la raison d'un trivial", () => {
+    const view = read(["agent", `- 🔎 **E1** - **Titre** : ${link(12)} ➡️ ok : suit ${link(99)}.\n\n🔎 **E2** - **Suit ${link(98)}** : ${link(12)}\n\n**Enjeu** : ${link(99)}\n\n➡️ ok`]);
+
+    expect(view.trivialItems[0]).toMatchObject({ tickets: [ticket(12)] });
+    expect(view.proposedOks[0]).toMatchObject({ tickets: [ticket(12)] });
+  });
+
+  it.each(["http://github.com/r/issues/14", "javascript:alert(1)"])("garde le numéro d'un ticket sans son lien « %s », qui n'est pas en https", (url) => {
+    expect(read(["agent", `- 🔎 **E1** - **Titre** : [#14](${url}) ➡️ ok : rien.`]).trivialItems[0]).toMatchObject({ tickets: [{ number: 14, url: null }] });
+  });
+
+  it("range une réponse à un commentaire dans le paquet de son verdict proposé", () => {
+    const commentReply = (key: string, verdict: string) => `🔎 **${key}** - **Titre** : réponse à ton commentaire\n\n➡️ ${verdict}`;
+    const view = read(["agent", separated(commentReply("E1", "ok"), commentReply("E2", "Demander : « x »"))]);
+
+    expect(lists(view)).toEqual({ changeRequests: ["E2"], oks: ["E1"], trivials: [], checks: [] });
   });
 });
 

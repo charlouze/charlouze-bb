@@ -108,9 +108,9 @@ const openCards = (slot: Slot) =>
     .map((button) => /^([EV]\d+) · /.exec(button.textContent!)?.[1])
     .filter((key) => key !== undefined);
 
-const request = (key: string) => `🔎 **${key}** - **Titre** : point libre · #1\n\n**Enjeu** : x\n\n➡️ Demander : « Fais x »\n\n---`;
-const proposedOk = (key: string) => `🔎 **${key}** - **Titre** : point libre · #1\n\n**Enjeu** : x\n\n➡️ ok\n\n---`;
-const trivial = (key: string) => `- 🔎 **${key}** - **Titre** : point libre · #1 ➡️ ok : rien.`;
+const request = (key: string) => `🔎 **${key}** - **Titre**\n\n**Enjeu** : x\n\n➡️ Demander : « Fais x »\n\n---`;
+const proposedOk = (key: string) => `🔎 **${key}** - **Titre**\n\n**Enjeu** : x\n\n➡️ ok\n\n---`;
+const trivial = (key: string) => `- 🔎 **${key}** - **Titre** ➡️ ok : rien.`;
 const gestures = (slot: Slot) => {
   const group = slot.queryByRole("group", { name: /^Juger/ });
   return group === null ? [] : within(group).getAllByRole("button").map((button) => button.textContent);
@@ -146,7 +146,7 @@ describe("ligne de la revue", () => {
   });
 
   it("compte les triviaux quand aucun élément n'attend de verdict", async () => {
-    const slot = renderLine([agent("1", "- 🔎 **E1** - **Titre** : point libre · #1 ➡️ ok : rien.")]);
+    const slot = renderLine([agent("1", "- 🔎 **E1** - **Titre** ➡️ ok : rien.")]);
 
     await slot.findByText("Revue · 1 trivial");
   });
@@ -218,11 +218,51 @@ describe.each([
     expect(openCards(slot)).toEqual(["E22"]);
     expect(scrolledTo.at(-1)).toMatch(/^E22 · /);
     expect(contentOf(slot, "E22").textContent).toMatch(
-      /#229.*0004-completer-matt-par-consignes\.md:12-12.*`implement-spec`.*L12.*Amendement proposé.*Enjeu.*Avis.*Demande proposée.*applique-le tel quel/s,
+      /#219 ↗.*#220 ↗.*0004-completer-matt-par-consignes\.md:12-12.*`implement-spec`.*L12.*Amendement proposé.*Enjeu.*Avis.*Demande proposée.*applique-le tel quel/s,
     );
 
     fireEvent.click(card(slot, "E22"));
     expect(openCards(slot)).toEqual([]);
+  });
+
+  it("montre les numéros des tickets sur l'élément replié et, ouvert, leurs liens hors du bouton qui le déplie", async () => {
+    const slot = await open([presentation, checks]);
+    fireEvent.click(slot.getByRole("button", { name: /^Triviaux/ }));
+    const links = () => slot.queryAllByRole("link").map((link) => [link.textContent, link.getAttribute("href"), link.closest("button")]);
+    const ticketLink = (repository: string, number: number) => [`#${number} ↗`, `https://github.com/charlouze/${repository}/issues/${number}`, null];
+
+    expect(card(slot, "E22").textContent).toContain("#219 #220");
+    fireEvent.click(card(slot, "E22"));
+    expect(card(slot, "E22").textContent).not.toContain("#219");
+    expect(links()).toEqual([ticketLink("charlouze-skills", 219), ticketLink("charlouze-skills", 220)]);
+
+    expect(card(slot, "E2").textContent).toContain("#214");
+    fireEvent.click(card(slot, "E2"));
+    expect(links()).toEqual([ticketLink("charlouze-skills", 214)]);
+
+    expect(card(slot, "V1").textContent).toContain("#98");
+    fireEvent.click(card(slot, "V1"));
+    expect(links()).toEqual([ticketLink("charlouze-bb", 98)]);
+
+    fireEvent.click(card(slot, "E19"));
+    expect(links()).toEqual([]);
+  });
+
+  it("montre sans lien un ticket dont le lien n'est pas en https", async () => {
+    const slot = await open([agent("1", "🔎 **E1** - **Titre** : [#14](javascript:alert%281%29)\n\n**Enjeu** : x\n\n➡️ Demander : « Fais x »")]);
+
+    expect(openCards(slot)).toEqual(["E1"]);
+    expect(contentOf(slot, "E1").textContent).toContain("#14");
+    expect(slot.queryByRole("link")).toBeNull();
+  });
+
+  it("dit qu'un élément est une réponse à un commentaire, replié ou ouvert", async () => {
+    const slot = await open([presentation]);
+    const commentReplies = () => ["E1", "E3", "E25"].filter((key) => contentOf(slot, key).textContent!.includes("réponse à ton commentaire"));
+
+    expect(commentReplies()).toEqual(["E3", "E25"]);
+    fireEvent.click(card(slot, "E25"));
+    expect(commentReplies()).toEqual(["E3", "E25"]);
   });
 
   it("double du signe la couleur d'une ligne de diff", async () => {

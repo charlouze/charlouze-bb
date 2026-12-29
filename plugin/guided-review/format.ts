@@ -45,12 +45,19 @@ export interface ProposedVerdict {
   text: string;
 }
 
+/** Un ticket de l'élément ; `url` est `null` quand son lien n'est pas en `https`. */
+export interface Ticket {
+  number: number;
+  url: string | null;
+}
+
 interface PresentedItemHeader {
   /** Le nom de l'élément, `E4`, ou `V2` pour une vérification manuelle. */
   key: string;
   title: string;
-  /** Le numéro de la pull request de sa couche, ou `null` quand l'agent ne la donne pas. */
-  layer: number | null;
+  tickets: Ticket[];
+  /** Vrai quand l'agent y répond à un commentaire que l'humain a laissé dans une review précédente. */
+  commentReply: boolean;
   /** Le fichier et ses lignes, `chemin:41-41`, ou `null` pour un élément qui ne vise aucune ligne. */
   location: string | null;
 }
@@ -99,8 +106,11 @@ const LAYER_START = /^\s*📤️?\s*\*\*#(\d+)\*\*(?:\s*[-–—]\s*\*\*(.+?)\*\
 // - ↩ E4 · le reste. Sur une vérification manuelle, ✗ dit un échec.
 const OUTCOME_BY_MARK: Record<string, Outcome> = { "↩": "requested", "✓": "resolved", "☑": "checked", "✗": "refused", "⏸": "postponed" };
 const OUTCOME_LINE = /^\s*[-*+]\s+(↩|✓|☑|✗|⏸)\uFE0F?\s*(?:\*\*)?([EV])\d/u;
-// 🔎 **E4** - **titre** : le reste. Le titre peut contenir une mise en forme : il va jusqu'au premier gras fermant que suit « : ».
-const ITEM_HEADER = /^\s*(?:[-*+]\s+|#+\s+)?🔎️?\s*\*\*[EV]\d+\*\*\s*[-–—]\s*\*\*(.+?)\*\*\s*:\s*(.*)$/u;
+// 🔎 **E4** - **titre** : le reste. Le titre peut contenir une mise en forme : il va jusqu'au dernier gras fermant que suit « : » ou la fin de la ligne.
+const ITEM_HEADER = /^\s*(?:[-*+]\s+|#+\s+)?🔎️?\s*\*\*[EV]\d+\*\*\s*[-–—]\s*\*\*(.+)\*\*\s*(?::\s*(.*))?$/u;
+// Le lien vient du texte de l'agent et devient cliquable : seul le https en est un.
+const TICKET = /\[#(\d+)\]\((https:\/\/[^\s)]+)?/g;
+const COMMENT_REPLY = /^réponse à ton commentaire(?!\p{L})/u;
 const TRIVIAL_VERDICT = /^(.*?)\s*➡️?\s*ok\s*:\s*(\S.*)$/u;
 const PROPOSED_VERDICT = /^\s*➡️?\s*(?=\S)/u;
 const SEPARATOR = /^\s*---\s*$/;
@@ -203,18 +213,17 @@ function unreadableLines(lines: MessageLine[]): MessageLine[] {
 
 const joinLines = (lines: MessageLine[]) => lines.map(({ text }) => text).join("\n").trim();
 
-/** Le titre et ce qui suit ses deux-points : le genre, la couche et le fichier, que l'agent sépare par « · ». */
-function readHeader(line: string): (Omit<PresentedItemHeader, "key"> & { rest: string }) | null {
+/** Le titre et ce qui suit ses deux-points, que l'agent sépare par « · » : la mention d'une réponse à un commentaire, les tickets et le fichier. */
+function readHeader(line: string): Omit<PresentedItemHeader, "key"> | null {
   const match = ITEM_HEADER.exec(line);
   if (match === null) return null;
-  const rest = match[2]!;
-  const layer = /(?:^|·)\s*#(\d+)/.exec(rest)?.[1];
+  const rest = match[2] ?? "";
   return {
     // Le titre se montre dans un bouton, sans mise en forme.
     title: match[1]!.replace(/`([^`]*)`|\*+/g, "$1").trim(),
-    layer: layer === undefined ? null : Number(layer),
+    tickets: [...rest.matchAll(TICKET)].map(([, number, url]) => ({ number: Number(number), url: url ?? null })),
+    commentReply: COMMENT_REPLY.test(rest),
     location: /`([^`]+:\d+-\d+)`/.exec(rest)?.[1] ?? null,
-    rest,
   };
 }
 
@@ -222,20 +231,18 @@ function readTrivialItem(key: string, line: string): PresentedTrivialItem | null
   const [, headerLine, reason] = TRIVIAL_VERDICT.exec(line) ?? [];
   const header = headerLine === undefined ? null : readHeader(headerLine);
   if (header === null) return null;
-  const { rest: _, ...shown } = header;
-  return { kind: "trivial", key, ...shown, reason: reason! };
+  return { kind: "trivial", key, ...header, reason: reason! };
 }
 
 function readFullItem(key: string, lines: MessageLine[]): { item: PresentedFullItem; lineCount: number } | null {
   const header = readHeader(lines[0]!.text);
   const verdictAt = lines.findIndex(({ text, quoted }) => !quoted && PROPOSED_VERDICT.test(text));
   if (header === null || verdictAt < 1) return null;
-  const { rest: _, ...shown } = header;
   const blank = lines.findIndex(({ text, quoted }, index) => index > verdictAt && !quoted && text.trim() === "");
   const verdictEnd = blank === -1 ? lines.length : blank;
   const verdictText = joinLines(lines.slice(verdictAt, verdictEnd)).replace(PROPOSED_VERDICT, "");
   const proposedVerdict = isManualCheck({ key }) ? readProposedCheckVerdict(verdictText) : readProposedVerdict(verdictText);
-  return { item: { kind: "full", key, ...shown, ...readBody(lines.slice(1, verdictAt)), proposedVerdict }, lineCount: verdictEnd };
+  return { item: { kind: "full", key, ...header, ...readBody(lines.slice(1, verdictAt)), proposedVerdict }, lineCount: verdictEnd };
 }
 
 /** Le verdict proposé. Tout texte que le format ne prévoit pas est une demande : l'humain le lira avant d'accepter. */

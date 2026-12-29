@@ -108,9 +108,19 @@ Une pull request de la pile.
 _Code_: `layer`
 
 **Élément** :
-Ce que la revue guidée soumet au verdict de l'humain : un point d'attention, un fil de review auquel des corrections ont répondu, ou une vérification manuelle.
+Ce que la revue guidée soumet au verdict de l'humain : un point d'attention, une réponse à un commentaire ou une vérification manuelle.
 _Avoid_: item, question
 _Code_: `reviewItem`
+
+**Ticket** :
+L'issue GitHub à laquelle un élément se rattache ; un élément en a zéro, un ou plusieurs.
+_Avoid_: issue
+_Code_: `ticket`
+
+**Réponse à un commentaire** :
+L'élément où l'agent répond à un commentaire que l'humain a laissé dans une review précédente. À ne pas confondre avec la réponse, que l'humain donne à une question, ni avec la réponse de l'agent, qui suit un échange.
+_Avoid_: fil
+_Code_: `commentReply`, « réponse à ton commentaire » dans l'interface
 
 **Élément trivial** :
 Un élément que l'agent propose d'accepter parce qu'il n'y reste rien à trancher, présenté en une ligne.

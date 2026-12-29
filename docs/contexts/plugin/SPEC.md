@@ -98,7 +98,9 @@ Le fichier d'état ne reprend ni les questions posées ni leurs réponses : le t
 
 ### Éléments
 
-Un élément est ce que l'agent présente au format de la revue guidée. Présenté en entier, il va de son en-tête `🔎 **E<n>** - **titre** : …`, ou `🔎 **V<n>** - **titre** : …` pour une vérification manuelle, à la fin de son verdict proposé `➡️ …`. Un élément trivial tient sur une ligne de liste, du même en-tête à la raison qui suit `➡️ ok :`. Un en-tête cité dans un bloc de code ne présente aucun élément.
+Un élément est ce que l'agent présente au format de la revue guidée. Présenté en entier, il va de son en-tête `🔎 **E<n>** - **titre**`, ou `🔎 **V<n>** - **titre**` pour une vérification manuelle, à la fin de son verdict proposé `➡️ …`. Un élément trivial tient sur une ligne de liste, du même en-tête à la raison qui suit `➡️ ok :`. Un en-tête cité dans un bloc de code ne présente aucun élément.
+
+Après le titre, l'en-tête donne ce que l'élément a parmi trois choses, après un deux-points et séparées par ` · ` : la mention `réponse à ton commentaire`, ses tickets en liens, puis le fichier et les lignes qu'il vise. Un ticket cité ailleurs dans l'élément n'est pas l'un des siens.
 
 Le premier élément d'un thread y ouvre la revue guidée, quelle que soit la façon dont elle a été lancée. Les messages de l'agent s'y lisent une fois terminés, comme ceux du grilling.
 
@@ -110,7 +112,9 @@ La dernière présentation d'un élément remplace les précédentes. Un éléme
 
 Une note se montre sous la dernière ligne qu'elle commente quand l'extrait donne les numéros de ses lignes, et sous l'extrait sinon.
 
-Les éléments jugés sur le diff forment trois paquets : les demandes proposées, les « ok » proposés et les triviaux. Un élément sans verdict proposé rejoint les demandes proposées. Les vérifications manuelles forment une liste à part.
+Un élément montre ses tickets et, une fois ouvert, mène à chacun sur GitHub. Une réponse à un commentaire se montre comme telle.
+
+Les éléments jugés sur le diff forment trois paquets : les demandes proposées, les « ok » proposés et les triviaux. Un élément sans verdict proposé rejoint les demandes proposées, et une réponse à un commentaire le paquet de son verdict proposé. Les vérifications manuelles forment une liste à part.
 
 ### Verdicts
 

@@ -1,24 +1,24 @@
 J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 éléments sur la pile #222 → #230, dont 15 triviaux. #225 n'a aucun point, et il n'y a aucune vérification manuelle, donc pas de phase de vérification.
 
-- 🔎 **E2** - **Test jamais rouge sur Grids et Run** : point ancré · #222 · `skills/setup-charlouze-skills/scripts/classify-instructions.bats:1010-1022` ➡️ ok : il fixe un comportement déjà en place, demandé par la spec #213.
-- 🔎 **E5** - **Nouvel audit aussi à la relecture du brouillon** : point ancré · #223 · `skills/adopt-context/SKILL.md:139-139` ➡️ ok : la spec veut toute règle corrigée auditée de nouveau ; coût, un sous-agent dans ce seul cas.
-- 🔎 **E6** - **Un ticket réservé garde le dépôt principal** : point ancré · #226 · `skills/setup-charlouze-skills/stacked-delivery.md:13-13` ➡️ ok : son rebase se fait dans ce dépôt, qui doit donc rester libre jusqu'à la poussée.
-- 🔎 **E7** - **Tour de pousser des couches draft** : point ancré · #226 · `skills/setup-charlouze-skills/stacked-delivery.md:22-22` ➡️ ok : à la relance, les couches draft se finissent une à une, donc personne d'autre ne pousse.
-- 🔎 **E8** - **Refus de démarrer un lot qui attend** : point ancré · #226 · `skills/setup-charlouze-skills/stacked-delivery.md:93-93` ➡️ ok : la question ne porte que sur ce lot ; nommé seul, rien ne démarre.
-- 🔎 **E9** - **Question posée aussi pour un lot à un seul sous-ticket** : point ancré · #226 · `skills/setup-charlouze-skills/stacked-delivery.md:89-89` ➡️ ok : la story 22 ne distingue pas la taille du lot ; coût, une question.
-- 🔎 **E10** - **Raison de `sonnet` limitée à `/implement-spec`** : point ancré · #226 · `skills/setup-charlouze-skills/models-file.md:21-21` ➡️ ok : lève une contradiction, sans changer la valeur.
-- 🔎 **E13** - **PR sans ticket notée comme lien manquant** : point ancré · #227 · `skills/finalize-stack/SKILL.md:65-65` ➡️ ok : sans cela, l'étape ne finirait pas, car le script rend `unlinked` pour cette PR.
-- 🔎 **E14** - **Commit fautif le plus récent** : point ancré · #227 · `skills/rework-stack/triage.md:15-15` ➡️ ok : la couche reste la bonne, seul le commit absorbant peut changer.
-- 🔎 **E15** - **Reprise de la liste du grilling coupée en deux** : point ancré · #228 · `skills/setup-charlouze-skills/change-spec.md:5-5` ➡️ ok : chaque fichier dit la moitié de son rôle, et aucune condition n'est perdue.
-- 🔎 **E16** - **Acceptation des ADR dans le `Done when`** : point ancré · #228 · `skills/setup-charlouze-skills/change-spec.md:66-66` ➡️ ok : la publication est l'étape suivante, la condition tient.
-- 🔎 **E17** - **ADR 0004 en retard jusqu'à #220** : point libre · #228 ➡️ ok : #229 livre #220 et amende ces deux lignes.
-- 🔎 **E18** - **L'orchestrateur ajoute les descendants au commentaire** : point ancré · #229 · `skills/setup-charlouze-skills/stacked-delivery.md:90-90` ➡️ ok : lui seul a le graphe.
-- 🔎 **E21** - **L'implémenteur lit la seule clause `Launch`** : point ancré · #229 · `skills/setup-charlouze-skills/layer.md:24-24` ➡️ ok : évite de dupliquer la définition, et le texte dit « read that clause alone ».
-- 🔎 **E24** - **`Setup version` sur un commit que la finalisation réécrira** : point ancré · #230 · `AGENTS.md:39-39` ➡️ ok : le script traite un commit inconnu comme une ligne absente, et les neuf copies sont identiques au plugin.
+- 🔎 **E2** - **Test jamais rouge sur Grids et Run** : [#214](https://github.com/charlouze/charlouze-skills/issues/214) · `skills/setup-charlouze-skills/scripts/classify-instructions.bats:1010-1022` ➡️ ok : il fixe un comportement déjà en place, demandé par la spec #213.
+- 🔎 **E5** - **Nouvel audit aussi à la relecture du brouillon** : [#217](https://github.com/charlouze/charlouze-skills/issues/217) · `skills/adopt-context/SKILL.md:139-139` ➡️ ok : la spec veut toute règle corrigée auditée de nouveau ; coût, un sous-agent dans ce seul cas.
+- 🔎 **E6** - **Un ticket réservé garde le dépôt principal** : [#215](https://github.com/charlouze/charlouze-skills/issues/215) · `skills/setup-charlouze-skills/stacked-delivery.md:13-13` ➡️ ok : son rebase se fait dans ce dépôt, qui doit donc rester libre jusqu'à la poussée.
+- 🔎 **E7** - **Tour de pousser des couches draft** : [#215](https://github.com/charlouze/charlouze-skills/issues/215) · `skills/setup-charlouze-skills/stacked-delivery.md:22-22` ➡️ ok : à la relance, les couches draft se finissent une à une, donc personne d'autre ne pousse.
+- 🔎 **E8** - **Refus de démarrer un lot qui attend** : [#215](https://github.com/charlouze/charlouze-skills/issues/215) · `skills/setup-charlouze-skills/stacked-delivery.md:93-93` ➡️ ok : la question ne porte que sur ce lot ; nommé seul, rien ne démarre.
+- 🔎 **E9** - **Question posée aussi pour un lot à un seul sous-ticket** : [#215](https://github.com/charlouze/charlouze-skills/issues/215) · `skills/setup-charlouze-skills/stacked-delivery.md:89-89` ➡️ ok : la story 22 ne distingue pas la taille du lot ; coût, une question.
+- 🔎 **E10** - **Raison de `sonnet` limitée à `/implement-spec`** : [#215](https://github.com/charlouze/charlouze-skills/issues/215) · `skills/setup-charlouze-skills/models-file.md:21-21` ➡️ ok : lève une contradiction, sans changer la valeur.
+- 🔎 **E13** - **PR sans ticket notée comme lien manquant** : [#216](https://github.com/charlouze/charlouze-skills/issues/216) · `skills/finalize-stack/SKILL.md:65-65` ➡️ ok : sans cela, l'étape ne finirait pas, car le script rend `unlinked` pour cette PR.
+- 🔎 **E14** - **Commit fautif le plus récent** : [#216](https://github.com/charlouze/charlouze-skills/issues/216) · `skills/rework-stack/triage.md:15-15` ➡️ ok : la couche reste la bonne, seul le commit absorbant peut changer.
+- 🔎 **E15** - **Reprise de la liste du grilling coupée en deux** : [#219](https://github.com/charlouze/charlouze-skills/issues/219) · `skills/setup-charlouze-skills/change-spec.md:5-5` ➡️ ok : chaque fichier dit la moitié de son rôle, et aucune condition n'est perdue.
+- 🔎 **E16** - **Acceptation des ADR dans le `Done when`** : [#219](https://github.com/charlouze/charlouze-skills/issues/219) · `skills/setup-charlouze-skills/change-spec.md:66-66` ➡️ ok : la publication est l'étape suivante, la condition tient.
+- 🔎 **E17** - **ADR 0004 en retard jusqu'à #220** : [#219](https://github.com/charlouze/charlouze-skills/issues/219) ➡️ ok : #229 livre #220 et amende ces deux lignes.
+- 🔎 **E18** - **L'orchestrateur ajoute les descendants au commentaire** : [#220](https://github.com/charlouze/charlouze-skills/issues/220) · `skills/setup-charlouze-skills/stacked-delivery.md:90-90` ➡️ ok : lui seul a le graphe.
+- 🔎 **E21** - **L'implémenteur lit la seule clause `Launch`** : [#220](https://github.com/charlouze/charlouze-skills/issues/220) · `skills/setup-charlouze-skills/layer.md:24-24` ➡️ ok : évite de dupliquer la définition, et le texte dit « read that clause alone ».
+- 🔎 **E24** - **`Setup version` sur un commit que la finalisation réécrira** : [#221](https://github.com/charlouze/charlouze-skills/issues/221) · `AGENTS.md:39-39` ➡️ ok : le script traite un commit inconnu comme une ligne absente, et les neuf copies sont identiques au plugin.
 
 ---
 
-🔎 **E1** - **Raison perdue de la ligne Git history** : point ancré · #222 · `skills/setup-charlouze-skills/claude-md-block.md:41-41`
+🔎 **E1** - **Raison perdue de la ligne Git history** : [#214](https://github.com/charlouze/charlouze-skills/issues/214) · `skills/setup-charlouze-skills/claude-md-block.md:41-41`
 
 ```diff
 -What each one is for:
@@ -39,7 +39,7 @@ J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 
 
 ---
 
-🔎 **E3** - **Une règle corrigée peut sortir de la spec** : point ancré · #223 · `skills/adopt-context/SKILL.md:128-128`
+🔎 **E3** - **Une règle corrigée peut sortir de la spec** : réponse à ton commentaire · [#217](https://github.com/charlouze/charlouze-skills/issues/217) · `skills/adopt-context/SKILL.md:128-128`
 
 ```diff
 +| Document contradicting a rule of a partial spec | **kept** | the existing rule, intact | gap of intention, citing its document |
@@ -57,7 +57,7 @@ J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 
 
 ---
 
-🔎 **E4** - **Règle « non voulu » sans nouvel audit** : point ancré · #223 · `skills/adopt-context/SKILL.md:130-130`
+🔎 **E4** - **Règle « non voulu » sans nouvel audit** : [#217](https://github.com/charlouze/charlouze-skills/issues/217) · `skills/adopt-context/SKILL.md:130-130`
 
 ```diff
 +**Audit again each rule of the draft the human corrects**, whichever question led to it; the rule of a **not wanted** behaviour is no correction, its violation is already known. Once the round is answered, launch one subagent per section concerned, […]
@@ -73,7 +73,7 @@ J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 
 
 ---
 
-🔎 **E11** - **La consigne remplace une ligne fausse du script** : point ancré · #227 · `skills/finalize-stack/SKILL.md:69-72`
+🔎 **E11** - **La consigne remplace une ligne fausse du script** : [#216](https://github.com/charlouze/charlouze-skills/issues/216) · `skills/finalize-stack/SKILL.md:69-72`
 
 ```diff
 +The script leaves the tickets of a PR with a missing link out of its count, so its parent line may then wrongly say `waits for` or `none`. Replace that line:
@@ -93,7 +93,7 @@ J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 
 
 ---
 
-🔎 **E12** - **Un ajout pur va dans la couche commentée** : point ancré · #227 · `skills/rework-stack/triage.md:16-16`
+🔎 **E12** - **Un ajout pur va dans la couche commentée** : [#216](https://github.com/charlouze/charlouze-skills/issues/216) · `skills/rework-stack/triage.md:16-16`
 
 ```diff
 -  - Code that predates the stack, on the trunk, has no faulty commit in it: the change is a new one, in the commented layer.
@@ -110,7 +110,7 @@ J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 
 
 ---
 
-🔎 **E19** - **Clause Handing back ajoutée** : point ancré · #229 · `skills/setup-charlouze-skills/layer.md:41-41`
+🔎 **E19** - **Clause Handing back ajoutée** : `skills/setup-charlouze-skills/layer.md:41-41`
 
 ```diff
 +- **Handing back.** Once its layer is pushed, draft or not, an implementer hands back the pull request's link, the link `gh stack link` printed, if any, its points of attention and its manual checks. Once its ticket is stopped, it hands back the question and the branch that holds the work.
@@ -127,7 +127,7 @@ J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 
 
 ---
 
-🔎 **E20** - **L'orchestrateur ne lit plus l'interdit de `gh stack`** : point ancré · #229 · `skills/setup-charlouze-skills/layer.md:14-14`
+🔎 **E20** - **L'orchestrateur ne lit plus l'interdit de `gh stack`** : [#220](https://github.com/charlouze/charlouze-skills/issues/220) · `skills/setup-charlouze-skills/layer.md:14-14`
 
 ```diff
 +- **`gh stack`.** Of `gh stack`, use `link` only, never `submit`, `sync`, `rebase` or `merge`. Create branches and push with `git`.
@@ -144,7 +144,7 @@ J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 
 
 ---
 
-🔎 **E22** - **ADR 0004 : la ligne `code-review` nomme le mauvais fichier** : point ancré · #229 · `docs/adr/0004-completer-matt-par-consignes.md:12-12`
+🔎 **E22** - **ADR 0004 : la ligne `code-review` nomme le mauvais fichier** : [#219](https://github.com/charlouze/charlouze-skills/issues/219) [#220](https://github.com/charlouze/charlouze-skills/issues/220) · `docs/adr/0004-completer-matt-par-consignes.md:12-12`
 
 ```diff
 +  - `implement-spec` par `docs/agents/stacked-delivery.md`, la consigne d'empilement (ADR 0003), que suit l'orchestrateur, et par `docs/agents/layer.md`, que suit celui qui construit une couche ;
@@ -167,7 +167,7 @@ J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 
 
 ---
 
-🔎 **E23** - **ADR 0011 : `layer.md` n'a pas de ligne dans le bloc** : point ancré · #229 · `docs/adr/0011-bloc-du-plugin-ne-porte-que-des-lignes.md:13-13`
+🔎 **E23** - **ADR 0011 : `layer.md` n'a pas de ligne dans le bloc** : [#220](https://github.com/charlouze/charlouze-skills/issues/220) · `docs/adr/0011-bloc-du-plugin-ne-porte-que-des-lignes.md:13-13`
 
 ```diff
 -- Un sous-agent ne reçoit plus ces consignes avec le fichier de consignes : l'orchestrateur d'une livraison en pile donne le chemin de `docs/agents/stacked-delivery.md` à chaque sous-agent qu'il lance, qui le lit avant tout.
@@ -191,7 +191,7 @@ J'ai lu les huit couches et les spécifications, voici la phase de lecture : 25 
 
 ---
 
-🔎 **E25** - **Renvois périmés dans run.md et models.md** : point libre · #230
+🔎 **E25** - **Renvois périmés dans run.md et models.md** : réponse à ton commentaire · [#221](https://github.com/charlouze/charlouze-skills/issues/221)
 
 **Enjeu** : 🤖 2/2 `docs/agents/run.md` et `docs/agents/models.md` gardent d'anciens renvois, car le ticket interdit de toucher aux déclarations et la mise en place les laisse au projet. `run.md` ne cite que `stacked-delivery.md`, alors que `layer.md` porte aussi une part de la règle ; `models.md` renvoie à la ligne `Models` du bloc, qui renvoie à `subagent-models.md`. Les laisser coûte un détour de lecture ; les corriger, une phrase dans chacun.
 
