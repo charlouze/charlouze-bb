@@ -4,9 +4,9 @@
 
 Le plugin met en lumière dans bb le flux que mène le framework : il le montre et facilite les réponses de l'humain, sans mener le flux lui-même. Il couvre le grilling et la revue guidée.
 
-Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR, la lecture de la pile, la préparation des vérifications manuelles et l'envoi des reviews. Le framework fonctionne sans le plugin comme dans Claude Code.
+Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR, la lecture de la pull request, la préparation des vérifications manuelles et l'envoi de la review. Le framework fonctionne sans le plugin comme dans Claude Code.
 
-Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread, le fichier d'état et, sur GitHub, les reviews que l'humain a fait poster, et ne parle à l'agent que par des messages ordinaires du thread.
+Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread, le fichier d'état et, sur GitHub, la review que l'humain a fait poster, et ne parle à l'agent que par des messages ordinaires du thread.
 
 ## Grilling
 
@@ -152,17 +152,17 @@ Un élément trivial ouvert montre son fichier, ses lignes et la raison de l'age
 
 ### Soumission
 
-La soumission réunit les sections `📤 **#<PR>** - **<événement>**` que montre l'agent, une par couche. Une couche montrée de nouveau remplace sa section précédente.
+La soumission est ce que montre l'agent à partir de la ligne `📤 **Soumission** - **<événement>** : [PR #<n>](<lien>)` : le message de la review, puis une ligne par élément. Une soumission montrée de nouveau remplace la précédente.
 
-L'humain choisit l'événement de chaque couche, « Commenter », « Demander des changements » ou « Approuver », à partir de celui que propose l'agent. Une couche dont la review porte une demande ou un échec ne peut pas être approuvée.
+Une soumission dont le lien vers la pull request ne se lit pas n'en est pas une : elle reste un message ordinaire du fil.
 
-Un seul geste passe à « Approuver » toutes les couches dont la review ne porte ni demande ni échec.
+L'humain choisit l'événement de la review, « Commenter », « Demander des changements » ou « Approuver », à partir de celui que propose l'agent. Une review qui porte une demande ou un échec ne peut pas être approuvée.
 
-L'événement choisi est conservé jusqu'à l'envoi. Il est perdu quand l'agent montre de nouveau la couche.
+L'événement choisi est conservé jusqu'à l'envoi. Il est perdu quand l'agent montre de nouveau la soumission.
 
-L'humain fait poster toutes les couches pas encore postées par un seul message ordinaire, de la plus basse à la plus haute : `Poste les reviews : #<PR> <événement> · #<PR> <événement>`. Le plugin ne poste rien lui-même.
+L'humain fait poster la review par un seul message ordinaire, `Poste la review : <événement>`. `Poste la review`, écrit dans le composer avec ou sans événement, compte de même. Le plugin ne poste rien lui-même.
 
-Une fois que l'agent a fini de répondre à un message de l'humain qui suit la soumission, le plugin montre pour chaque couche si sa review est postée, avec son événement et son lien. La review d'une couche est la première que le compte GitHub de l'humain y a postée depuis que l'agent a montré cette couche.
+Une fois que l'agent a fini de répondre à un message de l'humain qui suit la soumission, le plugin montre si la review est postée, avec son événement et son lien. C'est la première que le compte GitHub de l'humain a postée sur la pull request depuis que l'agent a montré la soumission.
 
 Une review postée garde l'événement et le lien montrés, même si GitHub la révoque ensuite. Une review déjà révoquée quand le plugin la lit se montre postée, avec son lien et sans événement.
 
@@ -172,7 +172,7 @@ Quand GitHub ne se lit pas, le plugin le dit et renvoie au thread.
 
 L'humain juge les éléments et fait poster la soumission au-dessus du composer ou, quand le panneau couvre le thread, dans l'onglet Revue. L'onglet Revue n'existe que dans ce cas, à partir du premier élément.
 
-Dès le premier élément, la ligne de la revue dit où elle en est : combien d'éléments qui attendent un verdict en ont un, envoyé ou non ; puis combien de reviews sont à poster ; puis combien sont postées. Elle mène à la revue.
+Dès que la revue guidée est ouverte, la ligne de la revue dit où elle en est : combien d'éléments qui attendent un verdict en ont un, envoyé ou non ; puis l'événement de la review à poster ; puis que la review est postée, et sous quel événement. Elle mène à la revue.
 
 Un nouvel élément ou une soumission n'ouvre rien de lui-même : l'humain choisit quand il y répond.
 

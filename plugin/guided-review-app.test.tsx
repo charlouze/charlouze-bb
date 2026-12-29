@@ -7,7 +7,7 @@ import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import { readGrilling, unsentAnswerPatch } from "./grilling/reader";
-import { postedReviewsPatch, readGuidedReview, reviewEventsPatch, unsentVerdictsPatch, verdictTextPatch, type VerdictTextKind } from "./guided-review/reader";
+import { postedReviewPatch, readGuidedReview, reviewEventPatch, unsentVerdictsPatch, verdictTextPatch, type GithubReading, type VerdictTextKind } from "./guided-review/reader";
 import { OVER_THREAD_QUERY } from "./panel";
 import type { MetadataPatch, ThreadMessage } from "./thread";
 
@@ -55,7 +55,13 @@ const human = (id: string, text: string): ThreadMessage => ({ id, author: "human
 const fixture = (path: string) => readFileSync(`${import.meta.dirname}/${path}`, "utf8");
 const presentation = agent("666", fixture("guided-review/fixtures/review-thr_qntpmg6yb9-02.assistant.txt"));
 const checks = agent("700", fixture("guided-review/fixtures/review-synthetique-verifications.assistant.txt"));
-const submission = agent("900", "📤 **#222** - **Commenter**\n\n**Message** : Relu.");
+const submission = agent("900", "📤 **Soumission** - **Commenter** : [PR #222](https://github.com/r/pull/222)\n\n**Message** : Relu.");
+/** Ce que GitHub rend une fois que l'humain y a posté sa review. */
+const readingOf = (event: "comment" | "requestChanges" | "approve" | "dismissed"): GithubReading => ({
+  kind: "read",
+  account: "moi",
+  reviews: [{ author: "moi", postedAt: 1, url: "https://github.com/r/pull/222#1", event }],
+});
 
 type Activity = { agentWorking?: boolean; queuedMessages?: string[] };
 /** Un serveur en mémoire : les métadonnées du thread, où `set` fusionne et `remove` efface, et la vue relue à chaque appel. */
@@ -69,13 +75,13 @@ function serverOf(messages: ThreadMessage[], activity: Activity = {}) {
   return {
     metadata,
     /** Ce que stocke l'arrêt de l'agent, une fois GitHub lu. */
-    readReviews: (reading: Parameters<typeof postedReviewsPatch>[1]) => patch(postedReviewsPatch({ messages, metadata }, reading)),
+    readReviews: (reading: GithubReading) => patch(postedReviewPatch({ messages, metadata }, reading)),
     getView: () => readGrilling({ messages, metadata, ...activity }),
     getGuidedReview: () => readGuidedReview({ messages, metadata, ...activity }),
     saveVerdicts: ({ verdicts }: { verdicts: Parameters<typeof unsentVerdictsPatch>[0] }) => patch(unsentVerdictsPatch(verdicts)),
     saveVerdictText: ({ key, kind, messageId, text }: Record<"key" | "messageId" | "text", string> & { kind: VerdictTextKind }) =>
       patch(verdictTextPatch(key, kind, messageId, text)),
-    saveReviewEvents: ({ events }: { events: Parameters<typeof reviewEventsPatch>[0] }) => patch(reviewEventsPatch(events)),
+    saveReviewEvent: ({ messageId, event }: Parameters<typeof reviewEventPatch>[0]) => patch(reviewEventPatch({ messageId, event })),
   };
 }
 type Server = ReturnType<typeof serverOf>;
@@ -122,7 +128,7 @@ const sendButton = (slot: Slot) => slot.getByRole("button", { name: "Envoyer les
 
 describe("ligne de la revue", () => {
   it("n'existe pas avant le premier élément, arrive avec lui sans rien ouvrir, et laisse la place à la soumission", async () => {
-    const messages = [agent("1", "Je lis la pile.")];
+    const messages = [agent("1", "Je lis la pull request.")];
     const slot = renderLine(messages);
     await waitFor(() => expect(slot.inspection.rpcCalls).toHaveLength(1));
     expect(slot.queryByRole("button")).toBeNull();
@@ -139,7 +145,7 @@ describe("ligne de la revue", () => {
 
     messages.push(submission);
     await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
-    await slot.findByText("Soumission à poster · 1 review");
+    await slot.findByText("À poster · Commenter");
     expect(slot.queryByText(/^Revue/)).toBeNull();
     expect(slot.queryByRole("list")).toBeNull();
     expect(slot.inspection.experimental_panelCalls).toEqual([]);
@@ -738,57 +744,54 @@ describe.each([
     setWidth(device);
     const slot = renderSubmission(source, composer);
     if (device === "desktop") fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
-    await slot.findByRole("list", { name: "Soumission" });
+    await slot.findByRole("region", { name: "Soumission" });
     return slot;
   };
-  const eventOf = (slot: Slot, layer: number) => slot.getByRole("combobox", { name: `Événement de #${layer}` }) as HTMLSelectElement;
-  const chosen = (slot: Slot) => slot.getAllByRole("combobox").map((select) => (select as HTMLSelectElement).value);
-  const postButton = (slot: Slot) => slot.getByRole("button", { name: device === "phone" ? "Poster les 8" : "Poster les 8 reviews" }) as HTMLButtonElement;
+  const events = (slot: Slot) => slot.getAllByRole("radio") as HTMLInputElement[];
+  const event = (slot: Slot, name: string) => slot.getByRole("radio", { name }) as HTMLInputElement;
+  const chosen = (slot: Slot) => events(slot).filter(({ checked }) => checked).map(({ value }) => value);
+  const postButton = (slot: Slot) => slot.getByRole("button", { name: "Poster la review" }) as HTMLButtonElement;
 
-  it("montre la review de chaque couche : son bilan, son message et l'événement proposé", async () => {
+  it("montre la pull request, le message de la review, son bilan et les trois événements, celui de l'agent déjà choisi", async () => {
     const slot = await open([presentation, realSubmission]);
 
-    expect(within(slot.getByRole("list", { name: "Soumission" })).getAllByRole("listitem").map((review) => /^#\d+ ([^R]*)/.exec(review.textContent!)![1])).toEqual([
-      expect.stringMatching(/^1 demande · 1 résolu/),
-      expect.stringMatching(/^3 résolus/),
-      expect.stringMatching(/^aucun élément/),
-      expect.stringMatching(/^5 résolus/),
-      expect.stringMatching(/^4 résolus/),
-      expect.stringMatching(/^2 résolus · 1 case cochée/),
-      expect.stringMatching(/^2 demandes · 4 résolus/),
-      expect.stringMatching(/^1 refusé · 1 résolu/),
+    expect(slot.getByRole("link", { name: "PR #222" }).getAttribute("href")).toBe("https://github.com/charlouze/charlouze-skills/pull/222");
+    expect(slot.getByText(/^Relu\. Il manque une phrase/)).toBeTruthy();
+    expect(slot.getByText("3 demandes · 1 point refusé · 20 points résolus · 1 case cochée")).toBeTruthy();
+    expect(events(slot).map((radio) => radio.closest("label")!.textContent)).toEqual([
+      "Commenter",
+      device === "phone" ? "Changements" : "Demander des changements",
+      "Approuver",
     ]);
-    expect(slot.getByText("Relu : aucun point d'attention, rien à demander.")).toBeTruthy();
-    expect(chosen(slot)).toEqual(["requestChanges", "comment", "comment", "comment", "comment", "comment", "requestChanges", "requestChanges"]);
+    expect(chosen(slot)).toEqual(["requestChanges"]);
     expect(slot.getByText("Rien n'est encore posté")).toBeTruthy();
   });
 
-  it("n'offre pas d'approuver une couche qui porte une demande", async () => {
+  it("désactive « Approuver » quand la review porte une demande, et lui seul", async () => {
     const slot = await open([presentation, realSubmission]);
-    const canApprove = (layer: number) => !(within(eventOf(slot, layer)).getByRole("option", { name: "Approuver" }) as HTMLOptionElement).disabled;
-
-    expect([222, 223, 229, 230].map(canApprove)).toEqual([false, true, false, false]);
-  });
-
-  it("retrouve l'événement choisi après un rechargement, et approuve d'un geste les autres couches sans demande", async () => {
-    const server = serverOf([presentation, realSubmission]);
-    const slot = await open(server);
-    fireEvent.change(eventOf(slot, 223), { target: { value: "approve" } });
-    await waitFor(() => expect(eventOf(slot, 223).value).toBe("approve"));
+    expect(events(slot).map(({ disabled }) => disabled)).toEqual([false, false, true]);
     cleanup();
 
-    const again = await open(server);
-    expect(eventOf(again, 223).value).toBe("approve");
-    fireEvent.click(again.getByRole("button", { name: device === "phone" ? "Approuver les 4" : "Approuver les 4 couches sans demande" }));
-
-    await waitFor(() =>
-      expect(chosen(again)).toEqual(["requestChanges", "approve", "approve", "approve", "approve", "approve", "requestChanges", "requestChanges"]),
-    );
-    expect(again.queryByRole("button", { name: /^Approuver/ })).toBeNull();
+    expect(events(await open([presentation, submission])).map(({ disabled }) => disabled)).toEqual([false, false, false]);
   });
 
-  it("fait tout poster d'un message, garde le brouillon et laisse le panneau ouvert", async () => {
-    const messages = [presentation, realSubmission];
+  it("choisit l'événement dans un seul groupe de boutons radio natifs, et le retrouve après un rechargement", async () => {
+    const server = serverOf([presentation, submission]);
+    const slot = await open(server);
+    // Le navigateur ne passe de l'un à l'autre aux flèches que dans un groupe de même nom.
+    expect(slot.getByRole("radiogroup", { name: "Événement de la review" })).toBeTruthy();
+    expect(new Set(events(slot).map(({ type, name }) => `${type} ${name}`)).size).toBe(1);
+    expect(events(slot)[0]!.name).not.toBe("");
+
+    fireEvent.click(event(slot, "Approuver"));
+    await waitFor(() => expect(chosen(slot)).toEqual(["approve"]));
+    cleanup();
+
+    expect(chosen(await open(server))).toEqual(["approve"]);
+  });
+
+  it("la fait poster d'un message, garde le brouillon et laisse le panneau ouvert", async () => {
+    const messages = [presentation, submission];
     const activity: Activity = { agentWorking: true };
     const slot = await open(serverOf(messages, activity), { text: "mon brouillon" });
 
@@ -796,59 +799,56 @@ describe.each([
 
     await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
     expect(slot.inspection.composer.text).toBe("mon brouillon");
-    expect(slot.getAllByText("en cours")).toHaveLength(8);
-    expect(slot.queryAllByRole("combobox")).toEqual([]);
-    expect(slot.queryByRole("button", { name: /^Approuver/ })).toBeNull();
+    expect(slot.getByText("en cours")).toBeTruthy();
+    expect(slot.queryAllByRole("radio")).toEqual([]);
     expect((slot.getByRole("button", { name: "Envoi en cours…" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(slot.inspection.experimental_panelCalls).toEqual([]);
 
-    messages.push(human("800", "Poste les reviews : #222 Demander des changements · #223 Commenter"));
+    messages.push(human("910", "Poste la review : Commenter"));
     await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
     await waitFor(() => expect(slot.queryByRole("button", { name: "Envoi en cours…" })).toBeNull());
-    expect(slot.getAllByText("en cours")).toHaveLength(8);
-    expect(slot.getAllByText("Envoi des reviews en cours…").length).toBeGreaterThan(0);
+    expect(slot.getByText("en cours")).toBeTruthy();
+    expect(slot.getAllByText("Envoi de la review en cours…").length).toBeGreaterThan(0);
     expect(slot.queryByRole("button", { name: /^Poster/ })).toBeNull();
     expect(slot.inspection.experimental_panelCalls).toEqual([]);
   });
 
-  const reviewOf = (layer: number, event: "comment" | "requestChanges" | "approve" | "dismissed") =>
-    ({ layer, author: "moi", postedAt: 1, url: `https://github.com/r/${layer}`, event }) as const;
   /** La soumission une fois l'agent arrêté, après cette lecture de GitHub. */
-  async function openAfterPosting(reading: Parameters<Server["readReviews"]>[0]) {
-    const messages = [presentation, realSubmission, human("800", "approuve")];
-    const server = serverOf(messages);
+  async function openAfterPosting(reading: GithubReading) {
+    const server = serverOf([presentation, submission, human("910", "approuve")]);
     server.readReviews(reading);
     setWidth(device);
     const slot = renderSubmission(server);
     if (device === "desktop") fireEvent.click(await slot.findByRole("button", { name: "Voir" }));
-    await slot.findByRole("list", { name: "Soumission" });
+    await slot.findByRole("region", { name: "Soumission" });
     return slot;
   }
 
-  it("montre le lien des reviews postées après un arrêt, et ne fait poster que celles qui restent", async () => {
-    const reviews = [reviewOf(222, "requestChanges"), reviewOf(223, "comment"), reviewOf(225, "approve"), reviewOf(226, "dismissed"), reviewOf(227, "comment"), reviewOf(228, "comment")];
-    const slot = await openAfterPosting({ kind: "read", account: "moi", reviews, notFoundLayers: [] });
+  it.each([
+    ["comment", "commentée ↗"],
+    ["requestChanges", "changements demandés ↗"],
+    ["approve", "approuvée ↗"],
+    ["dismissed", "postée ↗"],
+  ] as const)("montre le lien de la review postée, et son événement : %s", async (event, text) => {
+    const slot = await openAfterPosting(readingOf(event));
 
-    expect(slot.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
-      ["changements demandés ↗", "https://github.com/r/222"],
-      ["commentée ↗", "https://github.com/r/223"],
-      ["approuvée ↗", "https://github.com/r/225"],
-      ["postée ↗", "https://github.com/r/226"],
-      ["commentée ↗", "https://github.com/r/227"],
-      ["commentée ↗", "https://github.com/r/228"],
-    ]);
-    expect(slot.getAllByText("pas encore postée")).toHaveLength(2);
-    expect(slot.getAllByText("6 postées sur 8").length).toBeGreaterThan(0);
-
-    fireEvent.click(slot.getByRole("button", { name: device === "phone" ? "Poster les 2" : "Poster les 2 reviews" }));
-    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    const [, link] = slot.getAllByRole("link");
+    expect([link!.textContent, link!.getAttribute("href")]).toEqual([text, "https://github.com/r/pull/222#1"]);
+    expect(slot.queryAllByRole("radio")).toEqual([]);
+    expect(slot.queryByRole("button", { name: /^Poster/ })).toBeNull();
+    expect(slot.getAllByText(/^Review postée/).length).toBeGreaterThan(0);
   });
 
-  it("dit que GitHub ne se lit pas, sans rien annoncer à poster, et renvoie au fil", async () => {
-    const slot = await openAfterPosting({ kind: "failed", failure: "ghMissing" });
+  it.each([
+    ["ghMissing", "GitHub ne se lit pas : gh n'est pas installé sur la machine du thread."],
+    ["notConnected", "GitHub ne se lit pas : gh n'est pas connecté sur la machine du thread."],
+    ["noAnswer", "GitHub ne répond pas."],
+    ["pullRequestNotFound", "La pull request est introuvable sur GitHub."],
+    ["unknown", "GitHub ne se lit pas."],
+  ] as const)("dit l'échec de la lecture sans rien annoncer à poster, et renvoie au fil : %s", async (failure, text) => {
+    const slot = await openAfterPosting({ kind: "failed", failure });
 
-    expect(slot.getByRole("alert").textContent).toBe("GitHub ne se lit pas : gh n'est pas installé sur la machine du thread. Regarde dans le fil ce qui est posté.");
-    expect(slot.getAllByText("état inconnu")).toHaveLength(8);
+    expect(slot.getByRole("alert").textContent).toBe(`${text} Regarde dans le fil si la review est postée.`);
+    expect(slot.getByText("état inconnu")).toBeTruthy();
     expect(slot.queryByText("Rien n'est encore posté")).toBeNull();
     expect(slot.queryByRole("button", { name: /^Poster/ })).toBeNull();
     if (device === "desktop") return;
@@ -856,32 +856,22 @@ describe.each([
     expect(slot.inspection.experimental_panelCalls).toMatchObject([{ method: "close" }]);
   });
 
-  it("ne fait rien poster pendant que l'agent répond, même quand il a déjà montré de nouveau une couche", async () => {
+  it("ne fait rien poster pendant que l'agent répond à un autre message", async () => {
     setWidth(device);
-    const shown = (layer: number) => agent(`9${layer}`, `📤 **#${layer}** - **Commenter**\n\n**Message** : Relu.`);
-    const messages = [presentation, shown(5), shown(6), human("960", "Reformule le message de #5"), { ...shown(5), id: "970" }];
-    const slot = renderSubmission(serverOf(messages, { agentWorking: true }));
+    const slot = renderSubmission(serverOf([presentation, submission, human("910", "Reformule le message")], { agentWorking: true }));
     if (device === "desktop") {
       await slot.findByText("L'agent répond…");
       fireEvent.click(slot.getByRole("button", { name: "Voir" }));
     }
-    await slot.findByRole("list", { name: "Soumission" });
+    await slot.findByRole("region", { name: "Soumission" });
 
     expect(slot.getAllByText("L'agent répond…").length).toBeGreaterThan(0);
     expect(slot.queryByText("Rien n'est encore posté")).toBeNull();
     expect(slot.queryByRole("button", { name: /^Poster/ })).toBeNull();
   });
 
-  it("dit ce qui reste à poster et ce qui ne se lit pas quand une seule pull request est introuvable", async () => {
-    const slot = await openAfterPosting({ kind: "read", account: "moi", reviews: [reviewOf(223, "comment")], notFoundLayers: [222] });
-
-    expect(slot.getByRole("alert").textContent).toBe("Une pull request est introuvable sur GitHub. Regarde dans le fil ce qui est posté.");
-    expect((slot.getByRole("button", { name: /^Poster les 6/ }) as HTMLButtonElement).disabled).toBe(false);
-    if (device === "desktop") expect(slot.getByText("6 reviews à poster · 1 postée · 1 d'état inconnu")).toBeTruthy();
-  });
-
-  it("ne fait pas poster sous l'événement remplacé tant que la vue n'a pas été relue avec le nouveau", async () => {
-    const server = serverOf([presentation, realSubmission]);
+  it("ne la fait pas poster sous l'événement remplacé tant que la vue n'a pas été relue avec le nouveau", async () => {
+    const server = serverOf([presentation, submission]);
     let readable = true;
     const getGuidedReview = () => {
       if (!readable) throw new Error("Hors ligne");
@@ -890,25 +880,26 @@ describe.each([
     const slot = await open({ ...server, getGuidedReview });
 
     readable = false;
-    fireEvent.change(eventOf(slot, 223), { target: { value: "approve" } });
-    await waitFor(() => expect(server.getGuidedReview().submission!.sending.message).toContain("#223 Approuver"));
+    fireEvent.click(event(slot, "Approuver"));
+    await waitFor(() => expect(server.getGuidedReview().submission!.sending.message).toBe("Poste la review : Approuver"));
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(postButton(slot).disabled).toBe(true);
 
     readable = true;
     await waitFor(() => expect(postButton(slot).disabled).toBe(false), { timeout: 4000 });
-    expect(eventOf(slot, 223).value).toBe("approve");
+    expect(chosen(slot)).toEqual(["approve"]);
   });
 
-  it("annonce un envoi refusé, garde les événements choisis, puis réessaie", async () => {
+  it("annonce un envoi refusé, garde l'événement choisi, puis réessaie", async () => {
     const composer: NonNullable<ComposerOptions> = { submittingBlockedReason: "Hors ligne" };
-    const slot = await open([presentation, realSubmission], composer);
-    fireEvent.change(eventOf(slot, 223), { target: { value: "approve" } });
+    const slot = await open([presentation, submission], composer);
+    fireEvent.click(event(slot, "Approuver"));
+    await waitFor(() => expect(chosen(slot)).toEqual(["approve"]));
     await waitFor(() => expect(postButton(slot).disabled).toBe(false));
     fireEvent.click(postButton(slot));
 
-    expect((await slot.findByRole("alert")).textContent).toBe("L'envoi a échoué. Les événements choisis sont gardés.");
-    expect(eventOf(slot, 223).value).toBe("approve");
+    expect((await slot.findByRole("alert")).textContent).toBe("L'envoi a échoué. L'événement choisi est gardé.");
+    expect(chosen(slot)).toEqual(["approve"]);
 
     delete composer.submittingBlockedReason;
     fireEvent.click(slot.getByRole("button", { name: "Réessayer" }));
@@ -916,70 +907,70 @@ describe.each([
   });
 });
 
-describe("ligne de la revue, une fois la soumission montrée", () => {
-  it("dit combien de reviews sont postées, disparaît au message suivant de l'humain, et revient avec un nouvel élément", async () => {
-    const messages = [presentation, submission, human("910", "approuve")];
-    const server = serverOf(messages);
-    server.readReviews({ kind: "read", account: "moi", reviews: [{ layer: 222, author: "moi", postedAt: 1, url: "u", event: "comment" }], notFoundLayers: [] });
+// Repliée au-dessus du composer sur desktop ; sur téléphone, à côté de l'onglet, où elle ne se déplie pas.
+describe.each(["desktop", "phone"] as const)("ligne de la revue, une fois la soumission montrée, sur %s", (device) => {
+  beforeEach(() => setWidth(device));
+
+  it("dit l'événement à poster, puis l'envoi en cours, puis la review postée, et disparaît au message suivant de l'humain", async () => {
+    const messages = [presentation, submission];
+    const activity: Activity = {};
+    const server = serverOf(messages, activity);
     const slot = renderLine(server);
-    await slot.findByText("1 review postée");
+    const changed = () => slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await slot.findByText("À poster · Commenter");
+    expect(slot.getByRole("button", { name: "Relire" })).toBeTruthy();
+
+    server.saveReviewEvent({ messageId: "900", event: "requestChanges" });
+    await changed();
+    await slot.findByText("À poster · Demander des changements");
+
+    activity.queuedMessages = ["Poste la review : Demander des changements"];
+    await changed();
+    await slot.findByText("Envoi de la review en cours…");
+    expect(slot.getByRole("button", { name: "Voir" })).toBeTruthy();
+
+    Object.assign(activity, { queuedMessages: [], agentWorking: true });
+    messages.push(human("910", "Poste la review : Demander des changements"));
+    await changed();
+    await slot.findByText("Envoi de la review en cours…");
+
+    activity.agentWorking = false;
+    server.readReviews(readingOf("requestChanges"));
+    await changed();
+    await slot.findByText("Review postée · changements demandés");
     expect(slot.getByRole("button", { name: "Voir" })).toBeTruthy();
 
     messages.push(human("920", "Merci"));
-    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await changed();
     await waitFor(() => expect(slot.queryByRole("button")).toBeNull());
 
     messages.push(agent("930", proposedOk("E99")));
-    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await changed();
     await slot.findByText("Revue · 0 verdict sur 1");
   });
 
-  it("ne dit plus que l'envoi a échoué une fois toutes les reviews postées après un « approuve » écrit dans le composer, même quand l'agent montre une couche de nouveau", async () => {
-    const messages = [presentation, submission];
-    const server = serverOf(messages);
-    const slot = renderLine(server, { submittingBlockedReason: "Hors ligne" });
-    fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
-    fireEvent.click(slot.getByRole("button", { name: "Poster la review" }));
-    await slot.findByRole("alert");
-    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
-    expect(slot.getByRole("alert").textContent).toBe("L'envoi a échoué");
-
-    messages.push(human("910", "approuve"));
-    server.readReviews({ kind: "read", account: "moi", reviews: [{ layer: 222, author: "moi", postedAt: 1, url: "u", event: "comment" }], notFoundLayers: [] });
-    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
-
-    await slot.findByText("1 review postée");
-    expect(slot.queryByRole("alert")).toBeNull();
-
-    messages.push(human("920", "Reprends le message de #222"), { ...submission, id: "930" });
-    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
-    await slot.findByText("Soumission à poster · 1 review");
-    expect(slot.queryByRole("alert")).toBeNull();
-  });
-
-  it("dit que l'état des reviews est inconnu quand GitHub ne se lit pas", async () => {
+  it.each([
+    [() => readingOf("comment"), "Review postée · commentée"],
+    [() => readingOf("approve"), "Review postée · approuvée"],
+    [() => readingOf("dismissed"), "Review postée"],
+    [() => ({ kind: "failed", failure: "noAnswer" }) as const, "Review postée : état inconnu"],
+  ])("dit ce que GitHub en montre, %#", async (reading, text) => {
     const server = serverOf([presentation, submission, human("910", "approuve")]);
-    server.readReviews({ kind: "failed", failure: "noAnswer" });
+    server.readReviews(reading());
 
-    await renderLine(server).findByText("Reviews postées : état inconnu");
+    await renderLine(server).findByText(text);
   });
+});
 
-  it("dit combien de reviews sont à poster, puis que l'envoi est en cours", async () => {
-    const activity: Activity = {};
-    const slot = renderLine(serverOf([presentation, submission], activity));
+describe("bannière de la soumission", () => {
+  it("dit, dépliée, sous quel nom la review partira", async () => {
+    const slot = renderLine([presentation, submission]);
     fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
-    expect(slot.getByText("Soumission · 1 review, sous ton nom")).toBeTruthy();
-    expect(slot.getByRole("button", { name: "Poster la review" })).toBeTruthy();
-    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
 
-    activity.queuedMessages = ["Poste les reviews : #222 Commenter"];
-    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
-
-    await slot.findByText("Envoi des reviews en cours…");
-    expect(slot.getByRole("button", { name: "Voir" })).toBeTruthy();
+    expect(slot.getByText("Soumission · sous ton nom")).toBeTruthy();
   });
 
-  it("dit que l'envoi a échoué jusqu'à ce que l'agent montre une couche de nouveau", async () => {
+  it("dit que l'envoi a échoué jusqu'à ce que l'agent la montre de nouveau", async () => {
     const messages = [presentation, submission];
     const slot = renderLine(messages, { submittingBlockedReason: "Hors ligne" });
     fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
@@ -987,17 +978,34 @@ describe("ligne de la revue, une fois la soumission montrée", () => {
     await slot.findByRole("alert");
     fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
 
-    messages.push(agent("910", "Je reprends le message de #222."));
+    messages.push(agent("910", "Je reprends le message."));
     await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
     expect(slot.getByRole("alert").textContent).toBe("L'envoi a échoué");
 
     messages.push({ ...submission, id: "920" });
     await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
-    await slot.findByText("Soumission à poster · 1 review");
+    await slot.findByText("À poster · Commenter");
     expect(slot.queryByRole("alert")).toBeNull();
   });
 
-  it("dit encore que l'envoi est en cours quand l'agent montre une couche de nouveau pendant que le message est en file", async () => {
+  it("ne dit plus que l'envoi a échoué une fois la review postée après un « approuve » écrit dans le composer", async () => {
+    const messages = [presentation, submission];
+    const server = serverOf(messages);
+    const slot = renderLine(server, { submittingBlockedReason: "Hors ligne" });
+    fireEvent.click(await slot.findByRole("button", { name: "Relire" }));
+    fireEvent.click(slot.getByRole("button", { name: "Poster la review" }));
+    await slot.findByRole("alert");
+    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
+
+    messages.push(human("910", "approuve"));
+    server.readReviews(readingOf("comment"));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+
+    await slot.findByText("Review postée · commentée");
+    expect(slot.queryByRole("alert")).toBeNull();
+  });
+
+  it("dit encore que l'envoi est en cours quand l'agent la montre de nouveau pendant que le message est en file", async () => {
     const messages = [presentation, submission];
     const activity: Activity = { agentWorking: true };
     const slot = renderLine(serverOf(messages, activity));
@@ -1006,13 +1014,12 @@ describe("ligne de la revue, une fois la soumission montrée", () => {
     await slot.findByRole("button", { name: "Envoi en cours…" });
     fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
 
-    activity.queuedMessages = ["Poste les reviews : #222 Commenter"];
-    messages.push(agent("910", "📤 **#223** - **Commenter**\n\n**Message** : Relu."));
+    activity.queuedMessages = ["Poste la review : Commenter"];
+    messages.push({ ...submission, id: "910" });
     await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    expect(slot.getByText("Envoi de la review en cours…")).toBeTruthy();
     fireEvent.click(slot.getByRole("button", { name: "Voir" }));
-    await waitFor(() => expect(slot.getAllByText("en cours")).toHaveLength(2));
-    fireEvent.click(slot.getByRole("button", { name: "Réduire" }));
-    expect(slot.getByText("Envoi des reviews en cours…")).toBeTruthy();
+    await slot.findByText("en cours");
   });
 
   it("mène à l'onglet Revue quand le panneau couvre le thread", async () => {

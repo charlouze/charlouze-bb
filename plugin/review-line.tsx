@@ -1,14 +1,14 @@
 // La ligne de la revue, au-dessus du composer : où en est la revue guidée, et le bouton qui déplie la bannière sur les éléments,
-// puis sur la soumission et ses reviews postées, ou, quand le panneau couvre le thread, ouvre l'onglet Revue.
+// puis sur la soumission et sa review postée, ou, quand le panneau couvre le thread, ouvre l'onglet Revue.
 import { useBbContext } from "@get-bb/plugin-sdk/app";
 import { FoldableBanner } from "./foldable-banner";
 import { GuidedReview } from "./guided-review";
-import type { GuidedReviewView, ReviewLine as ReviewLineView, Submission } from "./guided-review/reader";
+import { REVIEW_EVENT_NAMES, type GuidedReviewView, type ReviewLine as ReviewLineView, type Submission } from "./guided-review/reader";
 import { useGuidedReviewView } from "./guided-review-view";
 import { SendingStatus } from "./message-sending";
 import { useOpenGuidedReviewTab } from "./panel";
 import { useSending } from "./sending";
-import { AWAITED_STATUS, reviewsStatus } from "./submission";
+import { AWAITED_STATUS, POSTED_NAMES, postingStatus } from "./submission";
 import type { Refetch } from "./thread-view";
 import { counted } from "@/lib/counted";
 
@@ -23,9 +23,9 @@ function ThreadReviewLine({ threadId, view, refetch }: { threadId: string; view:
   const openGuidedReviewTab = useOpenGuidedReviewTab();
   const { reviewLine, submission } = view;
   const { sendingId, message } = (submission ?? view).sending;
-  const posting = useSending(threadId, sendingId) === "inProgress" && submission !== null;
+  const inProgress = useSending(threadId, sendingId) === "inProgress" && submission !== null;
   if (submission === null ? reviewLine === null : submission.lineHidden) return null;
-  const nothingPosted = submission?.state.kind === "toPost" && !posting;
+  const nothingPosted = submission?.posting.kind === "toPost" && !inProgress;
   return (
     <FoldableBanner
       status={(expanded) => (
@@ -48,19 +48,12 @@ function ThreadReviewLine({ threadId, view, refetch }: { threadId: string; view:
   );
 }
 
-/** Où en sont les reviews : à poster, attendues, d'état inconnu ou postées ; dépliée, sous quel nom elles partiront. */
-function submissionStatus(submission: Submission, expanded: boolean) {
-  const { layerReviews, state, toPostCount, postedCount } = submission;
-  const count = counted(toPostCount, "review", "reviews");
-  if (state.kind === "toPost") return expanded ? `Soumission · ${count}, sous ton nom` : `Soumission à poster · ${count}`;
-  if (state.kind !== "unread") return reviewsStatus(submission);
-  const unreadCount = layerReviews.length - toPostCount - postedCount;
-  if (unreadCount === layerReviews.length) return "Reviews postées : état inconnu";
-  return [
-    ...(toPostCount > 0 ? [`${count} à poster`] : []),
-    ...(postedCount > 0 ? [counted(postedCount, "postée", "postées")] : []),
-    `${unreadCount} d'état inconnu`,
-  ].join(" · ");
+/** Où en est la review : à poster sous quel événement, attendue, d'état inconnu ou postée ; dépliée, sous quel nom elle partira. */
+function submissionStatus({ event, posting }: Submission, expanded: boolean) {
+  if (posting.kind === "toPost") return expanded ? "Soumission · sous ton nom" : `À poster · ${REVIEW_EVENT_NAMES[event]}`;
+  if (posting.kind === "unread") return "Review postée : état inconnu";
+  const status = postingStatus(posting);
+  return posting.kind === "posted" && posting.event !== null ? `${status} · ${POSTED_NAMES[posting.event]}` : status;
 }
 
 /** Combien de verdicts sur ceux attendus ; quand rien n'en attend, combien de triviaux ou, sans trivial, d'éléments en suspens. */

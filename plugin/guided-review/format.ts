@@ -1,4 +1,4 @@
-// Le format de `/guided-review` : pur, il lit dans un message de l'agent les éléments et les couches qu'il présente. Ce format est
+// Le format de `/guided-review` : pur, il lit dans un message de l'agent les éléments et la soumission qu'il présente. Ce format est
 // fixé par le framework : aucune consigne ne le demande. Seul `reader.ts` s'en sert, et lui seul interprète la revue.
 import { z } from "zod";
 
@@ -86,15 +86,16 @@ export type PresentedItem = PresentedFullItem | PresentedTrivialItem | Presented
 /** Ce qu'une review fait d'un élément : une demande dans son fil, un point refusé, une vérification échouée, un fil résolu, une case cochée, une vérification reportée. */
 export type Outcome = "requested" | "refused" | "failed" | "resolved" | "checked" | "postponed";
 
-/** La section d'une couche dans la soumission, telle qu'un message la montre. */
-export interface ShownLayerSection {
-  kind: "layerSection";
-  /** Le numéro de la pull request de la couche. */
-  layer: number;
+/** La soumission, telle qu'un message la montre. */
+export interface ShownSubmission {
+  kind: "submission";
+  /** La pull request que vise la review. */
+  pullRequest: { number: number; url: string };
+  /** `null` quand l'événement ne se lit pas. */
   proposedEvent: ReviewEvent | null;
   /** Le message de la review, qui sera posté. */
   body: string;
-  /** Combien d'éléments de la couche ont chaque issue. */
+  /** Combien d'éléments ont chaque issue. */
   outcomes: Record<Outcome, number>;
 }
 
@@ -102,7 +103,8 @@ export interface ShownLayerSection {
 export const isManualCheck = ({ key }: { key: string }) => key.startsWith("V");
 
 const ITEM_START = /^\s*(?:[-*+]\s+|#+\s+)?🔎️?\s*(?:\*\*)?([EV]\d+)(?!\d)/u;
-const LAYER_START = /^\s*📤️?\s*\*\*#(\d+)\*\*(?:\s*[-–—]\s*\*\*(.+?)\*\*)?/u;
+// 📤 **Soumission** - **événement** : [PR #n](lien). Sans lien en https, la ligne n'ouvre rien : le message reste ordinaire.
+const SUBMISSION_START = /^\s*📤️?\s*\*\*Soumission\*\*([^[]*):\s*\[[^\]]*#(\d+)\]\((https:\/\/[^\s)]+)\)/u;
 // - ↩ E4 · le reste. Sur une vérification manuelle, ✗ dit un échec.
 const OUTCOME_BY_MARK: Record<string, Outcome> = { "↩": "requested", "✓": "resolved", "☑": "checked", "✗": "refused", "⏸": "postponed" };
 const OUTCOME_LINE = /^\s*[-*+]\s+(↩|✓|☑|✗|⏸)\uFE0F?\s*(?:\*\*)?([EV])\d/u;
@@ -146,20 +148,17 @@ function readLines(text: string): MessageLine[] {
   });
 }
 
-/** Ce qu'un message de l'agent présente, dans l'ordre : ses éléments, et les couches de sa soumission. `otherText` est ce qu'il écrit hors d'eux. */
-export function splitAgentMessage(text: string): { parts: (PresentedItem | ShownLayerSection)[]; otherText: string } {
+/** Ce qu'un message de l'agent présente, dans l'ordre : ses éléments et sa soumission. `otherText` est ce qu'il écrit hors d'eux. */
+export function splitAgentMessage(text: string): { parts: (PresentedItem | ShownSubmission)[]; otherText: string } {
   const lines = readLines(text);
   const starts = lines.flatMap((line, index) =>
-    !line.quoted && (ITEM_START.test(line.text) || LAYER_START.test(line.text)) ? [index] : [],
+    !line.quoted && (ITEM_START.test(line.text) || SUBMISSION_START.test(line.text)) ? [index] : [],
   );
   const others = [lines.slice(0, starts[0])];
   const parts = starts.map((start, k) => {
     const following = lines.slice(start, starts[k + 1]);
     const key = ITEM_START.exec(lines[start]!.text)?.[1];
-    if (key === undefined) {
-      const next = starts[k + 1];
-      return readLayerSection(following, next !== undefined && LAYER_START.test(lines[next]!.text));
-    }
+    if (key === undefined) return readSubmission(following);
     const { item, lineCount } = readItem(key, following);
     others.push(following.slice(lineCount));
     return item;
@@ -167,10 +166,10 @@ export function splitAgentMessage(text: string): { parts: (PresentedItem | Shown
   return { parts, otherText: others.map(withoutOuterSeparators).filter((other) => other !== "").join("\n\n") };
 }
 
-/** La couche dont la section s'ouvre à la première de ces lignes ; `sectionFollows` : une autre section la suit. */
-function readLayerSection([header, ...lines]: MessageLine[], sectionFollows: boolean): ShownLayerSection {
-  const [, layer, eventName] = LAYER_START.exec(header!.text)!;
-  const outcomes: ShownLayerSection["outcomes"] = { requested: 0, refused: 0, failed: 0, resolved: 0, checked: 0, postponed: 0 };
+/** La soumission qui s'ouvre à la première de ces lignes. */
+function readSubmission([header, ...lines]: MessageLine[]): ShownSubmission {
+  const [, eventName, number, url] = SUBMISSION_START.exec(header!.text)!;
+  const outcomes: ShownSubmission["outcomes"] = { requested: 0, refused: 0, failed: 0, resolved: 0, checked: 0, postponed: 0 };
   const outcomeAt = lines.findIndex(({ text, quoted }) => !quoted && OUTCOME_LINE.test(text));
   for (const { text, quoted } of lines) {
     const [, mark, type] = (!quoted && OUTCOME_LINE.exec(text)) || [];
@@ -178,11 +177,11 @@ function readLayerSection([header, ...lines]: MessageLine[], sectionFollows: boo
   }
   const text = joinLines(outcomeAt === -1 ? lines : lines.slice(0, outcomeAt)).replace(/^\*\*Message\s*:?\*\*\s*:?\s*/, "");
   return {
-    kind: "layerSection",
-    layer: Number(layer),
-    proposedEvent: reviewEventSchema.options.find((event) => REVIEW_EVENT_NAMES[event].toLowerCase() === eventName?.trim().toLowerCase()) ?? null,
-    // Sans ligne d'élément ni section qui la suive, rien ne sépare le message de ce que l'agent écrit après la soumission.
-    body: outcomeAt === -1 && !sectionFollows ? text.split(/\n\s*\n/)[0]! : text.replace(/\n\s*---$/, ""),
+    kind: "submission",
+    pullRequest: { number: Number(number), url: url! },
+    proposedEvent: reviewEventSchema.options.find((event) => REVIEW_EVENT_NAMES[event].toLowerCase() === eventName!.replace(/^[\s*–—-]+|[\s*]+$/g, "").toLowerCase()) ?? null,
+    // Sans ligne d'élément, rien ne sépare le message de ce que l'agent écrit après la soumission.
+    body: outcomeAt === -1 ? text.split(/\n\s*\n/)[0]! : text,
     outcomes,
   };
 }

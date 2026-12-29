@@ -9,7 +9,7 @@ import { LabelledTextBlock, ReviewItems } from "./review-items";
 import { useSaves } from "./saves";
 import { useSaving, useSending, useSendingCount, whileSaving } from "./sending";
 import type { rpcContract } from "./server";
-import { SubmissionReviews } from "./submission";
+import { SubmissionReview } from "./submission";
 import { reportError, type Refetch } from "./thread-view";
 import { ValidatedTextField } from "./validated-text-field";
 import { Button } from "@/components/ui/button";
@@ -30,7 +30,7 @@ interface GuidedReviewProps {
 export function GuidedReview(props: GuidedReviewProps) {
   const { threadId, view, refetch, itemsClassName, footerClassName } = props;
   if (view.submission !== null)
-    return <SubmissionReviews key={threadId} {...{ threadId, refetch, footerClassName }} submission={view.submission} reviewsClassName={itemsClassName} />;
+    return <SubmissionReview key={threadId} {...{ threadId, refetch, footerClassName }} submission={view.submission} reviewClassName={itemsClassName} />;
   // La clé oublie l'élément ouvert à chaque thread.
   return <ThreadGuidedReview key={threadId} {...props} />;
 }

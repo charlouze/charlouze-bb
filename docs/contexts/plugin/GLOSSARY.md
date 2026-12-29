@@ -94,18 +94,9 @@ Le moment où l'agent signale qu'il ne reste aucune décision en discussion.
 _Code_: `finished`, « Grilling terminé » dans l'interface
 
 **Revue guidée** :
-La passe où l'humain juge avec l'agent les éléments d'une pile, puis fait poster une review par couche.
+La passe où l'humain juge avec l'agent les éléments d'une pull request, puis fait poster sa review.
 _Avoid_: walkthrough, débrief
 _Code_: `guidedReview`, « Revue » dans l'interface
-
-**Pile** :
-Une suite de pull requests, chacune basée sur la précédente, relues une par une et fusionnées ensemble.
-_Avoid_: stack
-_Code_: `stack`
-
-**Couche** :
-Une pull request de la pile.
-_Code_: `layer`
 
 **Élément** :
 Ce que la revue guidée soumet au verdict de l'humain : un point d'attention, une réponse à un commentaire ou une vérification manuelle.
@@ -165,16 +156,16 @@ Ce que l'agent écrit après un échange autre qu'une réouverture, montré sous
 _Code_: `agentReply`, « Réponse de l'agent » dans l'interface
 
 **Review** :
-Ce que GitHub reçoit de l'humain pour une couche : un message, des réponses et un événement. À ne pas confondre avec la revue guidée.
+Ce que GitHub reçoit de l'humain pour la pull request : un message, des commentaires et un événement. À ne pas confondre avec la revue guidée.
 _Avoid_: revue
-_Code_: `layerReview`, `postedReview` pour ce qui en est gardé une fois postée, « review » dans l'interface
+_Code_: `review`, `postedReview` pour ce qui en est gardé une fois postée, « review » dans l'interface
 
 **Événement** :
 Ce qu'une review déclare : commenter, demander des changements ou approuver.
 _Code_: `reviewEvent`, « Commenter », « Demander des changements » et « Approuver » dans l'interface
 
 **Soumission** :
-Les reviews à poster sur une pile, une par couche, montrées ensemble à l'humain avant qu'il ne les fasse poster.
+La review telle qu'elle est montrée à l'humain avant qu'il ne la fasse poster.
 _Avoid_: envoi
 _Code_: `submission`, « Soumission » dans l'interface
 

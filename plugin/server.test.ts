@@ -179,15 +179,15 @@ describe("revue guidée", () => {
     expect((await guidedReviewIn(harness)).sending.message).toBe("V1 : reportée : sans raison donnée");
   });
 
-  it("garde l'événement choisi pour chaque couche, et refuse un événement inconnu", async () => {
-    const shown = `${item("E1")}\n\n📤 **#1** - **Commenter**\n\n**Message** : Relu.\n\n📤 **#2** - **Commenter**\n\n**Message** : Relu.`;
+  it("garde l'événement choisi, et refuse un événement inconnu", async () => {
+    const shown = `${item("E1")}\n\n📤 **Soumission** - **Commenter** : [PR #1](https://github.com/r/pull/1)\n\n**Message** : Relu.`;
     const harness = await load({ rows: [agent(10, shown)], threads: inMemoryMetadata() });
-    const save = (layer: number, event: string) => harness.callRpc("saveReviewEvents", { threadId: "t", events: [{ layer, messageId: "10", event }] });
+    const save = (event: string) => harness.callRpc("saveReviewEvent", { threadId: "t", messageId: "10", event });
 
-    await expect(save(1, "dismiss")).rejects.toThrow();
-    await Promise.all([save(1, "requestChanges"), save(2, "approve")]);
+    await expect(save("dismiss")).rejects.toThrow();
+    await save("approve");
 
-    expect((await guidedReviewIn(harness)).submission!.sending.message).toBe("Poste les reviews : #1 Demander des changements · #2 Approuver");
+    expect((await guidedReviewIn(harness)).submission!.sending.message).toBe("Poste la review : Approuver");
   });
 
   it("dit si un message de verdicts attend dans la file", async () => {
@@ -201,9 +201,9 @@ describe("revue guidée", () => {
   });
 });
 
-describe("reviews postées", () => {
-  const shown = "🔎 **E1** - **Titre**\n\n**Enjeu** : x\n\n➡️ ok\n\n---\n\n📤 **#7** - **Commenter**\n\n**Message** : Relu.";
-  const posted: GithubReading = { kind: "read", account: "moi", reviews: [{ layer: 7, author: "moi", postedAt: 30, url: "u", event: "comment" }], notFoundLayers: [] };
+describe("review postée", () => {
+  const shown = "🔎 **E1** - **Titre**\n\n**Enjeu** : x\n\n➡️ ok\n\n---\n\n📤 **Soumission** - **Commenter** : [PR #7](https://github.com/r/pull/7)\n\n**Message** : Relu.";
+  const posted: GithubReading = { kind: "read", account: "moi", reviews: [{ author: "moi", postedAt: 30, url: "u", event: "comment" }] };
 
   /** Un thread qui a montré la soumission, dont l'entrée hôte répond par `readReviews`. */
   async function loaded(readReviews: () => Promise<GithubReading>, thread = {}, threads = {}) {
@@ -214,7 +214,7 @@ describe("reviews postées", () => {
     return { rows, harness, stop, submission };
   }
 
-  it.each(["thread.idle", "thread.failed"] as const)("se lisent sur la machine et dans le répertoire du thread à %s, une seule fois", async (event) => {
+  it.each(["thread.idle", "thread.failed"] as const)("se lit par le lien de la pull request, sur la machine du thread, à %s, une seule fois", async (event) => {
     const { rows, harness, stop, submission } = await loaded(async () => posted);
     await stop(event);
     expect(harness.experimental_hostRpcCalls).toEqual([]);
@@ -224,25 +224,25 @@ describe("reviews postées", () => {
     await stop(event);
 
     expect(harness.experimental_hostRpcCalls).toHaveLength(1);
-    expect(harness.experimental_hostRpcCalls[0]).toMatchObject({ method: "readReviews", input: { cwd: "/depot", layers: [7] }, hostId: "h" });
-    expect((await submission()).layerReviews[0]!.posting).toEqual({ kind: "posted", event: "comment", url: "u" });
+    expect(harness.experimental_hostRpcCalls[0]).toMatchObject({ method: "readReviews", input: { pullRequestUrl: "https://github.com/r/pull/7" }, hostId: "h" });
+    expect((await submission()).posting).toEqual({ kind: "posted", event: "comment", url: "u" });
     expect(harness.realtimeSignals.at(-1)).toEqual({ channel: VIEW_CHANGED, payload: { threadId: "t" } });
   });
 
-  it("sont en attente pendant la lecture", async () => {
+  it("est attendue pendant la lecture", async () => {
     let answer = (_: GithubReading) => {};
     const { rows, harness, stop, submission } = await loaded(() => new Promise((resolve) => (answer = resolve)));
     rows.push(human(20, "approuve") as never);
     const stopped = stop();
     while (harness.experimental_hostRpcCalls.length === 0) await new Promise((resolve) => setTimeout(resolve));
 
-    expect((await submission()).state).toEqual({ kind: "replying" });
+    expect((await submission()).posting).toEqual({ kind: "awaited", agentIs: "replying" });
     answer(posted);
     await stopped;
-    expect((await submission()).postedCount).toBe(1);
+    expect((await submission()).posting.kind).toBe("posted");
   });
 
-  it("se lisent l'une après l'autre quand l'agent s'arrête deux fois, et restent attendues jusqu'à la dernière", async () => {
+  it("se lit une fois après l'autre quand l'agent s'arrête deux fois, et reste attendue jusqu'à la dernière lecture", async () => {
     const answers: ((reading: GithubReading) => void)[] = [];
     const { rows, stop, submission } = await loaded(() => new Promise((resolve) => void answers.push(resolve)));
     const readingStarted = async (count: number) => {
@@ -253,34 +253,34 @@ describe("reviews postées", () => {
     await readingStarted(1);
     rows.push(human(40, "continue") as never);
     const second = stop();
-    answers[0]!({ kind: "read", account: "moi", reviews: [], notFoundLayers: [] });
+    answers[0]!({ kind: "read", account: "moi", reviews: [] });
     await first;
     await readingStarted(2);
 
-    expect((await submission()).state).toEqual({ kind: "replying" });
+    expect((await submission()).posting).toEqual({ kind: "awaited", agentIs: "replying" });
     answers[1]!(posted);
     await second;
-    expect(await submission()).toMatchObject({ postedCount: 1, lineHidden: false });
+    expect(await submission()).toMatchObject({ posting: { kind: "posted" }, lineHidden: false });
   });
 
-  it("préviennent l'app quand elles ne peuvent pas être notées, sans rien dire à poster", async () => {
+  it("prévient l'app quand elle ne peut pas être notée, sans se dire à poster", async () => {
     const { rows, harness, stop, submission } = await loaded(async () => posted, {}, { updatePluginMetadata: async () => Promise.reject(new Error("trop gros")) });
     rows.push(human(20, "approuve") as never);
     await stop();
 
     expect(harness.realtimeSignals).toHaveLength(2);
-    expect(await submission()).toMatchObject({ state: { kind: "unread", failure: "notRead" }, toPostCount: 0 });
+    expect(await submission()).toMatchObject({ posting: { kind: "unread", failure: "notRead" } });
   });
 
   it.each([
     ["l'hôte ne répond pas", {}],
     ["le thread n'a pas d'environnement", { environmentId: null }],
-  ])("ne se disent pas à poster quand %s", async (_, thread) => {
+  ])("ne se dit pas à poster quand %s", async (_, thread) => {
     const { rows, stop, submission } = await loaded(async () => Promise.reject(new Error("hors ligne")), thread);
     rows.push(human(20, "approuve") as never);
     await stop();
 
-    expect(await submission()).toMatchObject({ state: { kind: "unread", failure: "unknown" }, toPostCount: 0 });
+    expect(await submission()).toMatchObject({ posting: { kind: "unread", failure: "unknown" } });
   });
 });
 

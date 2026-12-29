@@ -1,6 +1,6 @@
 // Le serveur du plugin Charlouze : un adaptateur mince entre bb et ses deux lecteurs, celui du grilling et celui de la revue guidée.
 // Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne aux lecteurs, et stocke, sous
-// la forme que chaque lecteur lui rend, ce que l'app lui confie, la note de la fin du grilling et les reviews que l'entrée hôte lit.
+// la forme que chaque lecteur lui rend, ce que l'app lui confie, la note de la fin du grilling et la review que l'entrée hôte lit.
 // Il sert tout thread, quel que soit son provider, y injecte la consigne du grilling, et ne tient que deux règles, parce qu'elles
 // lisent le timeline et les événements de bb : quel message de l'agent est terminé, et quand GitHub se lit.
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
@@ -21,11 +21,11 @@ import {
   type GrillingView,
 } from "./grilling/reader";
 import {
-  layersToRead,
-  postedReviewsPatch,
+  postedReviewPatch,
+  pullRequestUrlToRead,
   readGuidedReview,
   reviewEventSchema,
-  reviewEventsPatch,
+  reviewEventPatch,
   unsentVerdictSchema,
   unsentVerdictsPatch,
   verdictTextKindSchema,
@@ -69,8 +69,6 @@ const threadInput = z.object({ threadId: z.string().min(1) }).strict();
 const questionInput = threadInput.extend({ seriesId: z.string().min(1), number: z.number().int().positive() }).strict();
 /** Un élément de la revue, et le message auquel répond ce qui s'enregistre. */
 const itemInput = z.object({ key: z.string().regex(/^[EV]\d+$/), messageId: z.string().min(1) });
-/** L'événement choisi pour une couche, et le message qui la montre. */
-const layerEventInput = z.object({ layer: z.number().int().positive(), messageId: z.string().min(1), event: reviewEventSchema }).strict();
 
 // Une vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
 const viewOutput = z.custom<GrillingView>(() => true);
@@ -86,7 +84,8 @@ export const rpcContract = defineRpcContract({
     output: z.null(),
   },
   saveVerdictText: { input: threadInput.extend({ ...itemInput.shape, kind: verdictTextKindSchema, text: z.string() }).strict(), output: z.null() },
-  saveReviewEvents: { input: threadInput.extend({ events: z.array(layerEventInput).min(1) }).strict(), output: z.null() },
+  /** L'événement choisi pour la review, et le message qui montre la soumission. */
+  saveReviewEvent: { input: threadInput.extend({ messageId: z.string().min(1), event: reviewEventSchema }).strict(), output: z.null() },
 });
 
 interface ConversationRow {
@@ -231,7 +230,7 @@ async function readInput(bb: BbPluginApi, threadId: string): Promise<GrillingInp
 
 export default async function plugin(bb: BbPluginApi) {
   const host = bb.hosts.experimental_client({ contract: hostContract });
-  /** La lecture des reviews en cours, par thread : l'agent vient de s'y arrêter. */
+  /** La lecture de GitHub en cours, par thread : l'agent vient de s'y arrêter. */
   const reviewReadings = new Map<string, Promise<void>>();
   const signal = (threadId: string) => bb.realtime.publish(VIEW_CHANGED, { threadId });
 
@@ -249,39 +248,38 @@ export default async function plugin(bb: BbPluginApi) {
     saveUnvalidatedText: ({ threadId, seriesId, number, text }) => patchMetadata(threadId, unvalidatedTextPatch(seriesId, number, text)),
     saveVerdicts: ({ threadId, verdicts }) => patchMetadata(threadId, unsentVerdictsPatch(verdicts)),
     saveVerdictText: ({ threadId, key, kind, messageId, text }) => patchMetadata(threadId, verdictTextPatch(key, kind, messageId, text)),
-    saveReviewEvents: ({ threadId, events }) => patchMetadata(threadId, reviewEventsPatch(events)),
+    saveReviewEvent: ({ threadId, messageId, event }) => patchMetadata(threadId, reviewEventPatch({ messageId, event })),
   });
 
   bb.agents.configure(() => ({ tools: [], skills: [], instructions: GRILLING_INSTRUCTIONS }));
 
-  /** Les reviews de ces couches, lues par `gh` sur la machine du thread et dans son répertoire ; un échec, d'où qu'il vienne, se dit. */
-  const readReviews = async (threadId: string, layers: number[]): Promise<GithubReading> => {
+  /** Les reviews de cette pull request, lues par `gh` sur la machine du thread ; un échec, d'où qu'il vienne, se dit. */
+  const readReviews = async (threadId: string, pullRequestUrl: string): Promise<GithubReading> => {
     try {
       const { environmentId } = await bb.sdk.threads.get({ threadId });
       if (environmentId === null) throw new Error("le thread n'a pas d'environnement");
-      const { hostId, path } = await bb.sdk.environments.get({ environmentId });
-      if (path === null) throw new Error("l'environnement du thread n'a pas de répertoire");
-      return await host.call("readReviews", { cwd: path, layers }, { hostId });
+      const { hostId } = await bb.sdk.environments.get({ environmentId });
+      return await host.call("readReviews", { pullRequestUrl }, { hostId });
     } catch (cause) {
       bb.log.warn(`Reviews illisibles : ${cause instanceof Error ? cause.message : String(cause)}`);
       return { kind: "failed", failure: "unknown" };
     }
   };
   const onThreadChange = ({ thread }: { thread: { id: string } }) => signal(thread.id);
-  /** Le lecteur dit quelles couches lire sur GitHub, et ce qu'il faut en garder. */
-  const notePostedReviews = async (threadId: string) => {
+  /** Le lecteur dit quelle pull request lire sur GitHub, et ce qu'il faut en garder. */
+  const notePostedReview = async (threadId: string) => {
     const input = await readThread(bb, threadId);
-    const layers = layersToRead(input);
-    if (layers !== null) await patchMetadata(threadId, postedReviewsPatch(input, await readReviews(threadId, layers)));
+    const pullRequestUrl = pullRequestUrlToRead(input);
+    if (pullRequestUrl !== null) await patchMetadata(threadId, postedReviewPatch(input, await readReviews(threadId, pullRequestUrl)));
   };
   // Une lecture attend la précédente du même thread, dont le résultat arriverait sinon après le sien. L'app est prévenue une fois
   // la lecture notée comme en cours, puis par ce qu'elle stocke ou par son échec.
   const onStop = ({ thread: { id } }: { thread: { id: string } }) => {
     const reading = (reviewReadings.get(id) ?? Promise.resolve()).then(async () => {
-      const failure = await notePostedReviews(id).then(() => null, String);
+      const failure = await notePostedReview(id).then(() => null, String);
       if (reviewReadings.get(id) === reading) reviewReadings.delete(id);
       if (failure === null) return;
-      bb.log.warn(`Reviews postées non notées : ${failure}`);
+      bb.log.warn(`Review postée non notée : ${failure}`);
       signal(id);
     });
     reviewReadings.set(id, reading);

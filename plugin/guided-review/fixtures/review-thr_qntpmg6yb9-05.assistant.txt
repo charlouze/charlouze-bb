@@ -8,72 +8,38 @@ Ce qu'elle n'a pas jugé :
 
 Vos verdicts : tous les éléments sont acceptés comme proposés, triviaux compris. Voici la soumission. Rien n'est encore posté.
 
-📤 **#222** - **Demander des changements**
+📤 **Soumission** - **Demander des changements** : [PR #222](https://github.com/charlouze/charlouze-skills/pull/222)
 
-**Message** : Relu. Il manque une phrase dans `CONTRIBUTING.md`, demandée dans le fil de la ligne `Git history`.
+**Message** : Relu. Il manque une phrase dans `CONTRIBUTING.md`, demandée dans le fil de la ligne `Git history`. J'accepte les autres points d'attention, et je demande d'appliquer les deux amendements d'ADR proposés dans leurs fils.
+
+Sur le point « `docs/agents/run.md` et `docs/agents/models.md` gardent d'anciens renvois » : corrige les deux renvois en reprenant les phrases des gabarits du plugin, sans toucher aux valeurs : `run.md` cite `stacked-delivery.md` et `layer.md`, `models.md` renvoie à `docs/agents/subagent-models.md`.
 
 - ↩ E1 · `skills/setup-charlouze-skills/claude-md-block.md:41-41` : « Ajoute dans `CONTRIBUTING.md`, à côté de la raison du libellé `Domain docs in change specs`, une phrase : la ligne `Git history` résume la politique au lieu de seulement renvoyer à son fichier, pour qu'aucune session ne réécrive une branche poussée sans l'avoir lu. »
 - ✓ E2 · résolu
-
-📤 **#223** - **Commenter**
-
-**Message** : Relu : j'accepte les trois points d'attention.
-
 - ✓ E3 · résolu
 - ✓ E4 · résolu
 - ✓ E5 · résolu
-
-📤 **#225** - **Commenter**
-
-**Message** : Relu : aucun point d'attention, rien à demander.
-
-📤 **#226** - **Commenter**
-
-**Message** : Relu : j'accepte les cinq points d'attention.
-
 - ✓ E6 · résolu
 - ✓ E7 · résolu
 - ✓ E8 · résolu
 - ✓ E9 · résolu
 - ✓ E10 · résolu
-
-📤 **#227** - **Commenter**
-
-**Message** : Relu : j'accepte les quatre points d'attention.
-
 - ✓ E11 · résolu
 - ✓ E12 · résolu
 - ✓ E13 · résolu
 - ✓ E14 · résolu
-
-📤 **#228** - **Commenter**
-
-**Message** : Relu : j'accepte les trois points d'attention.
-
 - ✓ E15 · résolu
 - ✓ E16 · résolu
 - ☑ E17 · cochée : 🤖 3/3 L'ADR 0004 dit encore que `domain-docs.md` complète `to-spec` et `to-tickets` : elle reste en retard sur les textes jusqu'à son amendement dans #220, comme le ticket le demande. Coût si #220 n'est pas livré : une ADR fausse sur ces deux lignes.
-
-📤 **#229** - **Demander des changements**
-
-**Message** : Relu. J'accepte les points d'attention, et je demande d'appliquer les deux amendements d'ADR proposés dans leurs fils.
-
 - ✓ E18 · résolu
 - ✓ E19 · résolu
 - ✓ E20 · résolu
 - ✓ E21 · résolu
 - ↩ E22 · `docs/adr/0004-completer-matt-par-consignes.md:12-12` : « D'accord avec l'amendement de l'ADR 0004 proposé ici, applique-le tel quel. »
 - ↩ E23 · `docs/adr/0011-bloc-du-plugin-ne-porte-que-des-lignes.md:13-13` : « D'accord avec l'amendement de l'ADR 0011 proposé ici, applique-le tel quel. »
-
-📤 **#230** - **Demander des changements**
-
-**Message** : Sur le point « `docs/agents/run.md` et `docs/agents/models.md` gardent d'anciens renvois » : corrige les deux renvois en reprenant les phrases des gabarits du plugin, sans toucher aux valeurs : `run.md` cite `stacked-delivery.md` et `layer.md`, `models.md` renvoie à `docs/agents/subagent-models.md`.
-
 - ✓ E24 · résolu
 - ✗ E25 · refusé : corriger les deux renvois, comme dans le message
 
-Les cinq couches sans demande (#223, #225, #226, #227, #228) peuvent passer en `Approuver` si vous le dites. Je conseille d'attendre : la phrase demandée dans #222 remontera par merge dans toutes les couches, donc après la reprise.
-
 Non vérifié : le contenu des huit remarques écartées, que seule la session de l'enchaînement connaît.
 
-Est-ce que je poste ces huit reviews sous votre nom, avec les événements indiqués : changements demandés sur #222, #229 et #230, commentaire sur #223, #225, #226, #227 et #228 ?
+Est-ce que je poste cette review sous votre nom, en demandant des changements ?
