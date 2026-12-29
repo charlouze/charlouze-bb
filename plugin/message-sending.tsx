@@ -1,5 +1,5 @@
 // L'envoi d'un message par le composer de bb, et ce qu'en dit la ligne au-dessus du composer : la série, les verdicts et le
-// message qui fait poster les reviews partent de la même façon.
+// message qui fait poster la review partent de la même façon.
 import type { ReactNode } from "react";
 import { useComposer } from "@get-bb/plugin-sdk/app";
 import { sendText } from "./composer";
@@ -10,8 +10,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * `status`, qui dit ce qui manque ou ce qui part, et le bouton `label`, actif quand `message` est prêt et enregistré, puis
- * `onSent` une fois le message accepté par bb. Un envoi refusé montre `failure` et propose de réessayer. `children` : un autre
- * geste, à côté du bouton ; sur un téléphone, les deux se partagent la largeur, à la place de `status`.
+ * `onSent` une fois le message accepté par bb. Un envoi refusé montre `failure` et propose de réessayer. Avec
+ * `wideOnPhone`, le bouton prend sur un téléphone toute la largeur, à la place de `status`.
  */
 export function MessageSending({
   threadId,
@@ -21,7 +21,7 @@ export function MessageSending({
   label,
   failure,
   onSent,
-  children,
+  wideOnPhone = false,
 }: {
   threadId: string;
   sendingId: string;
@@ -31,7 +31,7 @@ export function MessageSending({
   label: string;
   failure: string;
   onSent?: () => void;
-  children?: ReactNode;
+  wideOnPhone?: boolean;
 }) {
   const composer = useComposer();
   const sending = useSending(threadId, sendingId);
@@ -46,20 +46,20 @@ export function MessageSending({
       reportError(cause);
     }
   };
-  const paired = Boolean(children) && sending === null;
+  const wide = wideOnPhone && sending === null;
   return (
-    <div className={cn("flex shrink-0 items-center gap-2", paired && "max-md:[&>button]:flex-1")}>
+    <div className="flex shrink-0 items-center gap-2">
       {failed ? (
         <span role="alert" className="min-w-0 flex-1 text-xs text-destructive-text">
           {failure}
         </span>
       ) : (
-        <span className={cn("min-w-0 flex-1 text-xs text-muted-foreground", paired && "max-md:hidden")}>{sending !== "inProgress" && status}</span>
+        <span className={cn("min-w-0 flex-1 text-xs text-muted-foreground", wide && "max-md:hidden")}>{sending !== "inProgress" && status}</span>
       )}
-      {children}
       <Button
         type="button"
         size="sm"
+        className={cn(wide && "max-md:flex-1")}
         disabled={message === null || saving || sending === "inProgress"}
         onClick={() => message !== null && void send(message)}
       >

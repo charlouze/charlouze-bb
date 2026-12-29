@@ -4,9 +4,9 @@
 
 Le plugin met en lumière dans bb le flux que mène le framework : il le montre et facilite les réponses de l'humain, sans mener le flux lui-même. Il couvre le grilling et la revue guidée.
 
-Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR, la lecture de la pile, la préparation des vérifications manuelles et l'envoi des reviews. Le framework fonctionne sans le plugin comme dans Claude Code.
+Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR, la lecture de la pull request, la préparation des vérifications manuelles et l'envoi de la review. Le framework fonctionne sans le plugin comme dans Claude Code.
 
-Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread, le fichier d'état et, sur GitHub, les reviews que l'humain a fait poster, et ne parle à l'agent que par des messages ordinaires du thread.
+Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread, le fichier d'état et, sur GitHub, la review que l'humain a fait poster, et ne parle à l'agent que par des messages ordinaires du thread.
 
 ## Grilling
 
@@ -98,9 +98,13 @@ Le fichier d'état ne reprend ni les questions posées ni leurs réponses : le t
 
 ### Éléments
 
-Un élément est ce que l'agent présente au format de la revue guidée. Présenté en entier, il va de son en-tête `🔎 **E<n>** - **titre** : …`, ou `🔎 **V<n>** - **titre** : …` pour une vérification manuelle, à la fin de son verdict proposé `➡️ …`. Un élément trivial tient sur une ligne de liste, du même en-tête à la raison qui suit `➡️ ok :`. Un en-tête cité dans un bloc de code ne présente aucun élément.
+Un élément est ce que l'agent présente au format de la revue guidée. Présenté en entier, il va de son en-tête `🔎 **E<n>** - **titre**`, ou `🔎 **V<n>** - **titre**` pour une vérification manuelle, à la fin de son verdict proposé `➡️ …`. Un élément trivial tient sur une ligne de liste, du même en-tête à la raison qui suit `➡️ ok :`. Un en-tête cité dans un bloc de code ne présente aucun élément.
 
-Le premier élément d'un thread y ouvre la revue guidée, quelle que soit la façon dont elle a été lancée. Les messages de l'agent s'y lisent une fois terminés, comme ceux du grilling.
+Après le titre, l'en-tête donne ce que l'élément a parmi trois choses, après un deux-points et séparées par ` · ` : la mention `réponse à ton commentaire`, ses tickets en liens, puis le fichier et les lignes qu'il vise. Un ticket cité ailleurs dans l'élément n'est pas l'un des siens.
+
+Le premier élément ou la première soumission d'un thread y ouvre la revue guidée, quelle que soit la façon dont elle a été lancée. Les messages de l'agent s'y lisent une fois terminés, comme ceux du grilling.
+
+Un élément ou une soumission que l'agent présente après une soumission postée ouvre une nouvelle revue guidée, qui ne garde rien de la précédente.
 
 Un élément se lit même quand le reste du message ne se lit pas. Une mise en forme à l'intérieur de son titre ne le rend pas illisible.
 
@@ -110,7 +114,9 @@ La dernière présentation d'un élément remplace les précédentes. Un éléme
 
 Une note se montre sous la dernière ligne qu'elle commente quand l'extrait donne les numéros de ses lignes, et sous l'extrait sinon.
 
-Les éléments jugés sur le diff forment trois paquets : les demandes proposées, les « ok » proposés et les triviaux. Un élément sans verdict proposé rejoint les demandes proposées. Les vérifications manuelles forment une liste à part.
+Un élément montre ses tickets et, une fois ouvert, mène à chacun sur GitHub. Une réponse à un commentaire se montre comme telle.
+
+Les éléments jugés sur le diff forment trois paquets : les demandes proposées, les « ok » proposés et les triviaux. Un élément sans verdict proposé rejoint les demandes proposées, et une réponse à un commentaire le paquet de son verdict proposé. Les vérifications manuelles forment une liste à part.
 
 ### Verdicts
 
@@ -148,17 +154,19 @@ Un élément trivial ouvert montre son fichier, ses lignes et la raison de l'age
 
 ### Soumission
 
-La soumission réunit les sections `📤 **#<PR>** - **<événement>**` que montre l'agent, une par couche. Une couche montrée de nouveau remplace sa section précédente.
+La soumission est ce que montre l'agent à partir de la ligne `📤 **Soumission** - **<événement>** : [PR #<n>](<lien>)` : le message de la review, puis une ligne par élément. Une soumission montrée de nouveau remplace la précédente.
 
-L'humain choisit l'événement de chaque couche, « Commenter », « Demander des changements » ou « Approuver », à partir de celui que propose l'agent. Une couche dont la review porte une demande ou un échec ne peut pas être approuvée.
+Une soumission dont le lien vers la pull request ne se lit pas n'en est pas une : elle reste un message ordinaire du fil.
 
-Un seul geste passe à « Approuver » toutes les couches dont la review ne porte ni demande ni échec.
+Le plugin montre la pull request que vise la soumission, le message de la review, et le texte entier de chaque demande, point refusé compris, de chaque échec et de chaque report. Il ne fait que compter les points résolus et les cases cochées.
 
-L'événement choisi est conservé jusqu'à l'envoi. Il est perdu quand l'agent montre de nouveau la couche.
+L'humain choisit l'événement de la review, « Commenter », « Demander des changements » ou « Approuver », à partir de celui que propose l'agent. Une review qui porte une demande ou un échec ne peut pas être approuvée.
 
-L'humain fait poster toutes les couches pas encore postées par un seul message ordinaire, de la plus basse à la plus haute : `Poste les reviews : #<PR> <événement> · #<PR> <événement>`. Le plugin ne poste rien lui-même.
+L'événement choisi est conservé jusqu'à l'envoi. Il est perdu quand l'agent montre de nouveau la soumission.
 
-Une fois que l'agent a fini de répondre à un message de l'humain qui suit la soumission, le plugin montre pour chaque couche si sa review est postée, avec son événement et son lien. La review d'une couche est la première que le compte GitHub de l'humain y a postée depuis que l'agent a montré cette couche.
+L'humain fait poster la review par un seul message ordinaire, `Poste la review : <événement>`. `Poste la review`, écrit dans le composer avec ou sans événement, compte de même. Le plugin ne poste rien lui-même.
+
+Une fois que l'agent a fini de répondre à un message de l'humain qui suit la soumission, le plugin montre si la review est postée, avec son événement et son lien. C'est la première que le compte GitHub de l'humain a postée sur la pull request depuis que l'agent a montré la soumission.
 
 Une review postée garde l'événement et le lien montrés, même si GitHub la révoque ensuite. Une review déjà révoquée quand le plugin la lit se montre postée, avec son lien et sans événement.
 
@@ -166,13 +174,13 @@ Quand GitHub ne se lit pas, le plugin le dit et renvoie au thread.
 
 ### Emplacement et ligne de la revue
 
-L'humain juge les éléments et fait poster la soumission au-dessus du composer ou, quand le panneau couvre le thread, dans l'onglet Revue. L'onglet Revue n'existe que dans ce cas, à partir du premier élément.
+L'humain juge les éléments et fait poster la soumission au-dessus du composer ou, quand le panneau couvre le thread, dans l'onglet Revue. L'onglet Revue n'existe que dans ce cas, dès que la revue guidée est ouverte.
 
-Dès le premier élément, la ligne de la revue dit où elle en est : combien d'éléments qui attendent un verdict en ont un, envoyé ou non ; puis combien de reviews sont à poster ; puis combien sont postées. Elle mène à la revue.
+Dès que la revue guidée est ouverte, la ligne de la revue dit où elle en est : combien d'éléments qui attendent un verdict en ont un, envoyé ou non ; puis l'événement de la review à poster ; puis que la review est postée, et sous quel événement. Elle mène à la revue.
 
 Un nouvel élément ou une soumission n'ouvre rien de lui-même : l'humain choisit quand il y répond.
 
-Une fois toutes les reviews postées, la ligne de la revue disparaît au message suivant de l'humain. Un nouvel élément la fait revenir.
+Une fois la review postée, la ligne de la revue disparaît au message suivant de l'humain. Une nouvelle revue guidée la fait revenir.
 
 Quand le panneau couvre le thread, il se ferme une fois les verdicts envoyés depuis l'onglet Revue. Les autres envois le laissent ouvert.
 

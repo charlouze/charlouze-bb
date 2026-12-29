@@ -13,7 +13,7 @@
   },
   "bb": {
     "name": "Charlouze",
-    "description": "Met en lumière dans bb le flux du framework : le grilling, une question à la fois, et la revue guidée d'une pile, élément par élément.",
+    "description": "Met en lumière dans bb le flux du framework : le grilling, une question à la fois, et la revue guidée d'une pull request, élément par élément.",
     "branding": {
       "icon": "ListTodo"
     },

@@ -1,8 +1,8 @@
 // Le lecteur de la revue guidée : pur, sans rien de bb. Il lit les messages du thread, élément par élément, et rend la vue de
 // la revue, que l'app affiche sans rien recalculer. `format.ts` lit pour lui ce que l'agent présente.
-// Il décide aussi quelles couches lire sur GitHub, et quelle review est celle de chacune.
-// Il tient enfin la forme sous laquelle les verdicts non envoyés, le texte pas encore validé, les événements choisis et les
-// reviews postées sont stockés, et écrit le message des verdicts et celui qui fait poster les reviews là où il les relit.
+// Il décide aussi quelle pull request lire sur GitHub, et quelle review y est celle de la soumission.
+// Il tient enfin la forme sous laquelle les verdicts non envoyés, le texte pas encore validé, l'événement choisi et les
+// reviews postées sont stockés, et écrit le message des verdicts et celui qui fait poster la review là où il les relit.
 import { z } from "zod";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 import {
@@ -15,11 +15,11 @@ import {
   type PresentedTrivialItem,
   type PresentedUnreadableItem,
   type ReviewEvent,
-  type ShownLayerSection,
+  type ShownSubmission,
 } from "./format";
 
 export { isManualCheck, REVIEW_EVENT_NAMES, reviewEventSchema };
-export type { DiffLine, ExcerptRow, LabelledText, Note, NotePart, Outcome, ProposedVerdict, ReviewEvent } from "./format";
+export type { DiffLine, ExcerptRow, LabelledText, Note, NotePart, Outcome, ProposedVerdict, ReviewEvent, Ticket } from "./format";
 
 export interface GuidedReviewInput {
   messages: ThreadMessage[];
@@ -29,7 +29,7 @@ export interface GuidedReviewInput {
   agentWorking?: boolean;
   /** Le texte de chaque message qui attend dans la file de bb. */
   queuedMessages?: string[];
-  /** Vrai pendant que le serveur lit les reviews sur GitHub, une fois l'agent arrêté. */
+  /** Vrai pendant que le serveur lit la pull request sur GitHub, une fois l'agent arrêté. */
   readingReviews?: boolean;
 }
 
@@ -52,18 +52,17 @@ export type UnsentVerdict = z.infer<typeof unsentVerdictSchema>;
 export const verdictTextKindSchema = z.enum(["changeRequest", "failed", "postponed"]);
 export type VerdictTextKind = z.infer<typeof verdictTextKindSchema>;
 
-/** Pourquoi les reviews d'une couche ne se lisent pas : `gh` absent, `gh` non connecté, pas de réponse, pull request introuvable, ou tout autre échec. */
+/** Pourquoi les reviews de la pull request ne se lisent pas : `gh` absent, `gh` non connecté, pas de réponse, pull request introuvable, ou tout autre échec. */
 export const readFailureSchema = z.enum(["ghMissing", "notConnected", "noAnswer", "pullRequestNotFound", "unknown"]);
 export type ReadFailure = z.infer<typeof readFailureSchema>;
 
-/** Ce qu'une lecture de GitHub rend pour des couches : le compte connecté et les reviews qui y sont postées, par n'importe qui, ou l'échec. */
+/** Ce que rend une lecture de la pull request sur GitHub : le compte connecté et les reviews qui y sont postées, par n'importe qui, ou l'échec. */
 export const githubReadingSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("read"),
     account: z.string(),
     reviews: z.array(
       z.object({
-        layer: z.number(),
         /** `null` quand le compte n'existe plus. */
         author: z.string().nullable(),
         /** En millisecondes Unix, comme l'heure d'un message. */
@@ -73,8 +72,6 @@ export const githubReadingSchema = z.discriminatedUnion("kind", [
         event: z.union([reviewEventSchema, z.literal("dismissed")]),
       }),
     ),
-    /** Les couches dont la pull request est introuvable. */
-    notFoundLayers: z.array(z.number()),
   }),
   z.object({ kind: z.literal("failed"), failure: readFailureSchema }),
 ]);
@@ -170,58 +167,49 @@ export interface VerdictSending {
   queued: boolean;
 }
 
+/** Ce que fait l'agent tant que la review est attendue. */
+export type AwaitedKind = "posting" | "replying";
+
 /**
- * Où en est la review d'une couche : à poster ; attendue, tant que l'agent répond à un message de l'humain qui suit sa section ;
- * illisible sur GitHub, ou pas lue depuis ce message (`notRead`) ; ou postée, sans événement quand elle était déjà révoquée à la lecture.
+ * Où en est la review : à poster ; attendue, tant que l'agent la poste (`posting`, sur le message qui la fait poster) ou répond à
+ * un autre message de l'humain qui suit la soumission (`replying`) ; d'état inconnu, quand GitHub ne se lit pas ou n'est pas lu
+ * depuis ce message (`notRead`) ; ou postée, sans événement quand elle était déjà révoquée à la lecture.
  */
-export type Posting = { kind: "toPost" } | { kind: "awaited" } | { kind: "unread"; failure: ReadFailure | "notRead" } | ({ kind: "posted" } & PostedReview);
+export type Posting =
+  | { kind: "toPost" }
+  | { kind: "awaited"; agentIs: AwaitedKind }
+  | { kind: "unread"; failure: ReadFailure | "notRead" }
+  | ({ kind: "posted" } & PostedReview);
 
 export interface PostedReview {
   event: ReviewEvent | null;
   url: string;
 }
 
-/** La review d'une couche, telle que l'agent la montre avant de la poster. */
-export interface LayerReview extends Pick<ShownLayerSection, "layer" | "body" | "outcomes"> {
-  /** Le message de l'agent qui montre la couche, à enregistrer avec l'événement choisi. */
+/** La review, telle que l'agent la montre avant de la poster, puis postée. */
+export interface Submission extends Pick<ShownSubmission, "pullRequest" | "body" | "outcomes" | "resolvedCount" | "checkedCount"> {
+  /** Le message de l'agent qui la montre, à enregistrer avec l'événement choisi. */
   messageId: string;
   /** L'événement choisi par l'humain ou, à défaut, celui que propose l'agent. */
   event: ReviewEvent;
   /** Faux quand la review porte une demande ou un échec. */
   approvable: boolean;
-  /** Vrai quand le geste qui approuve toutes les couches approuvables changerait celle-ci. */
-  approvableTogether: boolean;
   posting: Posting;
-}
-
-/** Ce que fait l'agent tant que des reviews sont attendues. */
-export type AwaitedKind = "posting" | "replying";
-
-/**
- * Où en est la soumission entière, que chaque surface met en texte. Tant que des reviews sont attendues, l'agent les poste
- * (`posting`, sur le message qui les fait poster) ou répond à un autre message (`replying`) ; ensuite, l'état d'au moins une
- * couche est inconnu, ou toutes sont lues : aucune postée, une partie, ou toutes.
- */
-export type SubmissionState =
-  | { kind: AwaitedKind | "toPost" | "partlyPosted" | "posted" }
-  | { kind: "unread"; failure: ReadFailure | "notRead" };
-
-/** Les reviews de la pile, postées ou non, de la couche la plus basse à la plus haute. */
-export interface Submission {
-  layerReviews: LayerReview[];
-  toPostCount: number;
-  postedCount: number;
-  state: SubmissionState;
-  /** Vrai quand toutes les reviews sont postées et que l'humain a écrit depuis : la ligne de la revue n'a plus rien à dire. */
+  /** Vrai quand la review est postée et que l'humain a écrit depuis : la ligne de la revue n'a plus rien à dire. */
   lineHidden: boolean;
-  /** L'envoi du message qui fait poster celles qui restent, suivi comme celui des verdicts ; sans message quand aucune n'est à poster, et tant qu'une autre reste à lire. `sendingId` change aussi quand l'agent montre une couche de nouveau. */
+  /** L'envoi du message qui la fait poster, suivi comme celui des verdicts ; sans message quand elle n'est pas à poster. `sendingId` change aussi quand l'agent la montre de nouveau. */
   sending: Pick<VerdictSending, "sendingId" | "message" | "canArrive" | "queued">;
 }
 
+/**
+ * Où en est la revue guidée : pas ouverte, tant que l'agent n'a ni présenté d'élément ni montré de soumission ; au jugement, tant
+ * qu'un élément y est ouvert ; puis à la soumission, même une fois sa review postée.
+ */
+export type GuidedReviewStage = { kind: "notOpened" } | { kind: "judging"; reviewLine: ReviewLine } | { kind: "submission"; submission: Submission };
+
 /** La vue de la revue guidée d'un thread. Chaque liste suit l'ordre où l'agent a présenté ses éléments pour la première fois. */
 export interface GuidedReviewView {
-  /** Combien d'éléments l'agent a présentés dans le thread, clos ou non. */
-  itemCount: number;
+  stage: GuidedReviewStage;
   /** Les demandes proposées, et les éléments sans verdict proposé. */
   proposedChangeRequests: (FullItem | UnreadableItem)[];
   proposedOks: FullItem[];
@@ -229,10 +217,6 @@ export interface GuidedReviewView {
   adoptableOks: FullItem[];
   trivialItems: TrivialItem[];
   manualChecks: (FullItem | UnreadableItem)[];
-  /** `null` avant le premier élément, et quand une soumission a clos tous les éléments : la ligne dit alors où en est `submission`. */
-  reviewLine: ReviewLine | null;
-  /** `null` tant qu'un élément est ouvert au jugement, et quand l'agent n'a montré aucune couche. */
-  submission: Submission | null;
   /** L'élément à ouvrir quand l'humain ouvre la revue : le premier, demande proposée puis vérification manuelle, qui attend un verdict. */
   firstOpened: string | null;
   sending: VerdictSending;
@@ -274,7 +258,7 @@ export function readGuidedReview({
   const threadHistories = readHistories(messages, stored);
   const histories = [...threadHistories.histories.values()];
   const activity = { agentWorking, queuedMessages, readingReviews };
-  const items = histories.map((history) => reviewItemOf(history, stored, activity));
+  const items = histories.map((history) => reviewItemOf(history, threadHistories, stored, activity));
   const trivialItems = items.filter((item) => item.kind === "trivial");
   const nonTrivialItems = items.filter((item) => item.kind !== "trivial");
   const manualChecks = nonTrivialItems.filter(isManualCheck);
@@ -295,26 +279,28 @@ export function readGuidedReview({
   const acceptable = unjudgedTrivials.filter(({ reopened }) => !reopened);
   const reopenedTrivialCount = unjudgedTrivials.length - acceptable.length;
   const lines = composeVerdictLines(unsent, acceptable);
+  const reviewLine = {
+    verdictCount: expected.length - missingCount,
+    expectedCount: expected.length,
+    trivialCount: notOnHold.length - expected.length,
+    onHoldCount: open.length - notOnHold.length,
+  };
+  const { submission } = threadHistories;
   return {
-    itemCount: items.length,
+    stage:
+      open.length > 0
+        ? { kind: "judging", reviewLine }
+        : submission !== null
+          ? { kind: "submission", submission: submissionOf(submission, threadHistories, stored, activity) }
+          : { kind: "notOpened" },
     proposedChangeRequests,
     proposedOks,
     adoptableOks: proposedOks.filter(isMissingVerdict),
     trivialItems,
     manualChecks,
-    reviewLine:
-      open.length === 0
-        ? null
-        : {
-            verdictCount: expected.length - missingCount,
-            expectedCount: expected.length,
-            trivialCount: notOnHold.length - expected.length,
-            onHoldCount: open.length - notOnHold.length,
-          },
-    submission: items.length === 0 || open.length > 0 || threadHistories.layerSections.length === 0 ? null : submissionOf(threadHistories, stored, activity),
     firstOpened: [...proposedChangeRequests, ...manualChecks].find(isMissingVerdict)?.key ?? null,
     sending: {
-      sendingId: `verdicts-after/${threadHistories.lastVerdictMessageId}`,
+      sendingId: `verdicts-after/${threadHistories.lastVerdictMessageId ?? threadHistories.openingMessageId}`,
       message: missingCount > 0 || reopenedTrivialCount > 0 || lines.length === 0 ? null : lines.join("\n"),
       missingCount,
       reopenedTrivialCount,
@@ -330,7 +316,12 @@ export function readGuidedReview({
 type ThreadActivity = Required<Pick<GuidedReviewInput, "agentWorking" | "queuedMessages" | "readingReviews">>;
 
 /** L'élément tel que la vue le montre ; `readGuidedReview` y ajoute celui que son verdict ouvre, qui dépend des autres. */
-function reviewItemOf(history: ItemHistory, stored: StoredValues, { agentWorking, queuedMessages }: ThreadActivity): ReviewItem {
+function reviewItemOf(
+  history: ItemHistory,
+  { openingMessageId }: Histories,
+  stored: StoredValues,
+  { agentWorking, queuedMessages }: ThreadActivity,
+): ReviewItem {
   const { presented, sentVerdict, closedBySubmission, accepted, verdictMessageIds, verdictTextMessageId, lastExchangeMessageId, agentReply } = history;
   const queuedKeysIn = (pattern: RegExp) => queuedMessages.flatMap((text) => keysIn(text, pattern));
   const queuedReopening = queuedKeysIn(REOPENING_LINE).includes(presented.key);
@@ -344,7 +335,7 @@ function reviewItemOf(history: ItemHistory, stored: StoredValues, { agentWorking
     if (!possible) return null;
     const message = EXCHANGE_MESSAGES[kind](presented.key);
     const queued = queuedMessages.some((text) => text.split("\n").some((line) => line === message || line.startsWith(`${message} `)));
-    return { message, sendingId: `${kind}/${presented.key}/after/${lastExchangeMessageId}`, canArrive: agentWorking || queued, queued };
+    return { message, sendingId: `${kind}/${presented.key}/after/${lastExchangeMessageId ?? openingMessageId}`, canArrive: agentWorking || queued, queued };
   };
   return {
     ...(presented.kind === "trivial" ? { ...presented, reopened } : presented),
@@ -369,30 +360,39 @@ function reviewItemOf(history: ItemHistory, stored: StoredValues, { agentWorking
   };
 }
 
-/** Les reviews de la pile, une fois tous les éléments clos. */
+/** La soumission, une fois tous les éléments clos. */
 function submissionOf(
-  { layerSections, lastSubmissionMessageId, lastPostingMessageId, lastHumanMessageId }: Histories,
+  shown: LastSubmission,
+  { lastPostingMessageId, lastHumanMessageId }: Histories,
   stored: StoredValues,
   { agentWorking, queuedMessages, readingReviews }: ThreadActivity,
 ): Submission {
+  const { messageId, pullRequest, body, outcomes, resolvedCount, checkedCount, proposedEvent } = shown;
   const reading = storedReading(stored);
   /** La lecture de GitHub qui a suivi le dernier message de l'humain. */
   const lastReading = reading?.messageId === lastHumanMessageId ? reading : null;
-  const layerReviews = layerSections.map((section) => layerReviewOf(section, stored, postingOf(section, stored, lastReading, agentWorking || readingReviews)));
-  const toPost = layerReviews.filter(({ posting }) => posting.kind === "toPost");
-  const postedCount = layerReviews.filter(({ posting }) => posting.kind === "posted").length;
-  // Une couche encore à lire est peut-être à poster aussi : rien ne part sans elle. Une lecture qui a échoué, elle, ne retient pas les autres.
-  const readingAwaited = layerReviews.some(({ posting }) => posting.kind === "awaited" || (posting.kind === "unread" && posting.failure === "notRead"));
+  const agentIs = lastPostingMessageId === lastHumanMessageId ? "posting" : "replying";
+  const posting = postingOf(shown, stored, lastReading, agentWorking || readingReviews ? agentIs : null);
+  // L'agent ne demande des changements que pour une demande ou un échec : il y en a, même si aucune ligne ne se lit ainsi.
+  const approvable = proposedEvent !== "requestChanges" && outcomes.every(({ kind }) => kind === "postponed");
+  // Un événement qui ne se lit pas vaut une demande de changements dès que la review porte une demande ou un échec.
+  const wanted = storedEvent(stored, shown) ?? proposedEvent ?? (approvable ? "comment" : "requestChanges");
+  const event = wanted === "approve" && !approvable ? "requestChanges" : wanted;
   const postingQueued = queuedMessages.some((text) => POSTING_LINE.test(text));
   return {
-    layerReviews,
-    toPostCount: toPost.length,
-    postedCount,
-    state: submissionStateOf(layerReviews, lastPostingMessageId === lastHumanMessageId ? "posting" : "replying"),
-    lineHidden: postedCount === layerReviews.length && lastReading === null,
+    messageId,
+    pullRequest,
+    body,
+    outcomes,
+    resolvedCount,
+    checkedCount,
+    event,
+    approvable,
+    posting,
+    lineHidden: posting.kind === "posted" && lastReading === null,
     sending: {
-      sendingId: `reviews-after/${lastPostingMessageId}/${lastSubmissionMessageId}`,
-      message: toPost.length === 0 || readingAwaited ? null : composePostingMessage(toPost),
+      sendingId: `review-after/${lastPostingMessageId}/${messageId}`,
+      message: posting.kind === "toPost" ? composePostingMessage(event) : null,
       canArrive: agentWorking || postingQueued,
       queued: postingQueued,
     },
@@ -405,90 +405,116 @@ const isMissingVerdict = ({ judged, onHold, unsentVerdict }: ReviewItem) => !jud
 const composeVerdictLines = (unsent: ReviewItem[], acceptable: TrivialItem[]): string[] =>
   unsent.length > 0 ? unsent.map(({ key, unsentVerdict }) => `${key} : ${unsentVerdict!.text}`) : acceptable.map(({ key }) => `${key} : oui`);
 
-/** La section d'une couche dans la soumission, et le message qui la montre. */
-type LayerSection = Omit<ShownLayerSection, "kind"> & {
+/** La soumission, et le message qui la montre. */
+type LastSubmission = Omit<ShownSubmission, "kind"> & {
   messageId: string;
   shownAt: number;
   /** Vrai quand un message de l'humain la suit : l'agent a pu poster la review. */
   followed: boolean;
 };
 
-interface Histories {
+/** Ce que le thread dit de la revue guidée en cours : une nouvelle revue repart de `newGuidedReview`, sans rien en garder. */
+interface GuidedReviewHistory {
+  /**
+   * Le message qui ouvre la revue guidée en cours, `null` pour la première du thread : tant qu'aucun verdict n'y est envoyé, ou
+   * aucun échange sur l'élément, l'identifiant de leur envoi en part, pour ne pas reprendre celui de la précédente.
+   */
+  openingMessageId: string | null;
   histories: Map<string, ItemHistory>;
   lastVerdictMessageId: string | null;
-  /** Les couches de la soumission, à la place où l'agent les a montrées d'abord ; aucune une fois qu'un élément suit une soumission toute postée. */
-  layerSections: LayerSection[];
-  /** Le dernier message de l'agent qui montre une couche. */
-  lastSubmissionMessageId: string | null;
+  /** La dernière soumission que montre la revue en cours. */
+  submission: LastSubmission | null;
+  /** Les éléments sur lesquels porte le dernier message de l'humain, et ce que l'agent a écrit depuis, hors éléments. */
+  keysAwaitingReply: string[];
+  replies: string[];
+}
+
+const newGuidedReview = (openingMessageId: string | null): GuidedReviewHistory => ({
+  openingMessageId,
+  histories: new Map(),
+  lastVerdictMessageId: null,
+  submission: null,
+  keysAwaitingReply: [],
+  replies: [],
+});
+
+interface Histories extends GuidedReviewHistory {
+  // Ceux du thread, qu'une nouvelle revue garde : la lecture de GitHub et l'envoi d'une review se rapportent à eux.
   lastPostingMessageId: string | null;
   lastHumanMessageId: string | null;
 }
 
-/**
- * Chaque élément et chaque couche du thread : la dernière présentation remplace les précédentes. Présenté de nouveau autrement
- * qu'en trivial, un élément perd son verdict envoyé : il en attend un autre. Présenté de nouveau, il n'est plus en suspens.
- */
+/** La dernière revue du thread : chacun de ses éléments et sa soumission. */
 function readHistories(messages: ThreadMessage[], stored: StoredValues): Histories {
-  const histories = new Map<string, ItemHistory>();
-  const layerSections = new Map<number, LayerSection>();
-  let lastVerdictMessageId: string | null = null;
-  let lastSubmissionMessageId: string | null = null;
+  let guidedReview = newGuidedReview(null);
   let lastPostingMessageId: string | null = null;
   let lastHumanMessageId: string | null = null;
-  /** Les éléments sur lesquels porte le dernier message de l'humain, et ce que l'agent a écrit depuis, hors éléments. */
-  let keysAwaitingReply: string[] = [];
-  let replies: string[] = [];
-  for (const { id, author, text, startedAt } of messages) {
-    if (author === "human") {
-      keysAwaitingReply = readExchanges(id, text, histories);
-      replies = [];
-      if (readVerdicts(id, text, histories)) lastVerdictMessageId = id;
-      if (POSTING_LINE.test(text)) lastPostingMessageId = id;
-      lastHumanMessageId = id;
-      for (const section of layerSections.values()) section.followed = true;
+  for (const message of messages) {
+    if (message.author === "agent") {
+      guidedReview = readAgentMessage(message, guidedReview, stored);
       continue;
     }
-    const { parts, otherText } = splitAgentMessage(text);
-    for (const part of parts) {
-      if (part.kind === "layerSection") {
-        const { kind: _, ...section } = part;
-        layerSections.set(section.layer, { ...section, messageId: id, shownAt: startedAt, followed: false });
-        lastSubmissionMessageId = id;
-        for (const history of histories.values()) Object.assign(history, { closedBySubmission: true, verdictMessageIds: [], verdictTextMessageId: null, reopened: false, agentReply: null });
-        continue;
-      }
-      // Une autre revue commence : ses reviews ne se mêlent pas à celles de la précédente.
-      if ([...layerSections.values()].every((section) => storedPostedReview(stored, section) !== null)) layerSections.clear();
-      const previous = histories.get(part.key);
-      const unchanged = previous !== undefined && proposalOf(previous.presented) === proposalOf(part);
-      histories.set(part.key, {
-        presented: part,
-        sentVerdict: part.kind === "trivial" ? (previous?.sentVerdict ?? null) : null,
-        onHold: false,
-        closedBySubmission: false,
-        verdictMessageIds: [...(unchanged ? previous.verdictMessageIds : []), id],
-        verdictTextMessageId: previous?.verdictTextMessageId ?? id,
-        accepted: false,
-        reopened: part.kind === "trivial" && (previous?.reopened ?? false),
-        lastExchangeMessageId: previous?.lastExchangeMessageId ?? null,
-        agentReply: previous?.agentReply ?? null,
-      });
-    }
-    if (otherText !== "") {
-      replies.push(otherText);
-      for (const key of keysAwaitingReply) histories.get(key)!.agentReply = replies.join("\n\n");
-    }
-    // Les messages qui suivent parlent de la soumission, plus de l'échange.
-    if (parts.some(({ kind }) => kind === "layerSection")) keysAwaitingReply = [];
+    readHumanMessage(message, guidedReview);
+    if (POSTING_LINE.test(message.text)) lastPostingMessageId = message.id;
+    lastHumanMessageId = message.id;
   }
-  return {
-    histories,
-    lastVerdictMessageId,
-    layerSections: [...layerSections.values()],
-    lastSubmissionMessageId,
-    lastPostingMessageId,
-    lastHumanMessageId,
-  };
+  return { ...guidedReview, lastPostingMessageId, lastHumanMessageId };
+}
+
+function readHumanMessage({ id, text }: ThreadMessage, guidedReview: GuidedReviewHistory) {
+  guidedReview.keysAwaitingReply = readExchanges(id, text, guidedReview.histories);
+  guidedReview.replies = [];
+  if (readVerdicts(id, text, guidedReview.histories)) guidedReview.lastVerdictMessageId = id;
+  if (guidedReview.submission !== null) guidedReview.submission.followed = true;
+}
+
+/**
+ * Note ce que l'agent présente, et rend la revue en cours : la même, ou une nouvelle, qu'ouvre ce qu'il présente après une
+ * soumission dont la review est connue comme postée.
+ */
+function readAgentMessage({ id, text, startedAt }: ThreadMessage, guidedReview: GuidedReviewHistory, stored: StoredValues): GuidedReviewHistory {
+  const { parts, otherText } = splitAgentMessage(text);
+  let current = guidedReview;
+  for (const part of parts) {
+    if (current.submission !== null && storedPostedReview(stored, current.submission) !== null) current = newGuidedReview(id);
+    if (part.kind === "submission") showSubmission(current, id, startedAt, part);
+    else presentItem(current.histories, id, part);
+  }
+  if (otherText !== "") {
+    current.replies.push(otherText);
+    for (const key of current.keysAwaitingReply) current.histories.get(key)!.agentReply = current.replies.join("\n\n");
+  }
+  // Les messages qui suivent parlent de la soumission, plus de l'échange.
+  if (parts.some(({ kind }) => kind === "submission")) current.keysAwaitingReply = [];
+  return current;
+}
+
+/** La soumission remplace la précédente et clôt tous les éléments présentés jusque-là. */
+function showSubmission(guidedReview: GuidedReviewHistory, messageId: string, shownAt: number, { kind: _, ...shown }: ShownSubmission) {
+  guidedReview.submission = { ...shown, messageId, shownAt, followed: false };
+  for (const history of guidedReview.histories.values())
+    Object.assign(history, { closedBySubmission: true, verdictMessageIds: [], verdictTextMessageId: null, reopened: false, agentReply: null });
+}
+
+/**
+ * La dernière présentation d'un élément remplace les précédentes, et il n'est plus en suspens. Présenté de nouveau autrement qu'en
+ * trivial, il perd son verdict envoyé : il en attend un autre.
+ */
+function presentItem(histories: Map<string, ItemHistory>, messageId: string, presented: PresentedItem) {
+  const previous = histories.get(presented.key);
+  const unchanged = previous !== undefined && proposalOf(previous.presented) === proposalOf(presented);
+  histories.set(presented.key, {
+    presented,
+    sentVerdict: presented.kind === "trivial" ? (previous?.sentVerdict ?? null) : null,
+    onHold: false,
+    closedBySubmission: false,
+    verdictMessageIds: [...(unchanged ? previous.verdictMessageIds : []), messageId],
+    verdictTextMessageId: previous?.verdictTextMessageId ?? messageId,
+    accepted: false,
+    reopened: presented.kind === "trivial" && (previous?.reopened ?? false),
+    lastExchangeMessageId: previous?.lastExchangeMessageId ?? null,
+    agentReply: previous?.agentReply ?? null,
+  });
 }
 
 /** Le verdict proposé, à comparer à celui d'une autre présentation du même élément. */
@@ -562,96 +588,75 @@ export const unsentVerdictsPatch = (given: { key: string; messageId: string; ver
 export const verdictTextPatch = (key: string, kind: VerdictTextKind, messageId: string, text: string): MetadataPatch =>
   text === "" ? { remove: [verdictTextKey(key, kind)] } : { set: { [verdictTextKey(key, kind)]: { messageId, text } } };
 
-/** Donne à chaque couche l'événement que l'humain choisit ; le message qui la montre dit s'il vaut encore. */
-export const reviewEventsPatch = (chosen: { layer: number; messageId: string; event: ReviewEvent }[]): MetadataPatch => ({
-  set: Object.fromEntries(chosen.map(({ layer, messageId, event }) => [reviewEventKey(layer), { messageId, event }])),
-});
-const reviewEventKey = (layer: number) => `reviewEvent/${layer}`;
+/** Garde l'événement que l'humain choisit ; le message qui montre la soumission dit s'il vaut encore. */
+export const reviewEventPatch = (chosen: { messageId: string; event: ReviewEvent }): MetadataPatch => ({ set: { [REVIEW_EVENT_KEY]: chosen } });
+const REVIEW_EVENT_KEY = "reviewEvent";
 const storedEventSchema = z.object({ messageId: z.string(), event: reviewEventSchema });
 
-// Une clé par section : une review postée ne vaut que pour la section à laquelle elle répond, et reste quand la couche est
-// montrée de nouveau. La dernière lecture dit à quel message de l'humain l'agent répondait, et quelles couches ne se sont pas lues.
-const postedReviewKey = ({ layer, messageId }: LayerSection) => `postedReview/${layer}/${messageId}`;
+// Une clé par soumission, jamais remplacée : le thread entier se relit à chaque fois, et une revue finie doit le rester quand la
+// suivante a sa propre review. La dernière lecture dit à quel message de l'humain l'agent répondait, et si elle a échoué.
+const postedReviewKey = ({ messageId }: LastSubmission) => `postedReview/${messageId}`;
 const storedPostedReviewSchema = z.object({ event: reviewEventSchema.nullable(), url: z.string() });
-const READING_KEY = "reviewsReading";
-const storedReadingSchema = z.object({ messageId: z.string(), failures: z.record(z.string(), readFailureSchema) });
+const READING_KEY = "reviewReading";
+const storedReadingSchema = z.object({ messageId: z.string(), failure: readFailureSchema.nullable() });
 
 type StoredValues = Record<string, unknown>;
 const storedValues = (metadata: unknown): StoredValues => z.record(z.string(), z.unknown()).safeParse(metadata).data ?? {};
 const storedReading = (stored: StoredValues) => storedReadingSchema.safeParse(stored[READING_KEY]).data;
 
-const storedPostedReview = (stored: StoredValues, section: LayerSection): PostedReview | null =>
-  storedPostedReviewSchema.safeParse(stored[postedReviewKey(section)]).data ?? null;
+const storedPostedReview = (stored: StoredValues, submission: LastSubmission): PostedReview | null =>
+  storedPostedReviewSchema.safeParse(stored[postedReviewKey(submission)]).data ?? null;
 
-/** `lastReading` : la lecture qui a suivi le dernier message de l'humain. `awaited` : elle viendra, l'agent répond encore ou elle a lieu. */
-function postingOf(section: LayerSection, stored: StoredValues, lastReading: ReturnType<typeof storedReading> | null, awaited: boolean): Posting {
-  const posted = storedPostedReview(stored, section);
+function storedEvent(stored: StoredValues, { messageId }: LastSubmission): ReviewEvent | null {
+  const { data } = storedEventSchema.safeParse(stored[REVIEW_EVENT_KEY]);
+  return data?.messageId === messageId ? data.event : null;
+}
+
+/** `lastReading` : la lecture qui a suivi le dernier message de l'humain. `agentIs` : ce que fait l'agent tant qu'elle viendra encore, sinon `null`. */
+function postingOf(
+  submission: LastSubmission,
+  stored: StoredValues,
+  lastReading: ReturnType<typeof storedReading> | null,
+  agentIs: AwaitedKind | null,
+): Posting {
+  const posted = storedPostedReview(stored, submission);
   if (posted !== null) return { kind: "posted", ...posted };
-  if (!section.followed) return { kind: "toPost" };
+  if (!submission.followed) return { kind: "toPost" };
   // Sans lecture, la review est peut-être postée : la dire à poster la ferait poster deux fois.
-  if (!lastReading) return awaited ? { kind: "awaited" } : { kind: "unread", failure: "notRead" };
-  const failure = lastReading.failures[section.layer];
-  return failure === undefined ? { kind: "toPost" } : { kind: "unread", failure };
+  if (!lastReading) return agentIs === null ? { kind: "unread", failure: "notRead" } : { kind: "awaited", agentIs };
+  return lastReading.failure === null ? { kind: "toPost" } : { kind: "unread", failure: lastReading.failure };
 }
 
-/** Les couches dont la review a pu être postée sans que le plugin l'ait lue. */
-function sectionsToRead({ messages, metadata }: GuidedReviewInput) {
+/** La soumission dont la review a pu être postée sans que le plugin l'ait lue, et le dernier message de l'humain. */
+function submissionToRead({ messages, metadata }: GuidedReviewInput) {
   const stored = storedValues(metadata);
-  const { histories, layerSections, lastHumanMessageId } = readHistories(messages, stored);
-  const sections = histories.size === 0 ? [] : layerSections.filter((section) => section.followed && storedPostedReview(stored, section) === null);
-  return { sections, lastHumanMessageId };
+  const { submission, lastHumanMessageId } = readHistories(messages, stored);
+  if (submission === null || !submission.followed || storedPostedReview(stored, submission) !== null) return null;
+  return { submission, lastHumanMessageId: lastHumanMessageId! };
 }
 
-/** Les couches à lire sur GitHub quand l'agent s'arrête, ou `null` quand il n'y a rien à lire. */
-export function layersToRead(input: GuidedReviewInput): number[] | null {
-  const { sections } = sectionsToRead(input);
-  return sections.length === 0 ? null : sections.map(({ layer }) => layer);
+/** Le lien de la pull request à lire sur GitHub quand l'agent s'arrête, ou `null` quand il n'y a rien à lire. */
+export const pullRequestUrlToRead = (input: GuidedReviewInput): string | null => submissionToRead(input)?.submission.pullRequest.url ?? null;
+
+/** Ce qu'il faut stocker de la lecture de `pullRequestUrlToRead(input)` : son échec, ou la review, la première que le compte de l'humain a postée depuis que l'agent a montré la soumission. */
+export function postedReviewPatch(input: GuidedReviewInput, reading: GithubReading): MetadataPatch {
+  const toRead = submissionToRead(input);
+  if (toRead === null) return {};
+  const { submission, lastHumanMessageId } = toRead;
+  const readingValue = { messageId: lastHumanMessageId, failure: reading.kind === "failed" ? reading.failure : null };
+  const [first] =
+    reading.kind === "failed"
+      ? []
+      : reading.reviews
+          .filter(({ author, postedAt }) => author === reading.account && postedAt >= submission.shownAt)
+          .sort((a, b) => a.postedAt - b.postedAt);
+  const posted = first === undefined ? {} : { [postedReviewKey(submission)]: { event: first.event === "dismissed" ? null : first.event, url: first.url } };
+  return { set: { ...posted, [READING_KEY]: readingValue } };
 }
 
-/** Ce qu'il faut stocker de la lecture de `layersToRead(input)` : la review de chaque couche, la première que le compte de l'humain y a postée depuis que l'agent l'a montrée, et les couches qui ne se lisent pas. */
-export function postedReviewsPatch(input: GuidedReviewInput, reading: GithubReading): MetadataPatch {
-  const { sections, lastHumanMessageId } = sectionsToRead(input);
-  const failureOf = (layer: number): ReadFailure | null =>
-    reading.kind === "failed" ? reading.failure : reading.notFoundLayers.includes(layer) ? "pullRequestNotFound" : null;
-  const failures = sections.flatMap(({ layer }) => {
-    const failure = failureOf(layer);
-    return failure === null ? [] : [[layer, failure]];
-  });
-  const posted = sections.flatMap((section) => {
-    const { layer, shownAt } = section;
-    if (reading.kind === "failed") return [];
-    const [first] = reading.reviews
-      .filter((review) => review.layer === layer && review.author === reading.account && review.postedAt >= shownAt)
-      .sort((a, b) => a.postedAt - b.postedAt);
-    return first === undefined ? [] : [[postedReviewKey(section), { event: first.event === "dismissed" ? null : first.event, url: first.url }]];
-  });
-  return { set: { ...Object.fromEntries(posted), [READING_KEY]: { messageId: lastHumanMessageId!, failures: Object.fromEntries(failures) } } };
-}
-
-function layerReviewOf({ proposedEvent, shownAt: _, followed: __, ...section }: LayerSection, stored: StoredValues, posting: Posting): LayerReview {
-  const { requested, refused, failed } = section.outcomes;
-  // L'agent ne demande des changements que pour une demande ou un échec : il y en a, même si aucune ligne ne se lit ainsi.
-  const approvable = proposedEvent !== "requestChanges" && requested + refused + failed === 0;
-  const { data } = storedEventSchema.safeParse(stored[reviewEventKey(section.layer)]);
-  const wanted = data?.messageId === section.messageId ? data.event : proposedEvent;
-  const event = approvable ? (wanted ?? "comment") : wanted === "comment" ? "comment" : "requestChanges";
-  return { ...section, event, approvable, approvableTogether: posting.kind === "toPost" && approvable && event !== "approve", posting };
-}
-
-/** `awaitedAs` : ce que fait l'agent si des reviews sont attendues. */
-function submissionStateOf(layerReviews: LayerReview[], awaitedAs: AwaitedKind): SubmissionState {
-  const postings = layerReviews.map(({ posting }) => posting);
-  if (postings.some(({ kind }) => kind === "awaited")) return { kind: awaitedAs };
-  const unread = postings.find((posting) => posting.kind === "unread");
-  if (unread !== undefined) return { kind: "unread", failure: unread.failure };
-  if (postings.every(({ kind }) => kind === "posted")) return { kind: "posted" };
-  return { kind: postings.some(({ kind }) => kind === "posted") ? "partlyPosted" : "toPost" };
-}
-
-const composePostingMessage = (layerReviews: LayerReview[]) =>
-  `Poste les reviews : ${layerReviews.map(({ layer, event }) => `#${layer} ${REVIEW_EVENT_NAMES[event]}`).join(" · ")}`;
-/** La ligne par laquelle l'humain fait poster les reviews, qu'elle vienne du plugin ou du composer. */
-const POSTING_LINE = /^\s*Poste les reviews\s*:.*#\d/im;
+const composePostingMessage = (event: ReviewEvent) => `Poste la review : ${REVIEW_EVENT_NAMES[event]}`;
+/** La ligne par laquelle l'humain fait poster la review, avec ou sans événement, qu'elle vienne du plugin ou du composer. */
+const POSTING_LINE = new RegExp(`^\\s*Poste la review(?:\\s*:\\s*(?:${Object.values(REVIEW_EVENT_NAMES).join("|")}))?[\\s.!]*$`, "im");
 
 const storedVerdictSchema = z.object({ messageId: z.string(), verdict: unsentVerdictSchema });
 const storedTextSchema = z.object({ messageId: z.string(), text: z.string() });

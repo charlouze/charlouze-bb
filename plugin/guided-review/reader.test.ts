@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 import {
   composeExchange,
-  layersToRead,
-  postedReviewsPatch,
+  postedReviewPatch,
+  pullRequestUrlToRead,
   readGuidedReview,
-  reviewEventsPatch,
+  reviewEventPatch,
   unsentVerdictsPatch,
   verdictTextPatch,
   type FullItem,
@@ -33,19 +33,24 @@ const lists = (view: GuidedReviewView) => ({
   checks: keys(view.manualChecks),
 });
 
+const reviewLineIn = ({ stage }: GuidedReviewView) => (stage.kind === "judging" ? stage.reviewLine : null);
+const submissionIn = ({ stage }: GuidedReviewView) => (stage.kind === "submission" ? stage.submission : null);
+
 /** Un élément présenté en entier, au format du framework. */
 const full = (key: string, { verdict = "ok", body = "", title = "Titre" } = {}) =>
-  `🔎 **${key}** - **${title}** : point ancré · #222 · \`src/a.ts:41-41\`\n\n${body}\n\n**Enjeu** : l'enjeu.\n\n**Avis** : l'avis.\n\n➡️ ${verdict}`;
-const trivial = (key: string) => `- 🔎 **${key}** - **Titre** : point ancré · #222 · \`src/a.ts:1-2\` ➡️ ok : rien à trancher.`;
+  `🔎 **${key}** - **${title}** : [#214](https://github.com/r/issues/214) · \`src/a.ts:41-41\`\n\n${body}\n\n**Enjeu** : l'enjeu.\n\n**Avis** : l'avis.\n\n➡️ ${verdict}`;
+const trivial = (key: string) => `- 🔎 **${key}** - **Titre** : [#214](https://github.com/r/issues/214) · \`src/a.ts:1-2\` ➡️ ok : rien à trancher.`;
 const separated = (...items: string[]) => items.join("\n\n---\n\n");
-const submission = "📤 **#222** - **Commenter**\n\n**Message** : Relu.\n\n- ✓ E1 · résolu";
+const submission = "📤 **Soumission** - **Commenter** : [PR #222](https://github.com/r/pull/222)\n\n**Message** : Relu.\n\n- ✓ E1 · résolu";
 /** L'extrait d'un élément, une ligne par ligne : son numéro, son signe et son texte, ou le nom des lignes d'une note. */
 const excerptOf = (body: string) =>
   (read(["agent", full("E1", { body })]).proposedOks[0] as FullItem).excerpt.map((row) =>
     row.row === "note" ? `note ${row.lines}` : `${row.number ?? ""}${{ added: "+", removed: "-", context: " " }[row.kind]}${row.text}`,
   );
 
-// thr_qntpmg6yb9 : la pile charlouze/charlouze-skills#222 → #230, de la lecture aux reviews postées.
+// thr_qntpmg6yb9 : la revue de charlouze/charlouze-skills#222 → #230, de la lecture à la review postée. Elle est convertie à la main au
+// nouveau format : le texte de ses éléments est réel, pas leur en-tête, où une réponse à un commentaire et un élément sans ticket sont
+// inventés, ni la soumission, qui réunit sur #222 les reviews d'alors.
 const realGuidedReview = (
   [
     ["human", "01.human"],
@@ -58,6 +63,8 @@ const realGuidedReview = (
   ] as const
 ).map(([author, name]) => [author, fixture(`review-thr_qntpmg6yb9-${name}.txt`)] as ["agent" | "human", string]);
 
+const realTicket = (number: number) => ({ number, url: `https://github.com/charlouze/charlouze-skills/issues/${number}` });
+
 describe("une vraie revue", () => {
   const view = read(...realGuidedReview.slice(0, 2));
 
@@ -69,7 +76,7 @@ describe("une vraie revue", () => {
       checks: [],
     });
     expect(view.proposedChangeRequests.map(({ kind }) => kind)).toEqual(["full", "full", "full", "full"]);
-    expect(view.reviewLine).toEqual({ verdictCount: 0, expectedCount: 10, trivialCount: 15, onHoldCount: 0 });
+    expect(reviewLineIn(view)).toEqual({ verdictCount: 0, expectedCount: 10, trivialCount: 15, onHoldCount: 0 });
     expect(view.firstOpened).toBe("E1");
   });
 
@@ -78,7 +85,8 @@ describe("une vraie revue", () => {
 
     expect(e22).toMatchObject({
       title: "ADR 0004 : la ligne code-review nomme le mauvais fichier",
-      layer: 229,
+      tickets: [219, 220].map(realTicket),
+      commentReply: false,
       location: "docs/adr/0004-completer-matt-par-consignes.md:12-12",
       proposedVerdict: { kind: "changeRequest", text: "« D'accord avec l'amendement de l'ADR 0004 proposé ici, applique-le tel quel. »" },
     });
@@ -91,7 +99,7 @@ describe("une vraie revue", () => {
   it("lit un point libre, sans extrait, dont l'enjeu tient en deux paragraphes", () => {
     const e25 = view.proposedChangeRequests[3] as FullItem;
 
-    expect(e25).toMatchObject({ layer: 230, location: null, excerpt: [] });
+    expect(e25).toMatchObject({ tickets: [realTicket(221)], commentReply: true, location: null, excerpt: [] });
     expect(e25.texts[0]!.text).toMatch(/^🤖 2\/2 [^]*\n\nCes renvois ne se corrigeront/);
     expect(e25.proposedVerdict.text).not.toContain("À vous");
   });
@@ -99,17 +107,17 @@ describe("une vraie revue", () => {
   it("lit la raison et le fichier d'un trivial", () => {
     expect(view.trivialItems[0]).toMatchObject({
       title: "Test jamais rouge sur Grids et Run",
-      layer: 222,
+      tickets: [realTicket(214)],
       location: "skills/setup-charlouze-skills/scripts/classify-instructions.bats:1010-1022",
       reason: "il fixe un comportement déjà en place, demandé par la spec #213.",
     });
   });
 
   it("est close par la soumission, même quand l'humain a jugé en texte libre", () => {
-    expect(read(...realGuidedReview.slice(0, 4)).reviewLine).toEqual({ verdictCount: 0, expectedCount: 10, trivialCount: 15, onHoldCount: 0 });
+    expect(reviewLineIn(read(...realGuidedReview.slice(0, 4)))).toEqual({ verdictCount: 0, expectedCount: 10, trivialCount: 15, onHoldCount: 0 });
 
     const closed = read(...realGuidedReview);
-    expect(closed.reviewLine).toBeNull();
+    expect(reviewLineIn(closed)).toBeNull();
     expect(closed.firstOpened).toBeNull();
     expect(closed.proposedChangeRequests[0]).toMatchObject({ judged: true, sentVerdict: null });
   });
@@ -121,7 +129,7 @@ it("lit une revue avec des vérifications manuelles, à part", () => {
   expect(lists(view)).toEqual({ changeRequests: [], oks: ["E1"], trivials: [], checks: ["V1", "V2", "V3"] });
   expect(view.manualChecks[0]).toMatchObject({
     title: "L'onglet se ferme après l'envoi",
-    layer: 98,
+    tickets: [{ number: 98, url: "https://github.com/charlouze/charlouze-bb/issues/98" }],
     texts: ["Environnement", "À faire", "À regarder", "Enjeu", "Avis"].map((label) => ({ label })),
   });
   expect((view.manualChecks as FullItem[]).map(({ proposedVerdict }) => proposedVerdict)).toEqual([
@@ -130,38 +138,43 @@ it("lit une revue avec des vérifications manuelles, à part", () => {
     { kind: "ok", text: "sans objet, #101 remplace ce comportement" },
   ]);
   expect((view.manualChecks[1] as FullItem).texts[1]!.text).toBe("1. Tape une réponse sans la valider.\n2. Recharge la page.");
-  expect(view.reviewLine).toEqual({ verdictCount: 1, expectedCount: 4, trivialCount: 0, onHoldCount: 0 });
+  expect(reviewLineIn(view)).toEqual({ verdictCount: 1, expectedCount: 4, trivialCount: 0, onHoldCount: 0 });
   expect(view.firstOpened).toBe("V1");
 });
 
 describe("découpage", () => {
+  it("n'est pas ouverte tant que l'agent n'y présente rien, et l'est dès le premier élément", () => {
+    expect(read(["agent", "Je lis."]).stage).toEqual({ kind: "notOpened" });
+    expect(read(["agent", full("E1")]).stage.kind).toBe("judging");
+  });
+
   it("n'a ni ligne ni élément tant que l'agent n'en présente pas", () => {
-    const view = read(["agent", "Je lis la pile. L'élément 🔎 **E1** viendra."], ["human", full("E1")]);
+    const view = read(["agent", "Je lis la pull request. L'élément 🔎 **E1** viendra."], ["human", full("E1")]);
 
     expect(lists(view)).toEqual({ changeRequests: [], oks: [], trivials: [], checks: [] });
-    expect(view.reviewLine).toBeNull();
+    expect(reviewLineIn(view)).toBeNull();
   });
 
   it("ne coupe ni ne présente rien dans un bloc de code", () => {
-    const body = "```diff\n+avant\n---\n+➡️ ok\n 🔎 **E9** - **Cité** : point libre · #1\n📤 **#1** - **Commenter**\n+après\n```";
+    const body = "```diff\n+avant\n---\n+➡️ ok\n 🔎 **E9** - **Cité**\n📤 **Soumission** - **Commenter** : [PR #1](https://github.com/r/pull/1)\n+après\n```";
     const quoted = `\`\`\`markdown\n${full("E8")}\n\`\`\``;
     const view = read(["agent", separated(full("E1", { body }), quoted, full("E2"))]);
 
     expect(lists(view).oks).toEqual(["E1", "E2"]);
     expect(view.proposedOks[0]!.excerpt).toHaveLength(6);
-    expect(view.reviewLine?.expectedCount).toBe(2);
+    expect(reviewLineIn(view)?.expectedCount).toBe(2);
   });
 
   it("montre en texte brut, parmi les demandes proposées, un élément dont seul le numéro se lit", () => {
     const view = read([
       "agent",
-      separated(full("E1"), "🔎 **E2** sans titre\n\nMais avec du **texte**.", "🔎 **E3** - **Sans verdict** : point libre · #1\n\n**Enjeu** : x", "- 🔎 **E4** - **Coupé** : point\n\nAutre texte.", full("E5")),
+      separated(full("E1"), "🔎 **E2** sans titre\n\nMais avec du **texte**.", "🔎 **E3** - **Sans verdict**\n\n**Enjeu** : x", "- 🔎 **E4** - **Coupé** : point\n\nAutre texte.", full("E5")),
     ]);
 
     expect(lists(view)).toEqual({ changeRequests: ["E2", "E3", "E4"], oks: ["E1", "E5"], trivials: [], checks: [] });
     expect(view.proposedChangeRequests[0]).toMatchObject({ kind: "unreadable", text: "🔎 **E2** sans titre\n\nMais avec du **texte**." });
     expect(view.proposedChangeRequests[2]).toMatchObject({ text: "- 🔎 **E4** - **Coupé** : point" });
-    expect(view.reviewLine).toEqual({ verdictCount: 0, expectedCount: 5, trivialCount: 0, onHoldCount: 0 });
+    expect(reviewLineIn(view)).toEqual({ verdictCount: 0, expectedCount: 5, trivialCount: 0, onHoldCount: 0 });
   });
 
   it("ne perd pas les éléments qui suivent un bloc de code jamais fermé", () => {
@@ -191,6 +204,16 @@ describe("découpage", () => {
     expect(read(["agent", full("E1", { title })]).proposedOks[0]!.title).toBe(shown);
   });
 
+  it("lit jusqu'à son dernier gras un titre qui contient un gras suivi de deux-points et un lien de ticket", () => {
+    const header = "🔎 **E1** - **La règle **Manual checks** : gardée par [#9](https://github.com/r/issues/9)** : [#12](https://github.com/r/issues/12) · `a.ts:1-2`";
+
+    expect(read(["agent", `${header}\n\n**Enjeu** : x\n\n➡️ ok`]).proposedOks[0]).toMatchObject({
+      title: "La règle Manual checks : gardée par [#9](https://github.com/r/issues/9)",
+      tickets: [{ number: 12, url: "https://github.com/r/issues/12" }],
+      location: "a.ts:1-2",
+    });
+  });
+
   it("garde, sans étiquette, un texte que le format ne prévoit pas", () => {
     const { texts } = read(["agent", full("E1", { body: "Une remarque hors format." })]).proposedOks[0]!;
 
@@ -201,6 +224,44 @@ describe("découpage", () => {
     expect(read(["agent", full("E1", { verdict: "À discuter" })]).proposedChangeRequests[0]).toMatchObject({
       proposedVerdict: { kind: "changeRequest", text: "À discuter" },
     });
+  });
+});
+
+describe("en-tête", () => {
+  const ticket = (number: number) => ({ number, url: `https://github.com/r/issues/${number}` });
+  const link = (number: number) => `[#${number}](${ticket(number).url})`;
+
+  it.each([
+    ["", { tickets: [], commentReply: false, location: null }],
+    [` : ${link(14)} · \`src/a.ts:10-18\``, { tickets: [ticket(14)], commentReply: false, location: "src/a.ts:10-18" }],
+    [` : ${link(12)} ${link(14)}`, { tickets: [ticket(12), ticket(14)], commentReply: false, location: null }],
+    [" : `src/a.ts:10-18`", { tickets: [], commentReply: false, location: "src/a.ts:10-18" }],
+    [" : réponse à ton commentaire", { tickets: [], commentReply: true, location: null }],
+    [` : réponse à ton commentaire · ${link(12)} ${link(14)} · \`src/a.ts:30-34\``, { tickets: [ticket(12), ticket(14)], commentReply: true, location: "src/a.ts:30-34" }],
+  ])("lit « %s » après le titre d'un élément entier, d'un trivial et d'une vérification manuelle", (rest, expected) => {
+    const view = read(["agent", `- 🔎 **E1** - **Titre**${rest} ➡️ ok : rien.\n\n🔎 **E2** - **Titre**${rest}\n\n**Enjeu** : x\n\n➡️ ok\n\n---\n\n🔎 **V1** - **Titre**${rest}\n\n➡️ ok si x`]);
+
+    expect(view.trivialItems).toMatchObject([{ key: "E1", kind: "trivial", title: "Titre", reason: "rien.", ...expected }]);
+    expect(view.proposedOks).toMatchObject([{ key: "E2", kind: "full", title: "Titre", ...expected }]);
+    expect(view.manualChecks).toMatchObject([{ key: "V1", kind: "full", title: "Titre", ...expected }]);
+  });
+
+  it("ne compte pas parmi les tickets de l'élément celui que cite son titre, un de ses textes ou la raison d'un trivial", () => {
+    const view = read(["agent", `- 🔎 **E1** - **Titre** : ${link(12)} ➡️ ok : suit ${link(99)}.\n\n🔎 **E2** - **Suit ${link(98)}** : ${link(12)}\n\n**Enjeu** : ${link(99)}\n\n➡️ ok`]);
+
+    expect(view.trivialItems[0]).toMatchObject({ tickets: [ticket(12)] });
+    expect(view.proposedOks[0]).toMatchObject({ tickets: [ticket(12)] });
+  });
+
+  it.each(["http://github.com/r/issues/14", "javascript:alert(1)"])("garde le numéro d'un ticket sans son lien « %s », qui n'est pas en https", (url) => {
+    expect(read(["agent", `- 🔎 **E1** - **Titre** : [#14](${url}) ➡️ ok : rien.`]).trivialItems[0]).toMatchObject({ tickets: [{ number: 14, url: null }] });
+  });
+
+  it("range une réponse à un commentaire dans le paquet de son verdict proposé", () => {
+    const commentReply = (key: string, verdict: string) => `🔎 **${key}** - **Titre** : réponse à ton commentaire\n\n➡️ ${verdict}`;
+    const view = read(["agent", separated(commentReply("E1", "ok"), commentReply("E2", "Demander : « x »"))]);
+
+    expect(lists(view)).toEqual({ changeRequests: ["E2"], oks: ["E1"], trivials: [], checks: [] });
   });
 });
 
@@ -240,7 +301,7 @@ describe("présentations répétées", () => {
       { key: "E1", title: "Nouveau titre", judged: false, sentVerdict: null },
       { key: "E2", judged: true },
     ]);
-    expect(view.reviewLine).toMatchObject({ verdictCount: 1, expectedCount: 2 });
+    expect(reviewLineIn(view)).toMatchObject({ verdictCount: 1, expectedCount: 2 });
   });
 
   it("sort des triviaux un trivial présenté en entier", () => {
@@ -277,12 +338,12 @@ describe("verdicts du composer", () => {
 
     expect(held.proposedChangeRequests).toMatchObject([{ key: "E1", onHold: true, judged: false, sentVerdict: null }]);
     expect(held.manualChecks).toMatchObject([{ key: "V1", onHold: true, judged: false, sentVerdict: null }, { key: "V2", onHold: false, judged: true }]);
-    expect(held.reviewLine).toEqual({ verdictCount: 1, expectedCount: 2, trivialCount: 0, onHoldCount: 2 });
+    expect(reviewLineIn(held)).toEqual({ verdictCount: 1, expectedCount: 2, trivialCount: 0, onHoldCount: 2 });
     expect(held.firstOpened).toBeNull();
 
     const presentedAgain = read(...messages, ["agent", full("V1", { verdict: "ok si ça marche" })]);
     expect(presentedAgain.manualChecks[0]).toMatchObject({ key: "V1", onHold: false, judged: false });
-    expect(presentedAgain.reviewLine).toMatchObject({ verdictCount: 1, expectedCount: 3, onHoldCount: 1 });
+    expect(reviewLineIn(presentedAgain)).toMatchObject({ verdictCount: 1, expectedCount: 3, onHoldCount: 1 });
     expect(presentedAgain.firstOpened).toBe("V1");
 
     expect(read(...messages, ["human", "E1 : ok"]).proposedChangeRequests).toMatchObject([{ key: "E1", onHold: false, judged: true }]);
@@ -292,27 +353,27 @@ describe("verdicts du composer", () => {
     const view = read(["agent", trivial("E1")], ["human", "E1 : en suspens"]);
 
     expect(view.trivialItems).toMatchObject([{ key: "E1", onHold: true, judged: false }]);
-    expect(view.reviewLine).toEqual({ verdictCount: 0, expectedCount: 0, trivialCount: 0, onHoldCount: 1 });
+    expect(reviewLineIn(view)).toEqual({ verdictCount: 0, expectedCount: 0, trivialCount: 0, onHoldCount: 1 });
   });
 
   it("garde en suspens un élément que clôt une soumission", () => {
     const view = read(["agent", presented], ["human", "E1 : en suspens"], ["agent", submission]);
 
     expect(view.proposedChangeRequests).toMatchObject([{ key: "E1", onHold: true, sentVerdict: null }]);
-    expect(view.reviewLine).toBeNull();
+    expect(reviewLineIn(view)).toBeNull();
   });
 
   it("ne compte pas un verdict écrit avant la présentation, ni celui d'un trivial", () => {
     const view = read(["human", "E1 : ok"], ["agent", `${trivial("E3")}\n\n${full("E1")}`], ["human", "E3 : oui"]);
 
-    expect(view.reviewLine).toEqual({ verdictCount: 0, expectedCount: 1, trivialCount: 1, onHoldCount: 0 });
+    expect(reviewLineIn(view)).toEqual({ verdictCount: 0, expectedCount: 1, trivialCount: 1, onHoldCount: 0 });
   });
 });
 
 it("revient avec l'élément présenté après une soumission, et ne compte que lui", () => {
   const view = read(["agent", separated(full("E1"), full("E2"), submission, full("E3"))]);
 
-  expect(view.reviewLine).toEqual({ verdictCount: 0, expectedCount: 1, trivialCount: 0, onHoldCount: 0 });
+  expect(reviewLineIn(view)).toEqual({ verdictCount: 0, expectedCount: 1, trivialCount: 0, onHoldCount: 0 });
   expect(view.proposedOks.map(({ judged }) => judged)).toEqual([true, true, false]);
 });
 
@@ -404,14 +465,14 @@ describe("message des verdicts", () => {
     const review = reviewOf(["agent", presented]);
     review.judge({ E1: adopted, E2: adopted });
     expect(review.view().sending).toMatchObject({ message: null, missingCount: 3 });
-    expect(review.view().reviewLine).toMatchObject({ verdictCount: 2, expectedCount: 5 });
+    expect(reviewLineIn(review.view())).toMatchObject({ verdictCount: 2, expectedCount: 5 });
 
     review.say(["human", "E3 : ok\nE4 : non, laisse"]);
     expect(review.view().sending).toMatchObject({ message: null, missingCount: 1 });
     review.judge({ E5: adopted });
 
     expect(review.view().sending.message).toBe("E1 : oui\nE2 : oui\nE5 : oui");
-    expect(review.view().reviewLine).toMatchObject({ verdictCount: 5, expectedCount: 5 });
+    expect(reviewLineIn(review.view())).toMatchObject({ verdictCount: 5, expectedCount: 5 });
   });
 
   it("attend aussi le verdict d'une vérification manuelle, qui part avec les autres", () => {
@@ -461,7 +522,7 @@ describe("élément en suspens et envoi", () => {
     review.judge({ E2: adopted });
 
     expect(review.view().sending).toMatchObject({ message: "E2 : oui", missingCount: 0, unsentCount: 1 });
-    expect(review.view().reviewLine).toEqual({ verdictCount: 1, expectedCount: 1, trivialCount: 0, onHoldCount: 2 });
+    expect(reviewLineIn(review.view())).toEqual({ verdictCount: 1, expectedCount: 1, trivialCount: 0, onHoldCount: 2 });
   });
 
   it("attend de nouveau un verdict quand l'agent le présente de nouveau", () => {
@@ -478,7 +539,7 @@ describe("élément en suspens et envoi", () => {
 
     expect(itemIn(review.view(), "E1")).toMatchObject({ onHold: false, judged: false, unsentVerdict: { kind: "ok" } });
     expect(review.view().sending.message).toBe("E1 : ok\nE2 : oui");
-    expect(review.view().reviewLine).toEqual({ verdictCount: 2, expectedCount: 2, trivialCount: 0, onHoldCount: 1 });
+    expect(reviewLineIn(review.view())).toEqual({ verdictCount: 2, expectedCount: 2, trivialCount: 0, onHoldCount: 1 });
 
     review.say(["human", "E1 : en suspens"]);
     expect(itemIn(review.view(), "E1")).toMatchObject({ onHold: true, unsentVerdict: null });
@@ -754,312 +815,456 @@ it("ouvre après une demande jugée la suivante sans verdict, puis la première 
 });
 
 describe("soumission", () => {
-  /** La section d'une couche, au format du framework. */
-  const section = (layer: number, event = "Commenter", ...lines: string[]) =>
-    [`📤 **#${layer}** - **${event}**`, `**Message** : Relu #${layer}.`, lines.map((line) => `- ${line}`).join("\n")].join("\n\n").trim();
+  const url = "https://github.com/r/pull/7";
+  /** Une soumission, au format du framework. */
+  const shown = (event = "Commenter", ...lines: string[]) =>
+    [`📤 **Soumission** - **${event}** : [PR #7](${url})`, "**Message** : Relu.", lines.map((line) => `- ${line}`).join("\n")].join("\n\n").trim();
   const resolved = "✓ E1 · résolu";
   const request = "↩ E1 · `src/a.ts:41-41` : « Renomme-le »";
   const refused = "✗ E1 · refusé : renomme-le";
   const failedCheck = "✗ V1 · échouée : rien ne se passe";
   const postponedCheck = "⏸ V1 · reportée : à l'usage réel";
 
-  /** Une revue dont l'agent a montré ces sections, et où l'humain choisit des événements. */
-  function submissionOf(...sections: string[]) {
-    const review = [["agent", full("E1")], ["human", "E1 : oui"], ["agent", sections.join("\n\n")]] as Parameters<typeof thread>;
+  /** Une revue dont l'agent a montré cette soumission, et où l'humain choisit un événement. */
+  function submissionOf(text: string) {
+    const review = [["agent", full("E1")], ["human", "E1 : oui"], ["agent", text]] as Parameters<typeof thread>;
     const metadata: Record<string, unknown> = {};
     const input = () => ({ messages: thread(...review), metadata });
-    const submission = (activity: Partial<GuidedReviewInput> = {}) => readGuidedReview({ ...input(), ...activity }).submission;
+    const submission = (activity: Partial<GuidedReviewInput> = {}) => submissionIn(readGuidedReview({ ...input(), ...activity }));
     return {
       submission,
-      toRead: () => layersToRead(input()),
+      view: () => readGuidedReview(input()),
+      toRead: () => pullRequestUrlToRead(input()),
       /** Stocke ce que rend une lecture de GitHub, à l'arrêt de l'agent. */
-      read: (reading: GithubReading) => void Object.assign(metadata, postedReviewsPatch(input(), reading).set),
-      postings: (activity: Partial<GuidedReviewInput> = {}) => submission(activity)?.layerReviews.map(({ layer, posting }) => [layer, posting.kind]),
+      read: (reading: GithubReading) => void Object.assign(metadata, postedReviewPatch(input(), reading).set),
+      posting: (activity: Partial<GuidedReviewInput> = {}) => submission(activity)?.posting,
       say: (...more: Parameters<typeof thread>) => void review.push(...more),
-      choose: (events: Record<number, ReviewEvent>) => {
-        const chosen = submission()!.layerReviews.filter(({ layer }) => layer in events);
-        Object.assign(metadata, reviewEventsPatch(chosen.map(({ layer, messageId }) => ({ layer, messageId, event: events[layer]! }))).set);
-      },
-      events: () => submission()?.layerReviews.map(({ layer, event }) => [layer, event]),
+      choose: (event: ReviewEvent) => void Object.assign(metadata, reviewEventPatch({ messageId: submission()!.messageId, event }).set),
+      event: () => submission()?.event,
       message: () => submission()?.sending.message,
     };
   }
 
-  it("lit une section par couche dans une vraie revue, avec son message et son bilan", () => {
-    const { submission } = read(...realGuidedReview.slice(0, 5));
-    const none = { requested: 0, refused: 0, failed: 0, resolved: 0, checked: 0, postponed: 0 };
+  it("se lit dans une vraie revue, avec sa pull request, son message et ses demandes", () => {
+    const submission = submissionIn(read(...realGuidedReview.slice(0, 5)));
 
-    expect(submission!.layerReviews.map(({ layer, event, outcomes }) => [layer, event, outcomes])).toEqual([
-      [222, "requestChanges", { ...none, requested: 1, resolved: 1 }],
-      [223, "comment", { ...none, resolved: 3 }],
-      [225, "comment", none],
-      [226, "comment", { ...none, resolved: 5 }],
-      [227, "comment", { ...none, resolved: 4 }],
-      [228, "comment", { ...none, resolved: 2, checked: 1 }],
-      [229, "requestChanges", { ...none, requested: 2, resolved: 4 }],
-      [230, "requestChanges", { ...none, refused: 1, resolved: 1 }],
-    ]);
-    expect(submission!.layerReviews[0]!.body).toBe(
-      "Relu. Il manque une phrase dans `CONTRIBUTING.md`, demandée dans le fil de la ligne `Git history`.",
-    );
-    expect(submission!.layerReviews.filter(({ approvable }) => approvable).map(({ layer }) => layer)).toEqual([223, 225, 226, 227, 228]);
-    expect(submission!.sending.message).toBe(
-      "Poste les reviews : #222 Demander des changements · #223 Commenter · #225 Commenter · #226 Commenter · #227 Commenter · #228 Commenter · #229 Demander des changements · #230 Demander des changements",
-    );
+    expect(submission).toMatchObject({
+      pullRequest: { number: 222, url: "https://github.com/charlouze/charlouze-skills/pull/222" },
+      event: "requestChanges",
+      approvable: false,
+      outcomes: [
+        { kind: "requested", key: "E1", location: "skills/setup-charlouze-skills/claude-md-block.md:41-41" },
+        {
+          kind: "requested",
+          key: "E22",
+          location: "docs/adr/0004-completer-matt-par-consignes.md:12-12",
+          text: "D'accord avec l'amendement de l'ADR 0004 proposé ici, applique-le tel quel.",
+        },
+        { kind: "requested", key: "E23", location: "docs/adr/0011-bloc-du-plugin-ne-porte-que-des-lignes.md:13-13" },
+        { kind: "refused", key: "E25", location: null, text: "corriger les deux renvois, comme dans le message" },
+      ],
+      resolvedCount: 20,
+      checkedCount: 1,
+      posting: { kind: "toPost" },
+    });
+    expect(submission!.body).toMatch(/^Relu\. Il manque une phrase .*leurs fils\.\n\nSur le point .*`docs\/agents\/subagent-models\.md`\.$/s);
+    expect(submission!.sending.message).toBe("Poste la review : Demander des changements");
   });
 
-  it("n'existe pas sans élément, ni tant qu'un élément attend un verdict", () => {
-    expect(read(["agent", section(1)]).submission).toBeNull();
-    expect(read(["agent", full("E1")]).submission).toBeNull();
+  it("ouvre la revue à elle seule, sans aucun élément, et se fait poster comme une autre", () => {
+    const messages = thread(["agent", "Rien à juger."], ["agent", shown("Approuver")]);
+    const view = readGuidedReview({ messages });
 
-    const review = submissionOf(section(1));
+    expect(view.stage.kind).toBe("submission");
+    expect(submissionIn(view)).toMatchObject({ body: "Relu.", event: "approve", approvable: true, posting: { kind: "toPost" }, sending: { message: "Poste la review : Approuver" } });
+  });
+
+  it("n'existe pas tant qu'un élément attend un verdict", () => {
+    expect(submissionIn(read(["agent", full("E1")]))).toBeNull();
+
+    const review = submissionOf(shown());
     review.say(["human", "Je reviens sur E1 : en suspens"], ["agent", full("E1")]);
     expect(review.submission()).toBeNull();
-    review.say(["human", "E1 : oui"], ["agent", section(1)]);
-    expect(review.events()).toEqual([[1, "comment"]]);
+    review.say(["human", "E1 : oui"], ["agent", shown()]);
+    expect(review.event()).toBe("comment");
   });
 
-  it("remplace, à sa place, la section d'une couche montrée de nouveau, et y perd l'événement choisi", () => {
-    const review = submissionOf(section(1, "Commenter", resolved), section(2), section(3));
-    review.choose({ 1: "approve", 2: "approve" });
-    expect(review.message()).toBe("Poste les reviews : #1 Approuver · #2 Approuver · #3 Commenter");
+  it.each([
+    ["sans lien", "📤 **Soumission** - **Commenter** : PR #7"],
+    ["dont le lien n'est pas en https", "📤 **Soumission** - **Commenter** : [PR #7](http://github.com/r/pull/7)"],
+    ["dont le lien exécute du code", "📤 **Soumission** - **Commenter** : [PR #7](javascript:alert(1))"],
+    ["sans pull request", "📤 **Soumission** - **Commenter**"],
+    ["à l'ancien format", "📤 **#7** - **Commenter**"],
+    ["citée dans un bloc de code", `\`\`\`\n${shown()}\n\`\`\``],
+  ])("reste un message ordinaire %s", (_, text) => {
+    const view = read(["agent", full("E1")], ["human", "Sur E1, pas encore un verdict : pourquoi ?"], ["agent", text]);
 
-    review.say(["human", "Corrige le message de #1."], ["agent", section(1, "Commenter", resolved, resolved.replace("E1", "E2"))]);
+    expect(submissionIn(view)).toBeNull();
+    expect(view.proposedOks[0]).toMatchObject({ judged: false, agentReply: text });
+  });
 
-    expect(review.events()).toEqual([[1, "comment"], [2, "approve"], [3, "comment"]]);
-    expect(review.submission()!.layerReviews[0]!.outcomes.resolved).toBe(2);
+  it("remplace celle que l'agent montre de nouveau, et y perd l'événement choisi", () => {
+    const review = submissionOf(shown("Commenter", resolved));
+    review.choose("approve");
+    expect(review.message()).toBe("Poste la review : Approuver");
+
+    review.say(["agent", "Je peux la reprendre."]);
+    expect(review.event()).toBe("approve");
+    review.say(["agent", shown("Commenter", resolved, resolved.replace("E1", "E2"))]);
+
+    expect(review.submission()).toMatchObject({ event: "comment", resolvedCount: 2 });
+  });
+
+  it.each([
+    ["une demande", request, { kind: "requested", key: "E1", location: "src/a.ts:41-41", text: "Renomme-le" }],
+    ["une demande sans fichier", "↩ E1 : « Renomme-le »", { kind: "requested", key: "E1", location: null, text: "Renomme-le" }],
+    ["un point refusé", refused, { kind: "refused", key: "E1", location: null, text: "renomme-le" }],
+    ["un point refusé avec son fichier", "✗ E1 · `src/a.ts:1-2` · refusé : renomme-le", { kind: "refused", key: "E1", location: "src/a.ts:1-2", text: "renomme-le" }],
+    ["un échec", failedCheck, { kind: "failed", key: "V1", location: null, text: "rien ne se passe" }],
+    ["un report", postponedCheck, { kind: "postponed", key: "V1", location: null, text: "à l'usage réel" }],
+    ["un report sans raison", "⏸️ **V1** · reportée", { kind: "postponed", key: "V1", location: null, text: "" }],
+    ["une ligne qui s'écarte du format", "↩ E1 — voir `a` : renomme-le", { kind: "requested", key: "E1", location: null, text: "— voir `a` : renomme-le" }],
+    ["une demande qui en cite une autre", "↩ E1 : « Un « mot » à changer »", { kind: "requested", key: "E1", location: null, text: "Un « mot » à changer" }],
+    ["une demande en deux citations", "↩ E1 : « Un » ou « deux »", { kind: "requested", key: "E1", location: null, text: "« Un » ou « deux »" }],
+  ])("lit %s, avec son élément, son fichier et son texte", (_, line, outcome) => {
+    expect(submissionOf(shown("Commenter", line)).submission()).toMatchObject({ outcomes: [outcome], resolvedCount: 0, checkedCount: 0 });
+  });
+
+  it("compte les points résolus et les cases cochées, sans les ranger parmi les demandes", () => {
+    const review = submissionOf(shown("Commenter", resolved, "✓ E2 · résolu", "☑ V1 · cochée : le bouton répond"));
+    expect(review.submission()).toMatchObject({ outcomes: [], resolvedCount: 2, checkedCount: 1 });
+  });
+
+  it.each([
+    ["en retrait", "Un.\n\n  Deux.\n  ```ts\n  a\n\n  b\n  ```", "Un.\n\nDeux.\n```ts\na\n\nb\n```"],
+    ["tant que sa citation n'est pas fermée", "« Un.\n\nDeux :\n- trois »", "Un.\n\nDeux :\n- trois"],
+    ["jusqu'à la fin du paragraphe", "Un,\ndeux.", "Un,\ndeux."],
+  ])("lit le texte entier d'une demande, sur plusieurs lignes, %s, sans ce que l'agent écrit ensuite", (_, written, text) => {
+    const review = submissionOf(`${shown("Commenter", `↩ E1 : ${written}`, resolved)}\n`);
+    expect(review.submission()).toMatchObject({ outcomes: [{ text }], resolvedCount: 1 });
+
+    expect(submissionOf(`${shown("Commenter", `↩ E1 : ${written}`)}\n\nJe poste cette review ?`).submission()!.outcomes).toMatchObject([{ text }]);
+  });
+
+  it.each([
+    ["de plusieurs paragraphes sans retrait ni guillemets", "Un.\n\nDeux :\n\n```ts\na\n```", "Un.\n\nDeux :\n\n```ts\na\n```"],
+    ["dont le code a son propre retrait", "« Écris :\n```yaml\na:\n  b: 1\n``` »", "Écris :\n```yaml\na:\n  b: 1\n```"],
+  ])("lit en entier un texte %s, jusqu'à la ligne suivante de la soumission", (_, written, text) => {
+    const review = submissionOf(shown("Commenter", `✗ E1 · refusé : ${written}`, resolved));
+    expect(review.submission()).toMatchObject({ outcomes: [{ text }], resolvedCount: 1 });
+  });
+
+  it("garde avec le dernier texte la liste qui le suit", () => {
+    expect(submissionOf(`${shown("Commenter", "✗ E1 · refusé : corrige :")}\n- a\n- b\n\nJe poste ?`).submission()!.outcomes).toMatchObject([{ text: "corrige :\n- a\n- b" }]);
+  });
+
+  it("lit sous son élément une ligne sans tiret, et des lignes que termine un retour chariot", () => {
+    const text = shown("Commenter", resolved).concat("\n↩ E2 : « Renomme-le »\n- ✗ E3 · refusé : non");
+    for (const written of [text, text.replaceAll("\n", "\r\n")])
+      expect(submissionOf(written).submission()).toMatchObject({ approvable: false, resolvedCount: 1, outcomes: [{ key: "E2", text: "Renomme-le" }, { key: "E3", text: "non" }] });
   });
 
   it.each([
     ["une demande", request],
     ["un point refusé", refused],
     ["un échec", failedCheck],
-  ])("ne laisse pas approuver une couche qui porte %s, même proposée ou choisie ainsi", (_, line) => {
-    const review = submissionOf(section(1, "Approuver", resolved, line));
-    review.choose({ 1: "approve" });
-
-    expect(review.submission()!.layerReviews[0]).toMatchObject({ event: "requestChanges", approvable: false, approvableTogether: false });
-    review.choose({ 1: "comment" });
-    expect(review.events()).toEqual([[1, "comment"]]);
+  ])("ne se laisse pas approuver quand elle porte %s, même proposée ou choisie ainsi", (_, line) => {
+    const review = submissionOf(shown("Approuver", resolved, line));
+    expect(review.submission()).toMatchObject({ event: "requestChanges", approvable: false });
+    review.choose("approve");
+    expect(review.submission()).toMatchObject({ event: "requestChanges", approvable: false });
+    review.choose("comment");
+    expect(review.event()).toBe("comment");
   });
 
-  it("ne laisse pas approuver une couche où l'agent demande des changements sans qu'aucune demande se lise", () => {
-    expect(submissionOf(section(1, "Demander des changements")).submission()!.layerReviews[0]!.approvable).toBe(false);
+  it("ne se laisse pas approuver quand l'agent demande des changements sans qu'aucune demande se lise", () => {
+    expect(submissionOf(shown("Demander des changements")).submission()!.approvable).toBe(false);
   });
 
-  it("n'approuve ensemble que les couches sans demande ni échec, reports compris, et pas encore approuvées", () => {
-    const review = submissionOf(section(1), section(2, "Commenter", request), section(3, "Commenter", postponedCheck), section(4, "Approuver", resolved));
-    const approvableTogether = () => review.submission()!.layerReviews.flatMap(({ layer, approvableTogether }) => (approvableTogether ? [layer] : []));
-    expect(approvableTogether()).toEqual([1, 3]);
+  it.each([
+    ["↩ général : « Renomme-le »", { kind: "requested", key: null, location: null, text: "général : « Renomme-le »" }],
+    ["✗ · échouée : rien ne se passe", { kind: "refused", key: null, location: null, text: "échouée : rien ne se passe" }],
+  ])("garde « %s », sans numéro d'élément, après un point résolu, et ne se laisse pas approuver", (line, outcome) => {
+    const review = submissionOf(shown("Approuver", resolved, line, "☑ V1 · cochée : le bouton répond"));
 
-    review.choose({ 1: "approve", 3: "approve" });
-    expect(approvableTogether()).toEqual([]);
-    expect(review.events()).toEqual([[1, "approve"], [2, "comment"], [3, "approve"], [4, "approve"]]);
+    expect(review.submission()).toMatchObject({ outcomes: [outcome], resolvedCount: 1, checkedCount: 1, event: "requestChanges", approvable: false });
   });
 
-  it("propose de commenter quand l'événement ne se lit pas, et ignore un choix de forme inconnue", () => {
-    expect(submissionOf(section(1, "Autre")).events()).toEqual([[1, "comment"]]);
-    const messages = thread(["agent", `${full("E1")}\n\n${section(1)}`]);
-    for (const value of ["approve", { messageId: "1", event: "autre" }, { messageId: "0", event: "approve" }, { event: "approve" }])
-      expect(readGuidedReview({ messages, metadata: { "reviewEvent/1": value } }).submission!.layerReviews[0]!.event).toBe("comment");
+  it("garde après un report une demande sans numéro d'élément, qui empêche d'approuver", () => {
+    const review = submissionOf(shown("Approuver", resolved, "⏸ plus tard", "↩ général : renomme-le"));
+
+    expect(review.submission()).toMatchObject({ outcomes: [{ kind: "postponed", key: null, text: "plus tard" }, { kind: "requested", key: null }], approvable: false });
   });
 
-  it("garde tout le message d'une couche, sans ce que l'agent écrit après la dernière", () => {
-    const [first, second, last] = submissionOf(
-      "📤 **#1** - **Commenter**\n\n**Message** : Un.\n\nDeux.",
-      "📤 **#2** - **Commenter**\n\n**Message** : Un.\n\n- Deux.\n\n- ✓ E1 · résolu",
-      "📤 **#3** - **Commenter**\n\n**Message** : Un.\n\nJe poste ces reviews ?",
-    ).submission()!.layerReviews.map(({ body }) => body) as [string, string, string];
+  it("laisse au texte d'une demande et au message de la review leurs lignes qui commencent par une marque", () => {
+    const marked = "✗ `a()`\n✓ `b()`\n⏸ plus tard";
+    expect(submissionOf(shown("Commenter", `↩ E1 : écris :\n${marked}`, resolved)).submission()).toMatchObject({ outcomes: [{ key: "E1", text: `écris :\n${marked}` }], resolvedCount: 1 });
 
-    expect([first, second, last]).toEqual(["Un.\n\nDeux.", "Un.\n\n- Deux.", "Un."]);
+    const alone = submissionOf(`${shown("Approuver")}\n\n${marked}\n\nMerci.`).submission();
+    expect(alone).toMatchObject({ body: `Relu.\n\n${marked}\n\nMerci.`, outcomes: [], approvable: true });
   });
 
-  it("suit son envoi jusqu'à ce que le message qui fait poster arrive, et lui seul", () => {
-    const review = submissionOf(section(1), section(2));
-    const { sendingId, message } = review.submission()!.sending;
-    review.say(["human", "approuve"]);
-    expect(review.submission()!.sending.sendingId).toBe(sendingId);
+  it("se laisse approuver avec des points résolus et des reports", () => {
+    const review = submissionOf(shown("Commenter", resolved, postponedCheck));
+    review.choose("approve");
 
-    review.say(["human", message!]);
-    expect(review.submission()!.sending.sendingId).not.toBe(sendingId);
+    expect(review.submission()).toMatchObject({ event: "approve", approvable: true });
   });
 
-  it("change l'identifiant de son envoi quand l'agent montre une couche de nouveau, et pas pour un autre message", () => {
-    const review = submissionOf(section(1), section(2));
+  it("propose, quand l'événement ne se lit pas, de demander des changements pour une demande ou un échec et de commenter sinon, et ignore un choix de forme inconnue ou d'un ancien format", () => {
+    expect(submissionOf(shown("Autre")).event()).toBe("comment");
+    for (const event of ["", " -", " - ****"])
+      expect(submissionOf(`📤 **Soumission**${event} : [PR #7](${url})`).event()).toBe("comment");
+    expect(submissionOf(`📤 **Soumission** - Approuver : [PR #7](${url})`).event()).toBe("approve");
+    expect(submissionOf(shown("Autre", request)).event()).toBe("requestChanges");
+    expect(submissionOf(shown("Autre", failedCheck)).event()).toBe("requestChanges");
+    expect(submissionOf(shown("Autre", postponedCheck)).event()).toBe("comment");
+    const messages = thread(["agent", `${full("E1")}\n\n${shown()}`]);
+    const approved = { messageId: "1", event: "approve" };
+    for (const reviewEvent of ["approve", { messageId: "1", event: "autre" }, { messageId: "0", event: "approve" }, { event: "approve" }])
+      expect(submissionIn(readGuidedReview({ messages, metadata: { reviewEvent, "reviewEvent/7": approved } }))!.event).toBe("comment");
+  });
+
+  it.each([
+    ["Un.\n\n- Deux.\n\n- ✓ E1 · résolu\n\nJe poste cette review ?", "Un.\n\n- Deux."],
+    ["Un.\n\n- Deux.\n\nJe poste cette review ?", "Un.\n\n- Deux.\n\nJe poste cette review ?"],
+    ["Un.\n\n---\n\nDeux.\n\n---", "Un.\n\n---\n\nDeux."],
+  ])("garde tout son message, sans ce que l'agent écrit après la dernière ligne d'élément, ou avec quand elle n'en a pas : %j", (text, body) => {
+    expect(submissionOf(`📤 **Soumission** - **Commenter** : [PR #7](${url})\n\n**Message** : ${text}`).submission()!.body).toBe(body);
+  });
+
+  it.each<[ReviewEvent, string]>([
+    ["comment", "Poste la review : Commenter"],
+    ["requestChanges", "Poste la review : Demander des changements"],
+    ["approve", "Poste la review : Approuver"],
+  ])("relit le message qui la fait poster comme elle l'a écrit : %s", (event, message) => {
+    const review = submissionOf(shown());
+    review.choose(event);
+    expect(review.message()).toBe(message);
+
+    expect(review.submission({ queuedMessages: [message] })!.sending).toMatchObject({ canArrive: true, queued: true });
+    review.say(["human", message]);
+    expect(review.posting({ agentWorking: true })).toEqual({ kind: "awaited", agentIs: "posting" });
+  });
+
+  it.each([
+    ["Poste la review", "posting"],
+    ["poste la review.", "posting"],
+    ["C'est bon.\nPoste la review : approuver", "posting"],
+    ["Poste la review plus tard", "replying"],
+    ["Poste la review : pas encore, corrige d'abord", "replying"],
+    ["approuve", "replying"],
+  ])("sait si « %s », écrit dans le composer, la fait poster", (message, agentIs) => {
+    const review = submissionOf(shown());
     const { sendingId } = review.submission()!.sending;
-    review.say(["human", "Corrige le message de #1."], ["agent", "Je le reprends."]);
+    review.say(["human", message]);
+
+    expect(review.posting({ agentWorking: true })).toEqual({ kind: "awaited", agentIs });
+    // L'envoi du plugin, suivi par son identifiant, finit avec le message qui la fait poster, et lui seul.
+    expect(review.submission()!.sending.sendingId !== sendingId).toBe(agentIs === "posting");
+  });
+
+  it("change l'identifiant de son envoi quand l'agent la montre de nouveau, et pas pour un autre message", () => {
+    const review = submissionOf(shown());
+    const { sendingId } = review.submission()!.sending;
+    review.say(["human", "Corrige le message."], ["agent", "Je le reprends."]);
     expect(review.submission()!.sending.sendingId).toBe(sendingId);
 
-    review.say(["agent", section(1)]);
+    review.say(["agent", shown()]);
     expect(review.submission()!.sending.sendingId).not.toBe(sendingId);
   });
 
   describe("une fois l'humain passé après elle", () => {
     // Un message par seconde : la soumission est le troisième, l'accord de l'humain le quatrième.
-    const by = (author: string | null, layer: number, second: number, event: ReviewEvent | "dismissed" = "comment") => ({
-      layer,
+    const by = (author: string | null, second: number, event: ReviewEvent | "dismissed" = "comment") => ({
       author,
       postedAt: second * 1000,
       event,
-      url: `https://github.com/r/${layer}/${second}`,
+      url: `${url}/${second}`,
     });
-    const reading = (...reviews: ReturnType<typeof by>[]): GithubReading => ({ kind: "read", account: "moi", reviews, notFoundLayers: [] });
+    const reading = (...reviews: ReturnType<typeof by>[]): GithubReading => ({ kind: "read", account: "moi", reviews });
 
-    it("ne se lit sur GitHub qu'après un message de l'humain, pour les couches pas encore postées", () => {
-      const review = submissionOf(section(1), section(2));
+    it("ne se lit sur GitHub, par son lien, qu'après un message de l'humain et tant qu'elle n'est pas postée", () => {
+      const review = submissionOf(shown());
       expect(review.toRead()).toBeNull();
 
       review.say(["human", "approuve"], ["agent", "Je poste."]);
-      expect(review.toRead()).toEqual([1, 2]);
-      review.read(reading(by("moi", 1, 5)));
-      expect(review.toRead()).toEqual([2]);
-      review.read(reading(by("moi", 2, 5)));
+      expect(review.toRead()).toBe(url);
+      review.read(reading());
+      expect(review.toRead()).toBe(url);
+      review.read(reading(by("moi", 5)));
       expect(review.toRead()).toBeNull();
-      expect(layersToRead({ messages: thread(["agent", section(1)], ["human", "ok"]) })).toBeNull();
+      expect(pullRequestUrlToRead({ messages: thread(["agent", shown()], ["human", "ok"]) })).toBe(url);
     });
 
-    it("garde pour chaque couche la première review de l'humain depuis sa section", () => {
-      const review = submissionOf(section(1), section(2));
+    it("garde la première review de l'humain depuis que l'agent l'a montrée", () => {
+      const review = submissionOf(shown());
       review.say(["human", "approuve"]);
-      review.read(reading(by("moi", 1, 9, "approve"), by("moi", 1, 2), by("agent", 1, 5), by("moi", 1, 6, "requestChanges"), by(null, 2, 6), by("moi", 2, 2)));
+      review.read(reading(by("moi", 2), by("agent", 5), by(null, 5)));
+      expect(review.posting()).toEqual({ kind: "toPost" });
 
-      expect(review.submission()!.layerReviews.map(({ posting }) => posting)).toEqual([
-        { kind: "posted", event: "requestChanges", url: "https://github.com/r/1/6" },
-        { kind: "toPost" },
-      ]);
+      review.read(reading(by("moi", 9, "approve"), by("moi", 2), by("agent", 5), by("moi", 6, "requestChanges")));
+      expect(review.posting()).toEqual({ kind: "posted", event: "requestChanges", url: `${url}/6` });
     });
 
     it("montre postée, avec son lien et sans événement, une review déjà révoquée à la lecture", () => {
-      const review = submissionOf(section(1));
+      const review = submissionOf(shown());
       review.say(["human", "approuve"]);
-      review.read(reading(by("moi", 1, 5, "dismissed")));
+      review.read(reading(by("moi", 5, "dismissed")));
 
-      expect(review.submission()!.layerReviews[0]!.posting).toEqual({ kind: "posted", event: null, url: "https://github.com/r/1/5" });
+      expect(review.posting()).toEqual({ kind: "posted", event: null, url: `${url}/5` });
     });
 
     it("attend la lecture pendant que l'agent répond, puis pendant qu'elle a lieu", () => {
-      const review = submissionOf(section(1));
+      const review = submissionOf(shown());
       review.say(["human", "approuve"]);
-      for (const activity of [{ agentWorking: true }, { readingReviews: true }]) {
-        expect(review.submission(activity)).toMatchObject({ state: { kind: "replying" }, sending: { message: null } });
-        expect(review.postings(activity)).toEqual([[1, "awaited"]]);
-      }
-      review.say(["human", "Poste les reviews : #1 Commenter"]);
-      expect(review.submission({ agentWorking: true })!.state).toEqual({ kind: "posting" });
+      for (const activity of [{ agentWorking: true }, { readingReviews: true }])
+        expect(review.submission(activity)).toMatchObject({ posting: { kind: "awaited" }, sending: { message: null } });
 
       review.read(reading());
-      expect(review.submission({ agentWorking: true })).toMatchObject({ state: { kind: "toPost" }, toPostCount: 1 });
+      expect(review.posting({ agentWorking: true })).toEqual({ kind: "toPost" });
     });
 
-    it("ne la dit pas à poster quand GitHub n'est pas lu depuis le dernier message de l'humain", () => {
-      const review = submissionOf(section(1));
+    it("ne se dit pas à poster quand GitHub n'est pas lu depuis le dernier message de l'humain, ou ne se lit pas", () => {
+      const review = submissionOf(shown());
       review.say(["human", review.message()!], ["agent", "Postée."]);
-      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "notRead" }, toPostCount: 0, sending: { message: null } });
+      expect(review.submission()).toMatchObject({ posting: { kind: "unread", failure: "notRead" }, sending: { message: null } });
+
+      review.read({ kind: "failed", failure: "pullRequestNotFound" });
+      expect(review.submission()).toMatchObject({ posting: { kind: "unread", failure: "pullRequestNotFound" }, sending: { message: null } });
 
       review.read(reading());
-      expect(review.submission()).toMatchObject({ state: { kind: "toPost" }, toPostCount: 1 });
+      expect(review.submission()).toMatchObject({ posting: { kind: "toPost" }, sending: { message: "Poste la review : Commenter" } });
       review.say(["human", "continue"]);
-      expect(review.submission()!.state).toEqual({ kind: "unread", failure: "notRead" });
+      expect(review.posting()).toEqual({ kind: "unread", failure: "notRead" });
     });
 
-    it("ne fait poster après un arrêt que les couches qui restent, avec leur événement choisi", () => {
-      const review = submissionOf(section(1), section(2, "Commenter", request), section(3));
-      review.choose({ 3: "approve" });
-      review.say(["human", review.message()!], ["agent", "Je m'arrête à #2."]);
-      review.read(reading(by("moi", 1, 5)));
-
-      expect(review.message()).toBe("Poste les reviews : #2 Commenter · #3 Approuver");
-      expect(review.submission()).toMatchObject({ state: { kind: "partlyPosted" }, postedCount: 1, toPostCount: 2, lineHidden: false });
-    });
-
-    it("ne dit pas à poster une couche qui ne se lit pas, jusqu'à la lecture suivante", () => {
-      const review = submissionOf(section(1), section(2));
-      review.say(["human", "approuve"]);
-      review.read({ kind: "failed", failure: "notConnected" });
-      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "notConnected" }, toPostCount: 0, postedCount: 0, sending: { message: null } });
-
-      review.read({ ...reading(by("moi", 1, 5)), notFoundLayers: [2] } as GithubReading);
-      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "pullRequestNotFound" }, postedCount: 1 });
-      review.read(reading());
-      expect(review.submission()).toMatchObject({ state: { kind: "partlyPosted" }, toPostCount: 1 });
-    });
-
-    it("ne fait rien poster tant qu'une couche reste à lire, même quand l'agent en a montré une autre de nouveau", () => {
-      const review = submissionOf(section(5), section(6));
-      review.say(["human", "Reformule le message de #5"], ["agent", section(5)]);
-
-      expect(review.postings({ agentWorking: true })).toEqual([[5, "toPost"], [6, "awaited"]]);
-      expect(review.submission({ agentWorking: true })).toMatchObject({ state: { kind: "replying" }, sending: { message: null } });
-      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "notRead" }, toPostCount: 1, sending: { message: null } });
-
-      review.read(reading());
-      expect(review.submission()!.state).toEqual({ kind: "toPost" });
-      expect(review.message()).toBe("Poste les reviews : #5 Commenter · #6 Commenter");
-    });
-
-    it("fait poster les couches lues quand la pull request d'une autre est introuvable", () => {
-      const review = submissionOf(section(1), section(2));
-      review.say(["human", "continue"]);
-      review.read({ ...reading(), notFoundLayers: [2] } as GithubReading);
-
-      expect(review.submission()).toMatchObject({ state: { kind: "unread", failure: "pullRequestNotFound" }, toPostCount: 1, postedCount: 0 });
-      expect(review.message()).toBe("Poste les reviews : #1 Commenter");
-    });
-
-    it("remet à poster, à sa place, une couche montrée de nouveau après son envoi", () => {
-      const review = submissionOf(section(1), section(2));
+    it("est de nouveau à poster quand l'agent la montre de nouveau après son envoi", () => {
+      const review = submissionOf(shown());
       review.say(["human", review.message()!]);
-      review.read(reading(by("moi", 1, 5), by("moi", 2, 5)));
-      review.say(["agent", section(1)]);
+      review.read(reading(by("moi", 5)));
+      review.say(["agent", shown()]);
 
-      expect(review.postings()).toEqual([[1, "toPost"], [2, "posted"]]);
-      expect(review.message()).toBe("Poste les reviews : #1 Commenter");
+      expect(review.posting()).toEqual({ kind: "toPost" });
     });
 
-    it("est finie au message qui suit la dernière review postée, puis laisse la place à une autre revue", () => {
-      const review = submissionOf(section(1), section(2));
-      review.say(["human", "approuve"], ["agent", "Postées."]);
-      review.read(reading(by("moi", 1, 5), by("moi", 2, 5)));
-      expect(review.submission()).toMatchObject({ state: { kind: "posted" }, postedCount: 2, lineHidden: false });
+    it("est finie au message qui suit la review postée, puis laisse la place à une autre revue", () => {
+      const review = submissionOf(shown());
+      review.say(["human", "approuve"], ["agent", "Postée."]);
+      review.read(reading(by("moi", 5)));
+      expect(review.submission()).toMatchObject({ posting: { kind: "posted" }, lineHidden: false });
 
       review.say(["human", "Merci"]);
       expect(review.submission()!.lineHidden).toBe(true);
 
       review.say(["agent", full("E1")]);
       expect(review.submission()).toBeNull();
-      review.say(["human", "E1 : oui"], ["agent", `${section(2)}\n\n${section(3)}`]);
-      expect(review.postings()).toEqual([[2, "toPost"], [3, "toPost"]]);
+      // Un verdict du composer ne clôt pas la revue : la soumission de la précédente ne revient pas.
+      review.say(["human", "E1 : oui"]);
+      expect(review.submission()).toBeNull();
 
-      review.say(["human", "approuve"]);
-      review.read(reading(by("moi", 1, 5), by("moi", 2, 5), by("moi", 2, 12)));
-      expect(review.postings()).toEqual([[2, "posted"], [3, "toPost"]]);
+      review.say(["agent", shown()], ["human", "approuve"]);
+      review.read(reading(by("moi", 5), by("moi", 12)));
+      expect(review.posting()).toMatchObject({ kind: "posted", url: `${url}/12` });
     });
 
-    it("garde les couches qui restent quand un élément revient avant qu'elles soient toutes postées", () => {
-      const review = submissionOf(section(1), section(2));
-      review.say(["human", "approuve"]);
-      review.read(reading(by("moi", 1, 5)));
-      review.say(["agent", full("E1")], ["human", "E1 : oui"], ["agent", section(2)]);
+    describe("puis une nouvelle revue", () => {
+      /** Une revue de E1 et du trivial E2, dont la review est postée, puis ce que dit la suite du thread. */
+      function afterPosted(...more: Parameters<typeof thread>) {
+        const review = submissionOf(shown("Commenter", resolved));
+        review.say(["agent", `${trivial("E2")}\n\n${shown("Commenter", resolved)}`]);
+        review.choose("approve");
+        review.say(["human", "Poste la review : Approuver"], ["agent", "Postée."]);
+        review.read(reading(by("moi", 6)));
+        review.say(...more);
+        return review;
+      }
 
-      expect(review.postings()).toEqual([[1, "posted"], [2, "toPost"]]);
+      it("ne garde rien de la précédente quand un élément l'ouvre", () => {
+        const view = afterPosted(["human", "/guided-review 7"], ["agent", full("E1")]).view();
+
+        expect(lists(view)).toEqual({ changeRequests: [], oks: ["E1"], trivials: [], checks: [] });
+        expect(view.proposedOks[0]).toMatchObject({ judged: false, sentVerdict: null, unsentVerdict: null, agentReply: null });
+        expect(reviewLineIn(view)).toEqual({ verdictCount: 0, expectedCount: 1, trivialCount: 0, onHoldCount: 0 });
+        expect(submissionIn(view)).toBeNull();
+      });
+
+      it("ne garde rien de la précédente quand une soumission l'ouvre", () => {
+        const review = afterPosted(["human", "/guided-review 7"], ["agent", shown()]);
+
+        expect(lists(review.view())).toEqual({ changeRequests: [], oks: [], trivials: [], checks: [] });
+        expect(review.submission()).toMatchObject({ event: "comment", posting: { kind: "toPost" }, lineHidden: false });
+        expect(review.toRead()).toBeNull();
+      });
+
+      it("ne prend pas pour une réponse ce qui accompagne l'élément qui l'ouvre", () => {
+        const view = afterPosted(["human", "Sur E1, pas encore un verdict : pourquoi ?"], ["agent", `${full("E1")}\n\nParce que.`]).view();
+
+        expect(view.proposedOks[0]!.agentReply).toBeNull();
+      });
+
+      it("ne reprend aucun identifiant d'envoi, dont l'état se montrerait encore", () => {
+        const messages: Parameters<typeof thread> = [["agent", full("E1")]];
+        const sendingIds = (view: GuidedReviewView) => [view.sending.sendingId, view.proposedOks[0]!.exchanges.details!.sendingId];
+        const before = sendingIds(read(...messages));
+        const review = submissionOf(shown());
+        review.say(["human", "approuve"]);
+        review.read(reading(by("moi", 5)));
+        const closed = review.view().sending.sendingId;
+        review.say(["agent", full("E1")]);
+
+        const after = sendingIds(review.view());
+        for (const id of [...before, closed]) expect(after).not.toContain(id);
+      });
+
+      it("de trois revues de suite dont deux postées, seule la dernière se voit", () => {
+        const review = afterPosted(["human", "/guided-review 7"], ["agent", shown()], ["human", "Poste la review"], ["agent", "Postée."]);
+        review.read(reading(by("moi", 6), by("moi", 11)));
+        expect(review.posting()).toMatchObject({ kind: "posted", url: `${url}/11` });
+
+        review.say(["human", "/guided-review 7"], ["agent", full("E3")]);
+        expect(lists(review.view())).toEqual({ changeRequests: [], oks: ["E3"], trivials: [], checks: [] });
+        expect(review.submission()).toBeNull();
+      });
+
+      it("ne commence pas tant que la review n'est pas connue comme postée : l'élément s'ajoute, la soumission remplace", () => {
+        const review = submissionOf(shown());
+        review.say(["human", review.message()!], ["agent", "Postée."]);
+        review.read({ kind: "failed", failure: "noAnswer" });
+        review.say(["human", "/guided-review 7"], ["agent", full("E2")]);
+        expect(lists(review.view()).oks).toEqual(["E1", "E2"]);
+        expect(reviewLineIn(review.view())).toMatchObject({ expectedCount: 1 });
+
+        review.say(["human", "E2 : oui"], ["agent", shown("Approuver")]);
+        expect(lists(review.view()).oks).toEqual(["E1", "E2"]);
+        expect(review.submission()).toMatchObject({ event: "approve", posting: { kind: "toPost" } });
+      });
+
+      it("commence à l'élément présenté dès que la review qui le précède se lit enfin", () => {
+        const review = submissionOf(shown());
+        review.say(["human", review.message()!], ["agent", "Postée."]);
+        review.read({ kind: "failed", failure: "noAnswer" });
+        review.say(["human", "/guided-review 7"], ["agent", full("E2")]);
+        review.read(reading(by("moi", 5)));
+
+        expect(lists(review.view()).oks).toEqual(["E2"]);
+      });
     });
 
-    it("ignore une review stockée sous une forme inconnue", () => {
-      const messages = thread(["agent", `${full("E1")}\n\n${section(1)}`], ["human", "approuve"]);
-      const metadata = { "postedReview/1/1": { url: 3 }, reviewsReading: "x" };
-      expect(readGuidedReview({ messages, metadata }).submission!.layerReviews[0]!.posting).toEqual({ kind: "unread", failure: "notRead" });
+    it("ignore une review et une lecture stockées sous une forme inconnue ou d'un ancien format", () => {
+      const messages = thread(["agent", `${full("E1")}\n\n${shown()}`], ["human", "approuve"]);
+      const metadata = { "postedReview/1": { url: 3 }, "postedReview/7/1": { event: "comment", url }, reviewReading: "x", reviewsReading: { messageId: "2", failures: {} } };
+      expect(submissionIn(readGuidedReview({ messages, metadata }))!.posting).toEqual({ kind: "unread", failure: "notRead" });
     });
   });
 
   it.each([
     [{}, false, false],
     [{ agentWorking: true }, true, false],
-    [{ queuedMessages: ["Poste les reviews : #1 Commenter"] }, true, true],
+    [{ queuedMessages: ["Poste la review"] }, true, true],
     [{ queuedMessages: ["Bonjour."] }, false, false],
-  ])("dit si le message qui fait poster peut encore arriver, et s'il est en file : %j", (activity, canArrive, queued) => {
-    const { submission } = readGuidedReview({ messages: thread(["agent", `${full("E1")}\n\n${section(1)}`]), ...activity });
-
-    expect(submission!.sending).toMatchObject({ canArrive, queued });
+  ])("dit si le message qui la fait poster peut encore arriver, et s'il est en file : %j", (activity, canArrive, queued) => {
+    expect(submissionOf(shown()).submission(activity)!.sending).toMatchObject({ canArrive, queued });
   });
 });
 
@@ -1223,7 +1428,7 @@ describe("trivial rouvert", () => {
     expect(view.sending).toMatchObject({ message: null, reopenedTrivialCount });
   });
 
-  it("ne reste ni rouvert ni accompagné d'une réponse quand une autre revue reprend son numéro après une soumission", () => {
+  it("ne reste ni rouvert ni accompagné d'une réponse quand l'agent le présente de nouveau après une soumission", () => {
     const view = read(["agent", trivial("E1")], ["human", "Sur E1, pas encore un verdict : pourquoi ?"], ["agent", "Parce que."], ["agent", submission], ["agent", trivial("E1")]);
 
     expect(itemIn(view, "E1")).toMatchObject({ reopened: false, agentReply: null });

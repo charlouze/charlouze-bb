@@ -1,12 +1,11 @@
-// La soumission de la revue guidée : la review de chaque couche avec son événement, ou son lien une fois postée, puis les gestes
-// qui approuvent les couches sans demande et font poster celles qui restent. La bannière dépliée et l'onglet Revue montrent la même.
-import { useRef, type ReactNode } from "react";
+// La soumission de la revue guidée : la pull request, le message de la review, le texte de ce qu'elle porte et son événement, ou son
+// lien une fois postée, puis le geste qui la fait poster. La bannière dépliée et l'onglet Revue montrent la même.
+import { useId, type ReactNode } from "react";
 import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
 import {
   REVIEW_EVENT_NAMES,
   reviewEventSchema,
   type AwaitedKind,
-  type LayerReview,
   type Outcome,
   type Posting,
   type ReadFailure,
@@ -15,6 +14,7 @@ import {
 } from "./guided-review/reader";
 import { MessageSending } from "./message-sending";
 import { useClosePanelOverThread, usePanelOverThread } from "./panel";
+import { TEXT_CLASS } from "./review-items";
 import { useSaves } from "./saves";
 import { useSending, whileSaving } from "./sending";
 import type { rpcContract } from "./server";
@@ -24,135 +24,117 @@ import { Tag } from "@/components/ui/tag";
 import { counted } from "@/lib/counted";
 import { cn } from "@/lib/utils";
 
-export function SubmissionReviews({
+export function SubmissionReview({
   threadId,
   submission,
   refetch,
-  reviewsClassName,
+  reviewClassName,
   footerClassName,
 }: {
   threadId: string;
   submission: Submission;
   /** Relit la vue une fois un événement enregistré. */
   refetch: Refetch;
-  reviewsClassName?: string;
+  reviewClassName?: string;
   footerClassName?: string;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const { save } = useSaves();
-  const { layerReviews, toPostCount, postedCount, state, sending } = submission;
+  const { messageId, pullRequest, body, outcomes, resolvedCount, checkedCount, posting, sending } = submission;
   const { sendingId, message } = sending;
   const inProgress = useSending(threadId, sendingId) === "inProgress";
   const overThread = usePanelOverThread();
-  const list = useRef<HTMLUListElement>(null);
+  const counts = [
+    ...(resolvedCount > 0 ? [counted(resolvedCount, "point résolu", "points résolus")] : []),
+    ...(checkedCount > 0 ? [counted(checkedCount, "case cochée", "cases cochées")] : []),
+  ];
+  const choosing = posting.kind === "toPost" && !inProgress;
 
-  const choose = async (chosen: LayerReview[], event: ReviewEvent) => {
-    const events = chosen.map(({ layer, messageId }) => ({ layer, messageId, event }));
+  const choose = async (event: ReviewEvent) => {
     try {
-      await whileSaving(threadId, sendingId, () => save(() => rpc.call("saveReviewEvents", { threadId, events })), refetch);
+      await whileSaving(threadId, sendingId, () => save(() => rpc.call("saveReviewEvent", { threadId, messageId, event })), refetch);
     } catch (cause) {
       reportError(cause);
     }
   };
 
-  const approvableTogether = layerReviews.filter((review) => review.approvableTogether);
   return (
     <>
-      <ul
-        ref={list}
-        tabIndex={-1}
-        aria-label="Soumission"
-        className={cn("flex min-h-0 flex-col gap-1.5 overflow-y-auto focus-visible:outline-none", reviewsClassName)}
-      >
-        {layerReviews.map((review) => (
-          <li key={review.layer} className="flex shrink-0 flex-col gap-1 rounded-md border border-border bg-card pt-[7px] pr-[7px] pb-[9px] pl-[11px]">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold">#{review.layer}</span>{" "}
-              <span className="min-w-0 flex-1 text-xs text-muted-foreground">{summaryOf(review.outcomes)}</span>{" "}
-              {review.posting.kind !== "toPost" ? (
-                <PostingTag posting={review.posting} />
-              ) : inProgress ? (
-                <Tag tone="neutral">en cours</Tag>
-              ) : (
-                <EventChoice review={review} short={overThread} onChoose={(event) => void choose([review], event)} />
-              )}
-            </div>
-            {/* Sous l'en-tête : à côté du choix de l'événement, elle ne laisserait rien au bilan sur un téléphone. */}
-            {postedCount > 0 && review.posting.kind === "toPost" && !inProgress && (
-              <div>
-                <Tag tone="attention">pas encore postée</Tag>
-              </div>
-            )}
-            <Markdown content={review.body} className="text-sm leading-relaxed [&>:first-child]:!mt-0 [&>:last-child]:!mb-0" />
-          </li>
-        ))}
-      </ul>
-      <div className={cn("flex shrink-0 flex-col gap-2", footerClassName)}>
-        {state.kind === "unread" && (
-          <StatusRow>
-            <span role="alert" className="text-destructive-text">
-              {READ_FAILURES[state.failure]} Regarde dans le fil ce qui est posté.
+      <section aria-label="Soumission" className={cn("min-h-0 overflow-y-auto", reviewClassName)}>
+        <div className="flex flex-col gap-2 rounded-md border border-border bg-card pt-[7px] pr-[7px] pb-[9px] pl-[11px]">
+          <div className={cn("flex gap-2", choosing && overThread ? "flex-col" : "min-h-8 items-center")}>
+            <span className="min-w-0 flex-1">
+              <a
+                href={pullRequest.url}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-sm font-semibold hover:underline focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                PR #{pullRequest.number} <span aria-hidden>↗</span>
+              </a>
             </span>
-          </StatusRow>
-        )}
-        {message !== null ? (
+            {choosing ? <EventChoice submission={submission} onChoose={(event) => void choose(event)} /> : <PostingTag posting={posting} />}
+          </div>
+          <Markdown content={body} className={SUBMISSION_TEXT_CLASS} />
+          {outcomes.length > 0 && (
+            <ul className="flex flex-col gap-2">
+              {outcomes.map((outcome, index) => (
+                <OutcomeLine key={index} outcome={outcome} />
+              ))}
+            </ul>
+          )}
+          {(counts.length > 0 || outcomes.length === 0) && (
+            <span className="text-xs text-muted-foreground">{counts.length > 0 ? counts.join(" · ") : "aucun élément"}</span>
+          )}
+        </div>
+      </section>
+      <div className={cn("shrink-0", footerClassName)}>
+        {posting.kind === "toPost" ? (
           <MessageSending
             threadId={threadId}
             sendingId={sendingId}
             message={message}
-            status={postedCount > 0 ? postedStatus(submission) : state.kind === "toPost" ? "Rien n'est encore posté" : ""}
-            label={toPostCount === 1 ? "Poster la review" : overThread ? `Poster les ${toPostCount}` : `Poster les ${toPostCount} reviews`}
-            failure="L'envoi a échoué. Les événements choisis sont gardés."
-          >
-            {approvableTogether.length > 0 && !inProgress && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  // Le bouton disparaît une fois les couches approuvées : le focus reste dans la soumission.
-                  list.current?.focus({ preventScroll: true });
-                  void choose(approvableTogether, "approve");
-                }}
-              >
-                {approvableTogether.length === 1 ? "Approuver la couche" : `Approuver les ${approvableTogether.length}`}
-                {!overThread && `${approvableTogether.length === 1 ? "" : " couches"} sans demande`}
-              </Button>
-            )}
-          </MessageSending>
+            status="Rien n'est encore posté"
+            label="Poster la review"
+            failure="L'envoi a échoué. L'événement choisi est gardé."
+            wideOnPhone
+          />
         ) : (
-          state.kind !== "unread" && <StatusRow>{reviewsStatus(submission)}</StatusRow>
+          <StatusRow>
+            {posting.kind === "unread" ? (
+              <span role="alert" className="text-destructive-text">
+                {READ_FAILURES[posting.failure]} Regarde dans le fil si la review est postée.
+              </span>
+            ) : (
+              postingStatus(posting)
+            )}
+          </StatusRow>
         )}
       </div>
     </>
   );
 }
 
-/** Ce que fait l'agent tant que des reviews sont attendues. */
+/** Ce que fait l'agent tant que la review est attendue. */
 export const AWAITED_STATUS: Record<AwaitedKind, string> = {
-  posting: "Envoi des reviews en cours…",
+  posting: "Envoi de la review en cours…",
   replying: "L'agent répond…",
 };
 
-/** Où en sont les reviews attendues ou postées, dans la ligne comme dans le pied. */
-export const reviewsStatus = (submission: Submission): string =>
-  submission.state.kind === "posting" || submission.state.kind === "replying" ? AWAITED_STATUS[submission.state.kind] : postedStatus(submission);
-
-/** Combien de reviews sont postées : `8 reviews postées`, ou `6 postées sur 8`. */
-function postedStatus({ layerReviews: { length }, postedCount }: Submission): string {
-  return postedCount === length ? counted(length, "review postée", "reviews postées") : `${counted(postedCount, "postée", "postées")} sur ${length}`;
-}
+/** Où en est la review attendue ou postée, dans la ligne comme dans le pied. */
+export const postingStatus = (posting: Extract<Posting, { kind: "awaited" | "posted" }>): string =>
+  posting.kind === "awaited" ? AWAITED_STATUS[posting.agentIs] : "Review postée";
 
 const READ_FAILURES: Record<ReadFailure | "notRead", string> = {
   ghMissing: "GitHub ne se lit pas : gh n'est pas installé sur la machine du thread.",
   notConnected: "GitHub ne se lit pas : gh n'est pas connecté sur la machine du thread.",
   noAnswer: "GitHub ne répond pas.",
-  pullRequestNotFound: "Une pull request est introuvable sur GitHub.",
+  pullRequestNotFound: "La pull request est introuvable sur GitHub.",
   unknown: "GitHub ne se lit pas.",
   notRead: "GitHub n'est pas encore lu, il le sera après la prochaine réponse de l'agent.",
 };
 
-/** Où en sont les reviews et, quand le panneau couvre le thread, de quoi y revenir. */
+/** Où en est la review et, quand le panneau couvre le thread, de quoi y revenir. */
 function StatusRow({ children }: { children: ReactNode }) {
   const overThread = usePanelOverThread();
   const closePanelOverThread = useClosePanelOverThread();
@@ -160,7 +142,7 @@ function StatusRow({ children }: { children: ReactNode }) {
     <div className="flex items-center gap-2">
       <span className="min-w-0 flex-1 text-xs text-muted-foreground">{children}</span>
       {overThread && (
-        <Button type="button" size="sm" variant="outline" onClick={closePanelOverThread}>
+        <Button type="button" size="sm" onClick={closePanelOverThread}>
           Voir le fil
         </Button>
       )}
@@ -168,11 +150,13 @@ function StatusRow({ children }: { children: ReactNode }) {
   );
 }
 
-const POSTED_NAMES: Record<ReviewEvent, string> = { comment: "commentée", requestChanges: "changements demandés", approve: "approuvée" };
+/** L'événement d'une review postée, dans la ligne comme à côté de la pull request. */
+export const POSTED_NAMES: Record<ReviewEvent, string> = { comment: "commentée", requestChanges: "changements demandés", approve: "approuvée" };
 
-/** Où en est une review qui n'est plus à poster ; postée, son événement mène à GitHub. */
-function PostingTag({ posting }: { posting: Exclude<Posting, { kind: "toPost" }> }) {
-  if (posting.kind === "awaited") return <Tag tone="neutral">en cours</Tag>;
+/** Où en est la review dont l'événement ne se choisit plus ; postée, son événement mène à GitHub. */
+function PostingTag({ posting }: { posting: Posting }) {
+  // Encore à poster, son message est parti sans être arrivé.
+  if (posting.kind === "toPost" || posting.kind === "awaited") return <Tag tone="neutral">en cours</Tag>;
   if (posting.kind === "unread") return <Tag tone="attention">état inconnu</Tag>;
   return (
     <a href={posting.url} target="_blank" rel="noreferrer" className="shrink-0 rounded-full hover:underline focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none">
@@ -183,42 +167,62 @@ function PostingTag({ posting }: { posting: Exclude<Posting, { kind: "toPost" }>
   );
 }
 
-/** L'événement de la review, dans une liste native : le téléphone ouvre la sienne. `short` : la place manque pour le nom entier. */
-function EventChoice({ review: { layer, event, approvable }, short, onChoose }: { review: LayerReview; short: boolean; onChoose: (event: ReviewEvent) => void }) {
+/** L'événement de la review, en boutons radio natifs, qui se choisissent aux flèches du clavier. Sur un téléphone, ils se partagent la largeur. */
+function EventChoice({ submission: { event, approvable }, onChoose }: { submission: Submission; onChoose: (event: ReviewEvent) => void }) {
+  const name = useId();
+  const overThread = usePanelOverThread();
   return (
-    <span className="relative flex shrink-0">
-      <select
-        aria-label={`Événement de #${layer}`}
-        value={event}
-        onChange={({ target }) => onChoose(reviewEventSchema.parse(target.value))}
-        className="h-8 cursor-pointer appearance-none rounded-md border border-input bg-transparent pr-7 pl-3 text-xs font-medium [field-sizing:content] hover:bg-state-hover focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-      >
-        {reviewEventSchema.options.map((option) => (
-          <option key={option} value={option} disabled={option === "approve" && !approvable} className="bg-background text-foreground">
-            {short && option === "requestChanges" ? "Changements" : REVIEW_EVENT_NAMES[option]}
-          </option>
-        ))}
-      </select>
-      <span aria-hidden className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs">
-        ˅
-      </span>
-    </span>
+    <div role="radiogroup" aria-label="Événement de la review" className="flex h-8 shrink-0 gap-0.5 rounded-md border border-input p-px">
+      {reviewEventSchema.options.map((option) => {
+        const chosen = option === event;
+        const disabled = option === "approve" && !approvable;
+        return (
+          <label
+            key={option}
+            className={cn(
+              "relative flex items-center justify-center rounded-sm px-[9px] text-xs font-medium has-focus-visible:ring-1 has-focus-visible:ring-ring",
+              overThread && "flex-1",
+              chosen ? "bg-secondary text-foreground" : "text-muted-foreground",
+              disabled ? "opacity-50" : "cursor-pointer",
+              !chosen && !disabled && "hover:bg-state-hover",
+            )}
+          >
+            <input type="radio" name={name} value={option} checked={chosen} disabled={disabled} onChange={() => onChoose(option)} className="sr-only" />
+            {overThread && option === "requestChanges" ? "Changements" : REVIEW_EVENT_NAMES[option]}
+          </label>
+        );
+      })}
+    </div>
   );
 }
 
-const OUTCOME_NAMES: Record<Outcome, [one: string, many: string]> = {
-  requested: ["demande", "demandes"],
-  refused: ["refusé", "refusés"],
-  failed: ["échec", "échecs"],
-  resolved: ["résolu", "résolus"],
-  checked: ["case cochée", "cases cochées"],
-  postponed: ["reportée", "reportées"],
+/** Rien n'y défile de côté : le code aussi revient à la ligne. */
+const SUBMISSION_TEXT_CLASS = cn(TEXT_CLASS, "[&_pre]:!whitespace-pre-wrap [&_pre]:!wrap-anywhere");
+
+/**
+ * La marque de chaque ligne et son mot, qu'une demande ne montre pas : elle le garde pour un lecteur d'écran. Aucune ne doit s'afficher
+ * en emoji sur un téléphone : U+FE0E l'évite pour ↩, pas pour le ⏸ de l'agent, que remplace un signe sans version emoji.
+ */
+const OUTCOME_LOOKS: Record<Outcome["kind"], { mark: string; name: string }> = {
+  requested: { mark: "↩\uFE0E", name: "demande" },
+  refused: { mark: "✗", name: "refusé" },
+  failed: { mark: "✗", name: "échouée" },
+  postponed: { mark: "❚❚", name: "reportée" },
 };
 
-/** Le bilan de la couche : `2 résolus · 1 case cochée`. */
-function summaryOf(outcomes: LayerReview["outcomes"]): string {
-  const parts = (Object.keys(OUTCOME_NAMES) as Outcome[])
-    .filter((outcome) => outcomes[outcome] > 0)
-    .map((outcome) => counted(outcomes[outcome], ...OUTCOME_NAMES[outcome]));
-  return parts.length === 0 ? "aucun élément" : parts.join(" · ");
+/** Une demande, un point refusé, un échec ou un report : son élément, son fichier s'il en a un, et son texte entier. */
+function OutcomeLine({ outcome: { kind, key, location, text } }: { outcome: Outcome }) {
+  const { mark, name } = OUTCOME_LOOKS[kind];
+  return (
+    <li className="flex min-w-0 flex-col gap-0.5 border-t border-border-hairline pt-2">
+      <div className="flex gap-1.5 text-xs text-muted-foreground">
+        <span className="shrink-0 font-medium text-warning-text">
+          <span aria-hidden>{mark}</span> {key}
+        </span>{" "}
+        <span className={kind === "requested" ? "sr-only" : "shrink-0"}>{name}</span>
+        {location !== null && <span className="min-w-0 wrap-anywhere"> {location}</span>}
+      </div>
+      {text !== "" && <Markdown content={text} className={SUBMISSION_TEXT_CLASS} />}
+    </li>
+  );
 }
