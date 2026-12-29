@@ -271,47 +271,10 @@ export function readGuidedReview({
   readingReviews = false,
 }: GuidedReviewInput): GuidedReviewView {
   const stored = storedValues(metadata);
-  const { histories: byKey, lastVerdictMessageId, layerSections, lastSubmissionMessageId, lastPostingMessageId, lastHumanMessageId } = readHistories(messages, stored);
-  const histories = [...byKey.values()];
-  const queuedKeysIn = (pattern: RegExp) => queuedMessages.flatMap((text) => keysIn(text, pattern));
-  const queuedReopeningKeys = queuedKeysIn(REOPENING_LINE);
-  const queuedReopenedKeys = [...queuedKeysIn(REPLIED_EXCHANGE_LINE), ...queuedReopeningKeys];
-  const items = histories.map((history): ReviewItem => {
-    const { presented, sentVerdict, closedBySubmission, accepted, verdictMessageIds, verdictTextMessageId, lastExchangeMessageId, agentReply } = history;
-    // Rouvert dès que le message est en file : les verdicts qui le suivraient accepteraient le trivial.
-    const reopened = history.reopened || queuedReopenedKeys.includes(presented.key);
-    const judged = closedBySubmission || accepted || sentVerdict !== null;
-    const judgeable = !judged && presented.kind !== "trivial";
-    const given = judgeable ? storedVerdict(stored, history) : null;
-    const onHold = history.onHold && given === null && !(presented.kind === "trivial" && queuedReopeningKeys.includes(presented.key));
-    const exchange = (kind: ExchangeKind, possible: boolean): Exchange | null => {
-      if (!possible) return null;
-      const message = EXCHANGE_MESSAGES[kind](presented.key);
-      const queued = queuedMessages.some((text) => text.split("\n").some((line) => line === message || line.startsWith(`${message} `)));
-      return { message, sendingId: `${kind}/${presented.key}/after/${lastExchangeMessageId}`, canArrive: agentWorking || queued, queued };
-    };
-    return {
-      ...(presented.kind === "trivial" ? { ...presented, reopened } : presented),
-      sentVerdict,
-      unsentVerdict: given && readWrittenVerdict(composeVerdict(given, presented), presented),
-      judged,
-      onHold,
-      judging: judgeable
-        ? {
-            messageId: verdictMessageIds.at(-1)!,
-            verdictTextMessageId: verdictTextMessageId!,
-            verdictTexts: verdictTextsOf(stored, history, given),
-            openedByVerdict: null,
-          }
-        : null,
-      exchanges: {
-        details: exchange("details", judgeable && presented.kind === "full"),
-        environmentBlocked: exchange("environmentBlocked", judgeable && isManualCheck(presented)),
-        reopening: exchange("reopening", !judged && (onHold || !reopened) && presented.kind === "trivial"),
-      },
-      agentReply,
-    };
-  });
+  const threadHistories = readHistories(messages, stored);
+  const histories = [...threadHistories.histories.values()];
+  const activity = { agentWorking, queuedMessages, readingReviews };
+  const items = histories.map((history) => reviewItemOf(history, stored, activity));
   const trivialItems = items.filter((item) => item.kind === "trivial");
   const nonTrivialItems = items.filter((item) => item.kind !== "trivial");
   const manualChecks = nonTrivialItems.filter(isManualCheck);
@@ -332,15 +295,6 @@ export function readGuidedReview({
   const acceptable = unjudgedTrivials.filter(({ reopened }) => !reopened);
   const reopenedTrivialCount = unjudgedTrivials.length - acceptable.length;
   const lines = composeVerdictLines(unsent, acceptable);
-  const reading = storedReading(stored);
-  /** La lecture de GitHub qui a suivi le dernier message de l'humain. */
-  const lastReading = reading?.messageId === lastHumanMessageId ? reading : null;
-  const layerReviews = layerSections.map((section) => layerReviewOf(section, stored, postingOf(section, stored, lastReading, agentWorking || readingReviews)));
-  const toPost = layerReviews.filter(({ posting }) => posting.kind === "toPost");
-  const postedCount = layerReviews.filter(({ posting }) => posting.kind === "posted").length;
-  // Une couche encore à lire est peut-être à poster aussi : rien ne part sans elle. Une lecture qui a échoué, elle, ne retient pas les autres.
-  const readingAwaited = layerReviews.some(({ posting }) => posting.kind === "awaited" || (posting.kind === "unread" && posting.failure === "notRead"));
-  const postingQueued = queuedMessages.some((text) => POSTING_LINE.test(text));
   return {
     itemCount: items.length,
     proposedChangeRequests,
@@ -357,25 +311,10 @@ export function readGuidedReview({
             trivialCount: notOnHold.length - expected.length,
             onHoldCount: open.length - notOnHold.length,
           },
-    submission:
-      items.length === 0 || open.length > 0 || layerReviews.length === 0
-        ? null
-        : {
-            layerReviews,
-            toPostCount: toPost.length,
-            postedCount,
-            state: submissionStateOf(layerReviews, lastPostingMessageId === lastHumanMessageId ? "posting" : "replying"),
-            lineHidden: postedCount === layerReviews.length && lastReading === null,
-            sending: {
-              sendingId: `reviews-after/${lastPostingMessageId}/${lastSubmissionMessageId}`,
-              message: toPost.length === 0 || readingAwaited ? null : composePostingMessage(toPost),
-              canArrive: agentWorking || postingQueued,
-              queued: postingQueued,
-            },
-          },
+    submission: items.length === 0 || open.length > 0 || threadHistories.layerSections.length === 0 ? null : submissionOf(threadHistories, stored, activity),
     firstOpened: [...proposedChangeRequests, ...manualChecks].find(isMissingVerdict)?.key ?? null,
     sending: {
-      sendingId: `verdicts-after/${lastVerdictMessageId}`,
+      sendingId: `verdicts-after/${threadHistories.lastVerdictMessageId}`,
       message: missingCount > 0 || reopenedTrivialCount > 0 || lines.length === 0 ? null : lines.join("\n"),
       missingCount,
       reopenedTrivialCount,
@@ -383,6 +322,79 @@ export function readGuidedReview({
       acceptedTrivialCount: acceptable.length,
       canArrive: agentWorking || queuedMessages.some((text) => verdictLines(text).length > 0),
       queued: lines.length > 0 && queuedMessages.some((text) => lines.every((line) => text.split("\n").includes(line))),
+    },
+  };
+}
+
+/** Ce qui se passe dans le thread au-delà de ses messages. */
+type ThreadActivity = Required<Pick<GuidedReviewInput, "agentWorking" | "queuedMessages" | "readingReviews">>;
+
+/** L'élément tel que la vue le montre ; `readGuidedReview` y ajoute celui que son verdict ouvre, qui dépend des autres. */
+function reviewItemOf(history: ItemHistory, stored: StoredValues, { agentWorking, queuedMessages }: ThreadActivity): ReviewItem {
+  const { presented, sentVerdict, closedBySubmission, accepted, verdictMessageIds, verdictTextMessageId, lastExchangeMessageId, agentReply } = history;
+  const queuedKeysIn = (pattern: RegExp) => queuedMessages.flatMap((text) => keysIn(text, pattern));
+  const queuedReopening = queuedKeysIn(REOPENING_LINE).includes(presented.key);
+  // Rouvert dès que le message est en file : les verdicts qui le suivraient accepteraient le trivial.
+  const reopened = history.reopened || queuedReopening || queuedKeysIn(REPLIED_EXCHANGE_LINE).includes(presented.key);
+  const judged = closedBySubmission || accepted || sentVerdict !== null;
+  const judgeable = !judged && presented.kind !== "trivial";
+  const given = judgeable ? storedVerdict(stored, history) : null;
+  const onHold = history.onHold && given === null && !(presented.kind === "trivial" && queuedReopening);
+  const exchange = (kind: ExchangeKind, possible: boolean): Exchange | null => {
+    if (!possible) return null;
+    const message = EXCHANGE_MESSAGES[kind](presented.key);
+    const queued = queuedMessages.some((text) => text.split("\n").some((line) => line === message || line.startsWith(`${message} `)));
+    return { message, sendingId: `${kind}/${presented.key}/after/${lastExchangeMessageId}`, canArrive: agentWorking || queued, queued };
+  };
+  return {
+    ...(presented.kind === "trivial" ? { ...presented, reopened } : presented),
+    sentVerdict,
+    unsentVerdict: given && readWrittenVerdict(composeVerdict(given, presented), presented),
+    judged,
+    onHold,
+    judging: judgeable
+      ? {
+          messageId: verdictMessageIds.at(-1)!,
+          verdictTextMessageId: verdictTextMessageId!,
+          verdictTexts: verdictTextsOf(stored, history, given),
+          openedByVerdict: null,
+        }
+      : null,
+    exchanges: {
+      details: exchange("details", judgeable && presented.kind === "full"),
+      environmentBlocked: exchange("environmentBlocked", judgeable && isManualCheck(presented)),
+      reopening: exchange("reopening", !judged && (onHold || !reopened) && presented.kind === "trivial"),
+    },
+    agentReply,
+  };
+}
+
+/** Les reviews de la pile, une fois tous les éléments clos. */
+function submissionOf(
+  { layerSections, lastSubmissionMessageId, lastPostingMessageId, lastHumanMessageId }: Histories,
+  stored: StoredValues,
+  { agentWorking, queuedMessages, readingReviews }: ThreadActivity,
+): Submission {
+  const reading = storedReading(stored);
+  /** La lecture de GitHub qui a suivi le dernier message de l'humain. */
+  const lastReading = reading?.messageId === lastHumanMessageId ? reading : null;
+  const layerReviews = layerSections.map((section) => layerReviewOf(section, stored, postingOf(section, stored, lastReading, agentWorking || readingReviews)));
+  const toPost = layerReviews.filter(({ posting }) => posting.kind === "toPost");
+  const postedCount = layerReviews.filter(({ posting }) => posting.kind === "posted").length;
+  // Une couche encore à lire est peut-être à poster aussi : rien ne part sans elle. Une lecture qui a échoué, elle, ne retient pas les autres.
+  const readingAwaited = layerReviews.some(({ posting }) => posting.kind === "awaited" || (posting.kind === "unread" && posting.failure === "notRead"));
+  const postingQueued = queuedMessages.some((text) => POSTING_LINE.test(text));
+  return {
+    layerReviews,
+    toPostCount: toPost.length,
+    postedCount,
+    state: submissionStateOf(layerReviews, lastPostingMessageId === lastHumanMessageId ? "posting" : "replying"),
+    lineHidden: postedCount === layerReviews.length && lastReading === null,
+    sending: {
+      sendingId: `reviews-after/${lastPostingMessageId}/${lastSubmissionMessageId}`,
+      message: toPost.length === 0 || readingAwaited ? null : composePostingMessage(toPost),
+      canArrive: agentWorking || postingQueued,
+      queued: postingQueued,
     },
   };
 }
