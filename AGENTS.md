@@ -42,4 +42,4 @@ Models: the model and effort of the subagent roles declared in `docs/agents/mode
 
 Commands: write each skill or plugin command you give the human in the form of the harness you run in. The plugin's texts give Claude Code's form (`/guided-review <PR>`, `claude plugin install …`, `/reload-plugins`): translate it when you run in another harness. `gh` and `git` commands stay as they are.
 
-Setup version: f4e649c7e0ca2710a6dc78ea23e639662fb0d1d9
+Setup version: bdef1d84967979899d5f43a642d03496a8ed174a
