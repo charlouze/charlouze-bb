@@ -1,0 +1,40 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@/*": [
+        "./*"
+      ]
+    },
+    "noEmit": true,
+    "skipLibCheck": false
+  },
+  "include": [
+    "server.ts",
+    "server.test.ts",
+    "host.ts",
+    "host.test.ts",
+    "host-contract.ts",
+    "channel.ts",
+    "composer.ts",
+    "composer.test.ts",
+    "app.tsx",
+    "app.test.tsx",
+    "guided-review-app.test.tsx",
+    "components",
+    "lib",
+    "grilling",
+    "guided-review"
+  ]
+}
