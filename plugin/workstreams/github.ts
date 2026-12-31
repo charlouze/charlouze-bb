@@ -37,6 +37,7 @@ const PROJECT_QUERY = `query($owner: String!, $name: String!, $withTickets: Bool
       nodes {
         number title url isDraft mergeable
         closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
         reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) { nodes { author { __typename login } state } }
       }
     }
@@ -78,6 +79,8 @@ const pullRequestSchema = z.object({
   url: z.string(),
   isDraft: z.boolean(),
   mergeable: z.string(),
+  // `null` : aucune CI.
+  commits: nodes(z.object({ commit: z.object({ statusCheckRollup: z.object({ state: z.string() }).nullable() }) })),
   closingIssuesReferences: nodes(z.object({ number: z.number(), repository: inRepository })),
   reviews: nodes(z.object({ author: authorSchema, state: z.enum(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]) })),
 });
@@ -203,6 +206,7 @@ function toPullRequest(node: z.infer<typeof pullRequestSchema>, repository: stri
     draft: node.isDraft,
     // UNKNOWN : GitHub calcule encore, la lecture suivante le dira.
     conflicting: node.mergeable === "CONFLICTING",
+    ciFailing: node.commits.nodes.some(({ commit }) => ["FAILURE", "ERROR"].includes(commit.statusCheckRollup?.state ?? "")),
     closes: node.closingIssuesReferences.nodes.filter((ticket) => ticket.repository.nameWithOwner === repository).map((ticket) => ticket.number),
     lastReview: lastReview ? LAST_REVIEWS[lastReview.state] : null,
     discussion: null,

@@ -247,6 +247,15 @@
             "url": "https://github.com/charlouze/charlouze-bb/pull/141",
             "isDraft": false,
             "mergeable": "MERGEABLE",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
             "closingIssuesReferences": {
               "nodes": []
             },
@@ -260,6 +269,15 @@
             "url": "https://github.com/charlouze/charlouze-bb/pull/171",
             "isDraft": true,
             "mergeable": "MERGEABLE",
+            "commits": {
+              "nodes": [
+                {
+                  "commit": {
+                    "statusCheckRollup": null
+                  }
+                }
+              ]
+            },
             "closingIssuesReferences": {
               "nodes": [
                 {

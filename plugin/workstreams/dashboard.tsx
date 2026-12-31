@@ -1,11 +1,11 @@
 // La page « Chantiers » : elle montre la vue que rend le serveur, sans rien y calculer, et la redemande tant qu'elle est affichée.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { errorMessage } from "@/lib/error-message";
 import { DASHBOARD_CHANGED } from "./channel";
-import type { DashboardView, ProjectFailure, TicketLink, Workstream } from "./reader";
+import type { Action, DashboardView, ProjectFailure, TicketLink, WhoActs, Workstream } from "./reader";
 import type { workstreamsRpcContract } from "./rpc-contract";
 
 /** À enregistrer tel quel : la page, son adresse et son entrée dans la navigation de bb. */
@@ -20,6 +20,12 @@ const FAILURES: Record<ProjectFailure, string> = {
   repositoryNotFound: "son dépôt est introuvable sur GitHub avec le compte de gh",
   quotaExhausted: "le quota de GitHub est épuisé",
   unknown: "la lecture a échoué, le journal du plugin peut en dire plus",
+};
+
+const WHO_ACTS: Record<WhoActs, { name: string; tone: "attention" | "inProgress" | "neutral" }> = {
+  human: { name: "À toi", tone: "attention" },
+  agent: { name: "Agent", tone: "inProgress" },
+  waiting: { name: "Attente", tone: "neutral" },
 };
 
 /** La vue du dashboard, redemandée chaque minute et à chaque signal du serveur, sauf page cachée. */
@@ -90,18 +96,18 @@ function Dashboard() {
 }
 
 function WorkstreamCard({ workstream }: { workstream: Workstream }) {
-  const { projectName, reference, title, detail, stepName, url, blockedBy, awaitingAnswer } = workstream;
+  const { projectName, reference, title, detail, whoActs, stepName, action, url, blockedBy, awaitingAnswer } = workstream;
   return (
     <li className="flex flex-col items-start gap-1.5 rounded-lg border border-border bg-card px-3 py-2.5">
       <div className="flex w-full items-center gap-2">
         <Tag tone="neutral">{projectName}</Tag>
         <span className="min-w-0 truncate text-muted-foreground">{reference}</span>
         <span className="ml-auto shrink-0">
-          <Tag tone="neutral">{stepName}</Tag>
+          <Tag tone={WHO_ACTS[whoActs].tone}>{WHO_ACTS[whoActs].name}</Tag>
         </span>
       </div>
       <h3 className="font-medium wrap-anywhere">{title}</h3>
-      {detail !== null && <p className="text-muted-foreground">{detail}</p>}
+      <p className="text-muted-foreground">{detail === null ? stepName : `${stepName} · ${detail}`}</p>
       {blockedBy.length > 0 && (
         <p className="text-warning-text">
           Bloqué par <TicketLinks tickets={blockedBy} />
@@ -112,12 +118,33 @@ function WorkstreamCard({ workstream }: { workstream: Workstream }) {
           Il manque ta réponse sur <TicketLinks tickets={awaitingAnswer} />
         </p>
       )}
-      <Button asChild variant="outline" size="sm" className="mt-auto">
-        <GithubLink url={url} label={`GitHub ↗ ${reference}`}>
-          GitHub ↗
+      <div className="mt-auto flex flex-wrap gap-2">
+        {action !== null && <ActionButton action={action} reference={reference} variant={whoActs === "human" ? "default" : "outline"} />}
+        <Button asChild variant={action === null ? "outline" : "ghost"} size="sm">
+          <GithubLink url={url} label={`GitHub ↗ ${reference}`}>
+            GitHub ↗
+          </GithubLink>
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+function ActionButton({ action: { label, target }, reference, variant }: { action: Action; reference: string; variant: "default" | "outline" }) {
+  const navigate = useBbNavigate();
+  const accessibleName = `${label} ${reference}`;
+  if (target.kind === "github")
+    return (
+      <Button asChild variant={variant} size="sm">
+        <GithubLink url={target.url} label={accessibleName}>
+          {label}
         </GithubLink>
       </Button>
-    </li>
+    );
+  return (
+    <Button variant={variant} size="sm" aria-label={accessibleName} onClick={() => navigate.toThread(target.threadId)}>
+      {label}
+    </Button>
   );
 }
 

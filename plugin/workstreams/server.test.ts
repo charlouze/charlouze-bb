@@ -4,6 +4,8 @@ import plugin from "../server";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { DashboardView, ProjectReading } from "./reader";
 
+const QUESTIONS = [1, 2].map((number) => `❓ **Q${number}** - **Titre** : Corps ?\n\n➡️ Oui.`).join("\n\n---\n\n");
+
 let now: number;
 beforeEach(() => {
   now = 1_000_000;
@@ -20,7 +22,8 @@ const read = (title: string): ProjectReading => ({
 
 type ThreadFacts = NonNullable<Parameters<typeof makeThreadResponse>[0]>;
 const thread = (id: string, facts: ThreadFacts = {}) => makeThreadResponse({ id, projectId: "a", ...facts });
-const human = (text: string, at = 1) => ({ kind: "conversation", role: "user", initiator: "user", startedAt: at, text });
+const human = (text: string, at = 1) => ({ kind: "conversation", role: "user", initiator: "user", messageSeq: at, startedAt: at, sourceSeqStart: at, text });
+const agent = (text: string, at = 2) => ({ kind: "conversation", role: "assistant", messageSeq: at, startedAt: at, sourceSeqStart: at, text });
 const shell = (command: string, output: string) => ({ kind: "work", workKind: "command", command, output });
 
 /**
@@ -30,6 +33,8 @@ const shell = (command: string, output: string) => ({ kind: "work", workKind: "c
 async function load(projects: object[], readings: Record<string, () => ProjectReading | Promise<ProjectReading>>, threads: ReturnType<typeof thread>[] = [], rows: Record<string, object[]> = {}) {
   const calls: string[] = [];
   const timelines: string[] = [];
+  const metadata: Record<string, Record<string, unknown>> = {};
+  const stateFiles: Record<string, string> = {};
   const { bb, harness } = createFakePluginHost({
     experimental_callHostRpc: ({ method, input, hostId }) => {
       const { owner, name } = input as { owner: string; name: string };
@@ -40,10 +45,23 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
       projects: { list: async () => projects as never },
       threads: {
         list: async () => threads as never,
-        timeline: async ({ threadId }) => {
-          timelines.push(threadId);
+        get: async ({ threadId }) => threads.find(({ id }) => id === threadId) as never,
+        getPluginMetadata: async ({ threadId }) => (metadata[threadId] ?? {}) as never,
+        updatePluginMetadata: async ({ threadId, set }) => void (metadata[threadId] = { ...metadata[threadId], ...set }) as never,
+        storageLocation: async ({ threadId }) => ({ hostId: "h1", storageRootPath: `/${threadId}` }) as never,
+        events: { list: async () => [] },
+        timeline: async ({ threadId, includeNestedRows }) => {
+          // Le résumé demande les lignes imbriquées, les séances non : chaque relecture compte une fois.
+          if (includeNestedRows) timelines.push(threadId);
           if (rows[threadId] === undefined) throw new Error("thread illisible");
           return { rows: [...rows[threadId]], timelinePage: { olderCursor: null } } as never;
+        },
+      },
+      files: {
+        read: async ({ path }) => {
+          const content = stateFiles[path.split("/")[1]!];
+          if (content === undefined) throw new Error("absent");
+          return { content, contentEncoding: "utf8" } as never;
         },
       },
     },
@@ -61,12 +79,12 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
   /** Résume les threads, comme au démarrage du plugin. */
   const summarizeAll = () => harness.runService("thread-summaries").done;
   /** Change un thread, puis le dit comme bb. */
-  const change = async (event: "thread.active" | "thread.idle" | "thread.failed" | "thread.archived" | "experimental_thread.events", id: string, facts: ThreadFacts = {}) => {
+  const change = async (event: "interaction.pending" | "thread.active" | "thread.idle" | "thread.failed" | "thread.archived" | "experimental_thread.events", id: string, facts: ThreadFacts = {}) => {
     const index = threads.findIndex((known) => known.id === id);
     threads[index] = { ...threads[index]!, ...facts };
     await harness.emitThreadEvent(event, { thread: threads[index], sequence: 1, lastAssistantText: null, error: null } as never);
   };
-  return { calls, timelines, getDashboard, settled, signals, summarizeAll, change };
+  return { harness, stateFiles, calls, timelines, getDashboard, settled, signals, summarizeAll, change };
 }
 const titles = (view: DashboardView) => view.steps.flatMap(({ workstreams }) => workstreams.map(({ title }) => title));
 const later = (seconds: number) => (now += seconds * 1000);
@@ -256,5 +274,47 @@ describe("les threads", () => {
 
     expect(signals()).toBe(before + 1);
     expect(stepNames(await getDashboard())).toEqual(["À trier"]);
+  });
+
+  describe("qui attendent l'humain", () => {
+    /** Un ticket à cadrer, dont s'occupe un thread de cadrage même arrêté. */
+    const toFrame = (): ProjectReading => {
+      const reading = read("Un");
+      return reading.kind === "read" ? { ...reading, tickets: [{ ...reading.tickets[0]!, labelStep: "framing" }] } : reading;
+    };
+    const cards = (view: DashboardView) => view.steps.flatMap(({ workstreams }) => workstreams.map(({ whoActs, detail }) => [whoActs, detail]));
+
+    it("par une série le disent, et suivent les réponses que l'humain y donne avant de l'envoyer", async () => {
+      const { harness, getDashboard, settled, summarizeAll } = await load([un], { un: toFrame }, [thread("t")], { t: [human("/grill-with-docs 1"), agent(QUESTIONS)] });
+      await summarizeAll();
+      expect(cards(await settled())).toEqual([["human", "Une série de 2 questions t'attend"]]);
+
+      await harness.callRpc("saveAnswer", { threadId: "t", seriesId: "2", number: 1, answer: { kind: "yes" } });
+
+      await vi.waitFor(async () => expect(cards(await getDashboard())).toEqual([["human", "Une série de 1 question t'attend"]]));
+    });
+
+    it("ne le disent plus une fois le grilling fini, même sans réponse à toutes ses questions", async () => {
+      const { stateFiles, settled, summarizeAll } = await load([un], { un: toFrame }, [thread("t")], { t: [human("/grill-with-docs 1"), agent(QUESTIONS)] });
+      stateFiles.t = JSON.stringify({ version: 1, finishedAfter: 2 });
+      await summarizeAll();
+
+      expect(cards(await settled())).toEqual([["human", "Le thread s'est arrêté"]]);
+    });
+
+    it("par une question de l'outil le disent aussitôt, et de même quand elle a sa réponse", async () => {
+      const { getDashboard, settled, signals, summarizeAll, change } = await load([un], { un: toFrame }, [thread("t", { status: "active" })], { t: [human("/grill-with-docs 1")] });
+      await summarizeAll();
+      expect(cards(await settled())).toEqual([["agent", null]]);
+      const before = signals();
+
+      await change("interaction.pending", "t", { hasPendingInteraction: true } as never);
+      expect(signals()).toBe(before + 1);
+      expect(cards(await getDashboard())).toEqual([["human", "L'agent attend ta réponse"]]);
+
+      await change("experimental_thread.events", "t", { hasPendingInteraction: false } as never);
+      expect(signals()).toBe(before + 2);
+      expect(cards(await getDashboard())).toEqual([["agent", null]]);
+    });
   });
 });

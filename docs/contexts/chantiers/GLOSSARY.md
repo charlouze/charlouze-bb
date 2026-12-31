@@ -32,3 +32,13 @@ _Code_: `step` ; `triage`, `clarification`, `framing`, `development`, `review`, 
 La page du plugin qui montre les chantiers de tous les projets et lance leurs étapes.
 _Avoid_: kanban, accueil, qui n'en sont que des vues
 _Code_: `dashboard`, « Chantiers » dans l'interface
+
+## Borrowed
+
+**Série en cours** (appartient à [Séances](../seances/GLOSSARY.md)) :
+Une série qui attend des réponses de l'humain. Chantiers sait seulement si un thread en a une, et combien de questions restent sans réponse.
+_Code_: `currentSeries`
+
+**Revue guidée** (appartient à [Séances](../seances/GLOSSARY.md)) :
+La séance où l'humain juge une pull request. Chantiers sait seulement si un thread en a une, combien d'éléments restent à juger, et si la review est postée.
+_Code_: `guidedReview`

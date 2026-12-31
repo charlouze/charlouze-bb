@@ -3,6 +3,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
 import { AGENT_WORKING } from "../lib/thread-status";
+import type { SittingExpectation } from "../sitting";
 import { summarizeThread, type DashboardThread, type ThreadEntry, type ThreadSummary } from "./reader";
 
 /** Une ligne du timeline de bb, réduite à ce qui sert au résumé. */
@@ -21,23 +22,35 @@ export interface TimelineRow {
 
 type BbThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
 
+export interface FollowedThreads {
+  /** Les threads de bb, sans en relire aucun. */
+  list: () => Promise<DashboardThread[]>;
+  /** À dire quand ce que Séances sait d'un thread a changé sans que bb le dise : une réponse gardée, une review notée comme postée. */
+  sittingChanged: (threadId: string) => Promise<void>;
+}
+
 /**
  * Suit les threads de bb. `onChange` dit que le dashboard peut avoir changé, et `onStop` qu'un thread vient de s'arrêter, une fois
- * son résumé à jour. Rend de quoi lister les threads, sans en relire aucun.
+ * son résumé à jour.
  */
 export function followThreads(
   bb: BbPluginApi,
   readTimeline: (threadId: string) => Promise<TimelineRow[]>,
+  readSittingExpectation: (threadId: string) => Promise<SittingExpectation>,
   { onChange, onStop }: { onChange: () => void; onStop: (threadId: string) => Promise<void> },
-): () => Promise<DashboardThread[]> {
-  const summaries = new Map<string, ThreadSummary>();
+): FollowedThreads {
+  const known = new Map<string, { summary: ThreadSummary; sittingExpectation: SittingExpectation | null }>();
+  /** Les threads qui posaient une question : bb ne dit pas qu'elle a sa réponse, seulement que le thread a changé. */
+  let asking = new Set<string>();
   /** Par thread, la fin de sa dernière lecture demandée, et celle qui attend encore son tour. */
   const readings = new Map<string, Promise<void>>();
   const waiting = new Map<string, Promise<void>>();
 
   const read = async (threadId: string) => {
     try {
-      summaries.set(threadId, summarizeThread(toEntries(await readTimeline(threadId))));
+      const summary = summarizeThread(toEntries(await readTimeline(threadId)));
+      // Sans commande d'étape, il n'est rattaché à rien : ce qu'il attend ne se montre pas.
+      known.set(threadId, { summary, sittingExpectation: summary.commands.length === 0 ? null : await readSittingExpectation(threadId) });
     } catch (cause) {
       bb.log.warn(`Thread ${threadId} illisible : ${errorMessage(cause)}`);
     }
@@ -55,11 +68,11 @@ export function followThreads(
     return next;
   };
   /** Relit un thread qui a changé, sauf un enfant, dont seul l'état compte ; dit si son résumé a changé. */
-  const refreshChanged = async ({ id, parentThreadId }: Pick<BbThread, "id" | "parentThreadId">) => {
-    if (parentThreadId !== null) return false;
-    const before = JSON.stringify(summaries.get(id));
+  const refreshChanged = async ({ id, parentThreadId }: Pick<BbThread, "id" | "parentThreadId">) => parentThreadId === null && refreshTopThread(id);
+  const refreshTopThread = async (id: string) => {
+    const before = JSON.stringify(known.get(id));
     await refresh(id);
-    return JSON.stringify(summaries.get(id)) !== before;
+    return JSON.stringify(known.get(id)) !== before;
   };
 
   bb.background.service("thread-summaries", {
@@ -68,7 +81,7 @@ export function followThreads(
       for (const archived of [false, true]) {
         for (const { id } of threads.filter(({ archivedAt }) => (archivedAt !== null) === archived)) {
           if (signal.aborted) return;
-          if (!summaries.has(id)) await refresh(id);
+          if (!known.has(id)) await refresh(id);
         }
         onChange();
       }
@@ -76,8 +89,9 @@ export function followThreads(
   });
 
   bb.events.on("experimental_thread.events", async ({ thread }) => {
-    if (await refreshChanged(thread)) onChange();
+    if ((await refreshChanged(thread)) || asking.has(thread.id)) onChange();
   });
+  bb.events.on("interaction.pending", onChange);
   for (const event of ["thread.created", "thread.active", "thread.archived", "thread.unarchived", "experimental_thread.parentChanged"] as const) {
     bb.events.on(event, async ({ thread }) => {
       await refreshChanged(thread);
@@ -92,19 +106,32 @@ export function followThreads(
     });
   }
   bb.events.on("thread.deleted", ({ thread }) => {
-    summaries.delete(thread.id);
+    known.delete(thread.id);
     onChange();
   });
 
-  return async () =>
-    (await bb.sdk.threads.list()).map(({ id, projectId, parentThreadId, archivedAt, status }) => ({
-      id,
-      projectId,
-      parentId: parentThreadId,
-      archived: archivedAt !== null,
-      working: AGENT_WORKING.includes(status),
-      summary: summaries.get(id) ?? null,
-    }));
+  return {
+    list: async () => {
+      const threads = await bb.sdk.threads.list();
+      asking = new Set(threads.filter(({ hasPendingInteraction }) => hasPendingInteraction).map(({ id }) => id));
+      return threads.map(({ id, projectId, parentThreadId, archivedAt, status, hasPendingInteraction, latestAttentionAt }) => ({
+        id,
+        projectId,
+        parentId: parentThreadId,
+        archived: archivedAt !== null,
+        working: AGENT_WORKING.includes(status),
+        hasPendingInteraction: hasPendingInteraction,
+        lastActiveAt: latestAttentionAt,
+        summary: null,
+        sittingExpectation: null,
+        ...known.get(id),
+      }));
+    },
+    sittingChanged: async (threadId) => {
+      if (!known.get(threadId)?.sittingExpectation) return;
+      if (await refreshTopThread(threadId)) onChange();
+    },
+  };
 }
 
 /** Les messages de l'humain et les commandes shell de l'agent, sous-agents compris, dans l'ordre du thread. */

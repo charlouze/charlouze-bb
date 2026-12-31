@@ -71,14 +71,23 @@ const pullRequest = (number: number, facts: object = {}) => ({
   url: `https://github.com/charlouze/charlouze-bb/pull/${number}`,
   isDraft: false,
   mergeable: "MERGEABLE",
+  commits: { nodes: [] },
   closingIssuesReferences: { nodes: [] },
   reviews: { nodes: [] },
   ...facts,
 });
 const labels = (...names: string[]) => ({ labels: { nodes: names.map((name) => ({ name })) } });
+const ci = (state: string | null) => ({ commits: { nodes: [{ commit: { statusCheckRollup: state && { state } } }] } });
 const reviews = (...states: [author: object | null, state: string][]) => ({ reviews: { nodes: states.map(([author, state]) => ({ author, state })) } });
 
 describe("la lecture d'un projet", () => {
+  it("dit si la CI échoue sur le dernier commit d'une pull request, et non qu'elle tourne ou manque", async () => {
+    const states = ["FAILURE", "ERROR", "PENDING", "SUCCESS", null];
+    fakeGh(project({ pullRequests: page(states.map((state, index) => pullRequest(index + 1, ci(state)))) }));
+
+    expect((await readTicketsAndPullRequests()).pullRequests.map(({ ciFailing }) => ciFailing)).toEqual([true, true, false, false, false]);
+  });
+
   it("traduit une vraie réponse de GitHub dans les mots du glossaire", async () => {
     fakeGh(fixture("project-charlouze-bb.json"));
 
@@ -104,6 +113,7 @@ describe("la lecture d'un projet", () => {
       url: "https://github.com/charlouze/charlouze-bb/pull/171",
       draft: true,
       conflicting: false,
+      ciFailing: false,
       closes: [160, 161],
       lastReview: null,
       discussion: null,

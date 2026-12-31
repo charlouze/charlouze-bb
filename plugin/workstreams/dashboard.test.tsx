@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DASHBOARD_CHANGED } from "./channel";
@@ -20,7 +20,9 @@ const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
   projectName: "rocca-ventura",
   reference: "#12",
   title: "Le boss de l'enjeu",
+  whoActs: "human",
   detail: null,
+  action: null,
   stepName: "Prêt à développer",
   url: "https://github.com/moi/rocca/issues/12",
   blockedBy: [],
@@ -52,11 +54,11 @@ it("range les chantiers par étape, et mène de chaque carte à GitHub", async (
   );
 
   const review = await slot.findByRole("region", { name: "Revue 1" });
-  expect(within(review).getByRole("listitem").textContent).toBe("charlouze-bbPR #9À relirePrévenirGitHub ↗");
+  expect(within(review).getByRole("listitem").textContent).toBe("charlouze-bbPR #9À toiPrévenirÀ relireGitHub ↗");
   expect(links(review)).toEqual([["GitHub ↗", "https://github.com/moi/bb/pull/9"]]);
   const development = slot.getByRole("region", { name: "Développement 2" });
   expect(within(development).getAllByRole("listitem")).toHaveLength(2);
-  expect(within(development).getByText("Lot · 7 tickets")).toBeTruthy();
+  expect(within(development).getByText("Prêt à développer · Lot · 7 tickets")).toBeTruthy();
 });
 
 it("dit le ticket qui bloque un chantier, et les sous-tickets où il manque une réponse", async () => {
@@ -75,6 +77,34 @@ it("dit le ticket qui bloque un chantier, et les sous-tickets où il manque une 
   expect(card.textContent).toContain("Bloqué par #3");
   expect(card.textContent).toContain("Il manque ta réponse sur #4, #5");
   expect(links(card).slice(0, 3)).toEqual([["#3", "u3"], ["#4", "u4"], ["#5", "u5"]]);
+});
+
+it("dit qui doit agir et pourquoi, et mène au thread ou à GitHub", async () => {
+  const slot = render(() =>
+    view({
+      steps: [
+        {
+          name: "Cadrage",
+          workstreams: [
+            workstream({ stepName: "En cadrage", detail: "Une série de 3 questions t'attend", action: { label: "Répondre", target: { kind: "thread", threadId: "thr_1" } } }),
+            workstream({ id: "proj_1/13", reference: "#13", stepName: "À fusionner", action: { label: "Voir la CI", target: { kind: "github", url: "u13" } } }),
+            workstream({ id: "proj_1/14", whoActs: "agent" }),
+            workstream({ id: "proj_1/15", whoActs: "waiting" }),
+          ],
+        },
+      ],
+    }),
+  );
+
+  const [first, second, third, fourth] = await slot.findAllByRole("listitem");
+  expect(first!.textContent).toContain("À toi");
+  expect(within(first!).getByText("En cadrage · Une série de 3 questions t'attend")).toBeTruthy();
+  expect(third!.textContent).toContain("Agent");
+  expect(fourth!.textContent).toContain("Attente");
+  expect(links(second!)[0]).toEqual(["Voir la CI", "u13"]);
+
+  fireEvent.click(within(first!).getByRole("button", { name: "Répondre #12" }));
+  expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_1" }]);
 });
 
 it("dit quel projet ne se lit pas, pourquoi, et de quand date ce qu'elle en montre", async () => {

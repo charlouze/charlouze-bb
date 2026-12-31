@@ -20,6 +20,7 @@ const pullRequest = (number: number, facts: Partial<PullRequest> = {}): PullRequ
   url: `https://github.com/moi/projet/pull/${number}`,
   draft: false,
   conflicting: false,
+  ciFailing: false,
   closes: [],
   lastReview: null,
   discussion: null,
@@ -50,7 +51,10 @@ const thread = (entries: ThreadEntry[], facts: Partial<DashboardThread> = {}): D
   parentId: null,
   archived: false,
   working: false,
+  hasPendingInteraction: false,
+  lastActiveAt: 1,
   summary: summarizeThread(entries),
+  sittingExpectation: null,
   ...facts,
 });
 /** `référence : nom de l'étape`, pour chaque chantier du projet, avec ces threads. */
@@ -386,5 +390,117 @@ describe("les threads d'un chantier", () => {
     const blocked = project([ticket(1, { blockers: [{ reference: "#5", url: "u", open: true }] })]);
 
     expect(readDashboard([blocked], [thread([human("/implement 1")])]).steps[0]!.workstreams[0]).toMatchObject({ stepName: "En développement", blockedBy: [{ reference: "#5" }] });
+  });
+});
+
+describe("qui doit agir, et l'action", () => {
+  const NOTHING_EXPECTED = { currentSeries: null, guidedReview: null };
+  const series = (unansweredCount: number) => ({ sittingExpectation: { ...NOTHING_EXPECTED, currentSeries: { unansweredCount } } });
+  const guidedReview = (unjudgedCount: number, reviewPosted = false) => ({ sittingExpectation: { ...NOTHING_EXPECTED, guidedReview: { unjudgedCount, reviewPosted } } });
+  const toThread = (label: string, threadId = "thr_1") => ({ label, target: { kind: "thread", threadId } });
+  const toGithub = (label: string, path: string) => ({ label, target: { kind: "github", url: `https://github.com/moi/projet/${path}` } });
+  const cards = (project: DashboardProject, ...threads: DashboardThread[]) =>
+    readDashboard([project], threads).steps.flatMap(({ workstreams }) => workstreams.map(({ reference, whoActs, detail, action }) => ({ reference, whoActs, detail, action })));
+  const framing = project([ticket(1, { labelStep: "framing" })]);
+  const grilling = (facts: Partial<DashboardThread> = {}) => thread([human("/grill-with-docs 1")], facts);
+
+  it.each<[string, Partial<DashboardThread>, string, string | null, string]>([
+    ["travaille", { working: true }, "agent", null, "Ouvrir le thread"],
+    ["est arrêté", {}, "human", "Le thread s'est arrêté", "Ouvrir le thread"],
+    ["est arrêté sur une série", series(3), "human", "Une série de 3 questions t'attend", "Répondre"],
+    ["travaille avec une série en cours", { working: true, ...series(1) }, "human", "Une série de 1 question t'attend", "Répondre"],
+    ["a une série dont il ne manque que l'envoi", series(0), "human", "Une série attend ton envoi", "Répondre"],
+    ["travaille avec une revue non postée", { working: true, ...guidedReview(6) }, "human", "Revue prête · 6 éléments à juger", "Relire"],
+    ["a une revue où tout est jugé", guidedReview(0), "human", "Revue en cours · review pas encore postée", "Relire"],
+    ["travaille, sa review postée", { working: true, ...guidedReview(0, true) }, "agent", null, "Ouvrir le thread"],
+    ["pose une question avec l'outil", { working: true, hasPendingInteraction: true }, "human", "L'agent attend ta réponse", "Répondre"],
+  ])("quand le thread de l'étape %s", (_, facts, whoActs, detail, label) => {
+    expect(cards(framing, grilling(facts))).toEqual([{ reference: "#1", whoActs, detail, action: toThread(label) }]);
+  });
+
+  it("dit ce qui attend l'humain avant le genre du ticket", () => {
+    expect(cards(project([ticket(1, { kind: "wayfinderMap" })]), thread([human("/wayfinder 1")], series(3)))).toMatchObject([{ detail: "Une série de 3 questions t'attend · carte wayfinder" }]);
+  });
+
+  it("compte la question que pose un thread enfant, et ouvre son parent", () => {
+    const child = thread([], { id: "enfant", parentId: "thr_1", working: true, hasPendingInteraction: true, summary: null });
+
+    expect(cards(framing, grilling(), child)).toMatchObject([{ whoActs: "human", action: toThread("Répondre") }]);
+  });
+
+  it("laisse à l'humain la question d'un tri qui travaille, même quand le chantier est bloqué", () => {
+    const blocked = project([ticket(1, { blockers: [{ reference: "#3", url: "u3", open: true }] })]);
+
+    expect(cards(blocked, thread([human("/triage 1")], { working: true, hasPendingInteraction: true }))).toMatchObject([{ whoActs: "human", detail: "L'agent attend ta réponse", action: null }]);
+  });
+
+  it("ouvre le thread qui attend l'humain, sinon celui qui travaille, sinon le dernier actif", () => {
+    const old = grilling({ id: "vieux", lastActiveAt: 1 });
+    const recent = grilling({ id: "récent", lastActiveAt: 9 });
+    const working = grilling({ id: "travaille", working: true });
+    const awaiting = grilling({ id: "attend", ...series(2) });
+
+    expect(cards(framing, old, recent)).toMatchObject([{ action: toThread("Ouvrir le thread", "récent") }]);
+    expect(cards(framing, old, recent, working)).toMatchObject([{ whoActs: "agent", action: toThread("Ouvrir le thread", "travaille") }]);
+    expect(cards(framing, old, recent, working, awaiting)).toMatchObject([{ whoActs: "agent", action: toThread("Répondre", "attend") }]);
+  });
+
+  it("laisse à l'humain, sans action, une étape que personne ne mène ; un thread archivé ne la mène plus", () => {
+    expect(cards(framing, grilling({ archived: true, working: true, ...series(3) }))).toEqual([{ reference: "#1", whoActs: "human", detail: null, action: null }]);
+  });
+
+  it("mène à GitHub pour préciser, sur le ticket où il manque la réponse", () => {
+    expect(cards(project([ticket(1, { labelStep: "clarification" })]))).toMatchObject([{ whoActs: "human", action: toGithub("Répondre", "issues/1") }]);
+    const batch = [ticket(1, { kind: "batch", subTicketCount: 1 }), ticket(2, { parent: 1, labelStep: "clarification" })];
+    expect(cards(project(batch))).toMatchObject([{ action: toGithub("Répondre", "issues/2") }]);
+  });
+
+  it.each([
+    [false, "Approuvée", "Fusionner"],
+    [true, "Approuvée, mais la CI échoue", "Voir la CI"],
+  ])("mène à la pull request pour fusionner, CI en échec : %s", (ciFailing, detail, label) => {
+    const approved = project([ticket(1)], [pullRequest(9, { closes: [1], lastReview: "approved", ciFailing })]);
+
+    // L'ancien thread de revue ne mène pas la fusion.
+    expect(cards(approved, thread([human("/guided-review 9")]))).toEqual([{ reference: "#1", whoActs: "human", detail, action: toGithub(label, "pull/9") }]);
+  });
+
+  describe("en attente", () => {
+    const blocked = ticket(1, { blockers: [{ reference: "#3", url: "u3", open: true }] });
+    const developing = (facts: Partial<DashboardThread> = {}) => thread([human("/implement 2")], { id: "dev", working: true, ...facts });
+
+    it("quand un ticket ouvert le bloque, sauf si un thread travaille ou attend l'humain", () => {
+      const implementing = (facts: Partial<DashboardThread>) => thread([human("/implement 1")], facts);
+
+      expect(cards(project([blocked]))).toMatchObject([{ whoActs: "waiting", action: null }]);
+      expect(cards(project([blocked]), implementing({}))).toMatchObject([{ whoActs: "waiting" }]);
+      expect(cards(project([blocked]), implementing({ working: true }))).toMatchObject([{ whoActs: "agent" }]);
+      expect(cards(project([blocked]), implementing(series(1)))).toMatchObject([{ whoActs: "human" }]);
+    });
+
+    it.each([
+      ["un développement", "/implement 2", "Développement de #2 en cours sur le projet"],
+      ["une reprise", "/rework-pr 9", "Reprise de #9 en cours sur le projet"],
+      ["un développement sans numéro", "/implement ce plan", "Développement en cours sur le projet"],
+    ])("quand %s du projet travaille déjà", (_, command, detail) => {
+      const both = project([ticket(1), ticket(2)], [pullRequest(9, { closes: [2] }), pullRequest(10, { conflicting: true })]);
+      const waiting = cards(both, thread([human(command)], { working: true })).filter(({ whoActs }) => whoActs === "waiting");
+
+      expect(waiting).toEqual([
+        { reference: "PR #10", whoActs: "waiting", detail, action: null },
+        { reference: "#1", whoActs: "waiting", detail, action: null },
+      ]);
+    });
+
+    it("n'est retenu ni par un thread arrêté, ni par un autre projet, ni pour une autre étape, ni quand son propre thread est arrêté", () => {
+      const both = project([ticket(1), ticket(2)]);
+      const turnOfFirst = (project: DashboardProject, ...threads: DashboardThread[]) => cards(project, ...threads).find(({ reference }) => reference === "#1")!.whoActs;
+
+      expect(turnOfFirst(both, developing())).toBe("waiting");
+      expect(turnOfFirst(both, developing({ working: false }))).toBe("human");
+      expect(turnOfFirst(both, developing({ projectId: "proj_2" }))).toBe("human");
+      expect(turnOfFirst(project([ticket(1, { labelStep: "framing" }), ticket(2)]), developing())).toBe("human");
+      expect(turnOfFirst(both, developing(), thread([human("/implement 1")]))).toBe("human");
+    });
   });
 });

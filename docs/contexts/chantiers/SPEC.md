@@ -60,6 +60,18 @@ L'étape d'un thread est celle de la dernière commande d'étape qu'il a reçue.
 
 Un thread s'occupe de l'étape d'un chantier s'il lui est rattaché, s'il n'est pas archivé, et si son étape est celle du chantier. S'il ne travaille pas, il faut aussi qu'aucun autre thread du chantier n'ait reçu ensuite une commande d'une autre étape. Tant qu'un thread travaille, le chantier prend l'étape de ce thread, quoi que dise GitHub ; si plusieurs travaillent, celle du dernier qui a reçu une commande. Un thread de tri ne change pas l'étape d'un chantier.
 
+## Qui doit agir
+
+C'est à l'agent d'agir si un thread du chantier travaille et n'attend pas de réponse de l'humain. Sauf si un de ses threads attend une réponse de l'humain, le chantier est en attente s'il est bloqué, ou si aucun thread ne s'occupe de son étape et qu'un autre développement du projet empêche de la lancer. Dans tous les autres cas, c'est à l'humain d'agir.
+
+Un thread attend une réponse de l'humain s'il a une série en cours, une revue guidée dont la review n'est pas postée, ou une question que l'agent a posée avec l'outil de bb. Une série en cours ne compte plus une fois le grilling signalé comme fini.
+
+## Aller où l'humain doit agir
+
+Si un thread s'occupe de l'étape, l'action du chantier ouvre ce thread. S'il y en a plusieurs, elle ouvre celui qui attend une réponse de l'humain, sinon celui qui travaille, sinon le dernier actif.
+
+Pour un chantier à préciser, l'action ouvre le ticket sur GitHub. Pour un chantier à fusionner, elle ouvre la pull request sur GitHub, et le dashboard signale si la CI échoue.
+
 ## Dashboard
 
 Le dashboard réunit les chantiers de tous les projets. Chaque vue et chaque chantier ont une adresse, que l'humain peut garder ou partager.

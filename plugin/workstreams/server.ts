@@ -3,11 +3,12 @@
 // redémarrage relit tout.
 import type { BbPluginApi, PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
+import type { SittingExpectation } from "../sitting";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { Repository } from "./host-contract";
 import { isAttachedTo, readDashboard, type DashboardProject, type ProjectReading } from "./reader";
 import type { workstreamsRpcContract } from "./rpc-contract";
-import { followThreads, type TimelineRow } from "./threads";
+import { followThreads, type FollowedThreads, type TimelineRow } from "./threads";
 
 /** Une lecture plus récente sert à tous les écrans. */
 const FRESH_MS = 30_000;
@@ -22,15 +23,16 @@ interface CachedProject extends LastReading {
   triedAt: number;
 }
 
-/** `readProject` lit un dépôt sur la machine `hostId`, et `readTimeline` tout le timeline d'un thread. */
-export function workstreamsHandlers(
+/** `readProject` lit un dépôt sur la machine `hostId`, `readTimeline` tout le timeline d'un thread, et `readSittingExpectation` ce qu'une séance y attend. */
+export function serveWorkstreams(
   bb: BbPluginApi,
   readProject: (repository: Repository, hostId: string) => Promise<ProjectReading>,
   readTimeline: (threadId: string) => Promise<TimelineRow[]>,
-): PluginRpcHandlers<typeof workstreamsRpcContract> {
+  readSittingExpectation: (threadId: string) => Promise<SittingExpectation>,
+): Pick<FollowedThreads, "sittingChanged"> & { handlers: PluginRpcHandlers<typeof workstreamsRpcContract> } {
   const readings = new Map<string, CachedProject>();
   const signal = () => bb.realtime.publish(DASHBOARD_CHANGED, {});
-  const listThreads = followThreads(bb, readTimeline, {
+  const { list: listThreads, sittingChanged } = followThreads(bb, readTimeline, readSittingExpectation, {
     onChange: signal,
     // GitHub ne se relit qu'à la prochaine demande : page fermée, rien ne part.
     onStop: async (threadId) => {
@@ -53,7 +55,7 @@ export function workstreamsHandlers(
     signal();
   };
 
-  return {
+  const handlers: PluginRpcHandlers<typeof workstreamsRpcContract> = {
     // La vue part sans attendre GitHub : chaque lecture finie prévient l'app, qui la redemande.
     getDashboard: async () => {
       const [projects, threads] = await Promise.all([bb.sdk.projects.list(), listThreads()]);
@@ -71,6 +73,7 @@ export function workstreamsHandlers(
       return readDashboard(shown, threads);
     },
   };
+  return { handlers, sittingChanged };
 }
 
 /** Le dépôt de GitHub auquel mène ce remote, en HTTPS ou en SSH, ou `null` s'il est ailleurs. shortcut: ni GitHub Enterprise, ni alias SSH ; à étendre si un projet en a besoin. */

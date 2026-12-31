@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 const TONES = {
   success: "bg-success/10 text-success-foreground",
   attention: "bg-surface-attention text-warning-text",
+  inProgress: "bg-timeline-accent/10 text-muted-foreground",
   neutral: "bg-secondary text-muted-foreground",
 };
 

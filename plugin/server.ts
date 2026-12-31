@@ -36,9 +36,10 @@ import {
   type GuidedReviewView,
 } from "./guided-review/reader";
 import { AGENT_WORKING, type ThreadStatus } from "./lib/thread-status";
+import { readSittingExpectation, type SittingExpectation } from "./sitting";
 import type { MetadataPatch, ThreadMessage } from "./thread";
 import { workstreamsRpcContract } from "./workstreams/rpc-contract";
-import { workstreamsHandlers } from "./workstreams/server";
+import { serveWorkstreams } from "./workstreams/server";
 
 const STATE_FILE = "grilling.json";
 
@@ -229,6 +230,13 @@ async function readInput(bb: BbPluginApi, threadId: string): Promise<GrillingInp
   return { ...thread, stateFileContent };
 }
 
+/** Ce qu'une séance attend de l'humain dans ce thread. Seule la fin d'un grilling demande le fichier d'état : sans série en cours, il ne se lit pas. */
+async function readThreadExpectation(bb: BbPluginApi, threadId: string): Promise<SittingExpectation> {
+  const thread = await readThread(bb, threadId);
+  const expectation = readSittingExpectation(thread);
+  return expectation.currentSeries === null ? expectation : readSittingExpectation({ ...thread, stateFileContent: await readStateFileContent(bb, threadId) });
+}
+
 export default async function plugin(bb: BbPluginApi) {
   const host = bb.hosts.experimental_client({ contract: hostContract });
   /** La lecture de GitHub en cours, par thread : l'agent vient de s'y arrêter. */
@@ -239,8 +247,16 @@ export default async function plugin(bb: BbPluginApi) {
   const patchMetadata = async (threadId: string, patch: MetadataPatch) => {
     await bb.sdk.threads.updatePluginMetadata({ threadId, ...patch });
     signal(threadId);
+    void workstreams.sittingChanged(threadId);
     return null;
   };
+  const workstreams = serveWorkstreams(
+    bb,
+    (repository, hostId) => host.call("readProject", repository, { hostId }),
+    // Codex replie ses tours terminés, et avec eux les commandes de l'agent.
+    (threadId) => readTimeline(bb, threadId, { includeNestedRows: "true" }),
+    (threadId) => readThreadExpectation(bb, threadId),
+  );
 
   bb.rpc.register(rpcContract, {
     getView: async ({ threadId }) => readGrilling(await readInput(bb, threadId)),
@@ -250,12 +266,7 @@ export default async function plugin(bb: BbPluginApi) {
     saveVerdicts: ({ threadId, verdicts }) => patchMetadata(threadId, unsentVerdictsPatch(verdicts)),
     saveVerdictText: ({ threadId, key, kind, messageId, text }) => patchMetadata(threadId, verdictTextPatch(key, kind, messageId, text)),
     saveReviewEvent: ({ threadId, messageId, event }) => patchMetadata(threadId, reviewEventPatch({ messageId, event })),
-    ...workstreamsHandlers(
-      bb,
-      (repository, hostId) => host.call("readProject", repository, { hostId }),
-      // Codex replie ses tours terminés, et avec eux les commandes de l'agent.
-      (threadId) => readTimeline(bb, threadId, { includeNestedRows: "true" }),
-    ),
+    ...workstreams.handlers,
   });
 
   bb.agents.configure(() => ({ tools: [], skills: [], instructions: GRILLING_INSTRUCTIONS }));
