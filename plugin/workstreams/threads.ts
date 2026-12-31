@@ -1,5 +1,5 @@
 // Les threads de bb pour le dashboard : le serveur en garde le résumé en mémoire, et le relit quand bb dit que le thread a changé,
-// jamais pour afficher la page. Leur état, lui, se lit dans la liste de bb à chaque demande.
+// ou s'il ne l'a pas encore lu quand une étape se lance, jamais pour afficher la page. Leur état, lui, se lit dans la liste de bb à chaque demande.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
 import { AGENT_WORKING } from "../lib/thread-status";
@@ -25,6 +25,10 @@ type BbThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[numbe
 export interface FollowedThreads {
   /** Les threads de bb, sans en relire aucun. */
   list: () => Promise<DashboardThread[]>;
+  /** Résume les threads que le démarrage n'a pas encore lus, et attend les relectures en cours : de quoi décider d'un lancement. Un thread qui ne se lit pas reste sans résumé, et ne retient rien. */
+  allSummarized: () => Promise<void>;
+  /** À dire quand le dashboard vient de créer un thread avec ce message : il compte aussitôt, sans attendre que bb le montre dans son timeline. */
+  threadLaunched: (threadId: string, message: string) => void;
   /** À dire quand ce que Séances sait d'un thread a changé sans que bb le dise : une réponse gardée, une review notée comme postée. */
   sittingChanged: (threadId: string) => Promise<void>;
 }
@@ -40,6 +44,8 @@ export function followThreads(
   { onChange, onStop }: { onChange: () => void; onStop: (threadId: string) => Promise<void> },
 ): FollowedThreads {
   const known = new Map<string, { summary: ThreadSummary; sittingExpectation: SittingExpectation | null }>();
+  /** Le premier message des threads que le dashboard a lancés. */
+  const launched = new Map<string, ThreadEntry>();
   /** Les threads qui posaient une question : bb ne dit pas qu'elle a sa réponse, seulement que le thread a changé. */
   let asking = new Set<string>();
   /** Par thread, la fin de sa dernière lecture demandée, et celle qui attend encore son tour. */
@@ -48,7 +54,9 @@ export function followThreads(
 
   const read = async (threadId: string) => {
     try {
-      const summary = summarizeThread(toEntries(await readTimeline(threadId)));
+      const entries = toEntries(await readTimeline(threadId));
+      const firstMessage = launched.get(threadId);
+      const summary = summarizeThread(firstMessage === undefined || entries.some(({ kind }) => kind === "humanMessage") ? entries : [firstMessage, ...entries]);
       // Sans commande d'étape, il n'est rattaché à rien : ce qu'il attend ne se montre pas.
       known.set(threadId, { summary, sittingExpectation: summary.commands.length === 0 ? null : await readSittingExpectation(threadId) });
     } catch (cause) {
@@ -107,6 +115,7 @@ export function followThreads(
   }
   bb.events.on("thread.deleted", ({ thread }) => {
     known.delete(thread.id);
+    launched.delete(thread.id);
     onChange();
   });
 
@@ -126,6 +135,16 @@ export function followThreads(
         sittingExpectation: null,
         ...known.get(id),
       }));
+    },
+    allSummarized: async () => {
+      for (const { id, parentThreadId } of await bb.sdk.threads.list()) if (parentThreadId === null && !known.has(id)) await refresh(id);
+      await Promise.all(readings.values());
+    },
+    threadLaunched: (threadId, message) => {
+      const entry: ThreadEntry = { kind: "humanMessage", text: message, at: Date.now() };
+      launched.set(threadId, entry);
+      known.set(threadId, { summary: summarizeThread([entry]), sittingExpectation: null });
+      onChange();
     },
     sittingChanged: async (threadId) => {
       if (!known.get(threadId)?.sittingExpectation) return;

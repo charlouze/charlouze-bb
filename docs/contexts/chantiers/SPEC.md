@@ -74,6 +74,24 @@ L'humain arrive sur la conversation si l'agent y a posé une question avec l'out
 
 Pour un chantier à préciser, l'action ouvre le ticket sur GitHub. Pour un chantier à fusionner, elle ouvre la pull request sur GitHub, et le dashboard signale si la CI échoue.
 
+## Lancer une étape
+
+Si aucun thread ne s'occupe de l'étape, l'action du chantier lance un nouveau thread dans le projet, puis l'ouvre. Ce thread ne reçoit qu'un message, la commande de l'étape :
+
+| Étape | Ce que fait le thread |
+|---|---|
+| Tri | trie tous les tickets à trier du projet |
+| Cadrage | mène un grilling sur le ticket, continue la carte wayfinder, ou découpe la change spec |
+| Développement | développe la change spec, le lot ou le ticket |
+| Revue | mène la revue guidée de la pull request |
+| Reprise | corrige la pull request et répond à la review |
+
+Le thread lancé utilise Claude Code et travaille dans le dépôt principal du projet. Son nom donne l'étape, puis le numéro et le titre du chantier.
+
+Lancer une étape n'archive et ne modifie aucun autre thread. Si l'humain appuie deux fois, un seul thread est créé.
+
+Si le chantier a changé d'étape entre-temps, ou si bb refuse le lancement, aucun thread n'est créé et le dashboard dit pourquoi.
+
 ## Dashboard
 
 Le dashboard réunit les chantiers de tous les projets. Chaque vue et chaque chantier ont une adresse, que l'humain peut garder ou partager.

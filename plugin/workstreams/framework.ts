@@ -20,6 +20,13 @@ const STEP_BY_COMMAND = new Map<string, Step>([
   ["guided-review", "review"],
   ["rework-pr", "rework"],
 ]);
+/** Les commandes que lance le dashboard, préfixe de leur plugin compris. */
+export const LAUNCHED_COMMANDS = {
+  grilling: "/mattpocock-skills:grill-with-docs",
+  wayfinderMap: "/mattpocock-skills:wayfinder",
+  slicing: "/mattpocock-skills:to-tickets",
+  guidedReview: "/charlouze-skills:guided-review",
+};
 /** Une commande au tout début d'un message, avec ou sans le préfixe de son plugin, et la première ligne de ses arguments. */
 const COMMAND = /^\s*\/(?:(?:mattpocock|charlouze)-skills:)?([\w-]+)(?!\S)\s*(.*)/;
 /** Un numéro ou une adresse GitHub, à la suite des précédents. « 3px » et « 1.5 » ne citent rien. */

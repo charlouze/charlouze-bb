@@ -1,27 +1,21 @@
-// La page « Chantiers » : elle montre la vue que rend le serveur, sans rien y calculer, et la redemande tant qu'elle est affichée.
+// La page « Chantiers » : elle montre la vue que rend le serveur, sans rien y calculer, la redemande tant qu'elle est affichée, et demande
+// au serveur de lancer une étape.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { errorMessage } from "@/lib/error-message";
 import { useOpenThread } from "../thread-arrival";
 import { DASHBOARD_CHANGED } from "./channel";
-import type { Action, DashboardView, ProjectFailure, TicketLink, WhoActs, Workstream } from "./reader";
+import { PROJECT_FAILURES } from "./failures";
+import type { Action, DashboardView, LaunchRequest, TicketLink, WhoActs, Workstream } from "./reader";
 import type { workstreamsRpcContract } from "./rpc-contract";
 
 /** À enregistrer tel quel : la page, son adresse et son entrée dans la navigation de bb. */
 export const dashboardPanel = { id: "dashboard", title: "Chantiers", icon: "Workflow", path: "chantiers", component: Dashboard };
 
 const REFRESH_MS = 60_000;
-
-const FAILURES: Record<ProjectFailure, string> = {
-  ghMissing: "gh n'est pas installé sur la machine du projet",
-  notConnected: "gh n'est pas connecté sur la machine du projet",
-  noAnswer: "GitHub ne répond pas",
-  repositoryNotFound: "son dépôt est introuvable sur GitHub avec le compte de gh",
-  quotaExhausted: "le quota de GitHub est épuisé",
-  unknown: "la lecture a échoué, le journal du plugin peut en dire plus",
-};
 
 const WHO_ACTS: Record<WhoActs, { name: string; tone: "attention" | "inProgress" | "neutral" }> = {
   human: { name: "À toi", tone: "attention" },
@@ -73,7 +67,7 @@ function Dashboard() {
       )}
       {view?.unreadable.map(({ id, name, failure, readAt }) => (
         <Notice key={id} role="status">
-          <strong className="font-semibold">{name}</strong> ne se lit pas : {FAILURES[failure]}. {readAt === null ? "Aucune lecture n'a encore réussi." : `Dernière lecture le ${formatTime(readAt)}.`}
+          <strong className="font-semibold">{name}</strong> ne se lit pas : {PROJECT_FAILURES[failure]}. {readAt === null ? "Aucune lecture n'a encore réussi." : `Dernière lecture le ${formatTime(readAt)}.`}
         </Notice>
       ))}
       {view?.firstReadingPending && <p className="text-muted-foreground">Lecture de GitHub…</p>}
@@ -142,9 +136,36 @@ function ActionButton({ action: { label, target }, reference, variant }: { actio
         </GithubLink>
       </Button>
     );
+  if (target.kind === "launch") return <LaunchButton request={target.request} label={label} reference={reference} variant={variant} />;
   return (
     <Button variant={variant} size="sm" aria-label={accessibleName} onClick={() => openThread(target.threadId, target.place)}>
       {label}
+    </Button>
+  );
+}
+
+/** Lance l'étape, puis ouvre son thread. Un refus se dit hors de la carte, qui peut changer de place ou disparaître avec lui. */
+function LaunchButton({ request, label, reference, variant }: { request: LaunchRequest; label: string; reference: string; variant: "default" | "outline" }) {
+  const rpc = useRpc<typeof workstreamsRpcContract>();
+  const openThread = useOpenThread();
+  const [launching, setLaunching] = useState(false);
+  const refuse = (reason: string) => toast.error(`${reference} n'est pas lancé : ${reason}`);
+  const launch = async () => {
+    setLaunching(true);
+    try {
+      const result = await rpc.call("launchStep", request);
+      if (result.kind === "launched") openThread(result.threadId, "conversation");
+      else refuse(result.reason);
+    } catch (cause) {
+      refuse(errorMessage(cause));
+    } finally {
+      setLaunching(false);
+    }
+  };
+  const shownLabel = launching ? "Lancement…" : label;
+  return (
+    <Button variant={variant} size="sm" aria-label={`${shownLabel} ${reference}`} disabled={launching} onClick={() => void launch()}>
+      {shownLabel}
     </Button>
   );
 }

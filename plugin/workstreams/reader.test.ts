@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ArrivalPlace } from "../sitting";
-import { readDashboard, summarizeThread, type DashboardProject, type DashboardThread, type PullRequest, type ThreadEntry, type Ticket } from "./reader";
+import { readDashboard, readLaunch, summarizeThread, type DashboardProject, type DashboardThread, type PullRequest, type Step, type ThreadEntry, type Ticket } from "./reader";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   number,
@@ -447,8 +447,10 @@ describe("qui doit agir, et l'action", () => {
     expect(cards(framing, old, recent, working, awaiting)).toMatchObject([{ whoActs: "agent", action: toThread("Répondre", "attend", "currentSeries") }]);
   });
 
-  it("laisse à l'humain, sans action, une étape que personne ne mène ; un thread archivé ne la mène plus", () => {
-    expect(cards(framing, grilling({ archived: true, working: true, ...series(3) }))).toEqual([{ reference: "#1", whoActs: "human", detail: null, action: null }]);
+  it("laisse à l'humain une étape que personne ne mène, à lancer ; un thread archivé ne la mène plus", () => {
+    const action = { label: "Cadrer", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/1", step: "framing" } } };
+
+    expect(cards(framing, grilling({ archived: true, working: true, ...series(3) }))).toEqual([{ reference: "#1", whoActs: "human", detail: null, action }]);
   });
 
   it("mène à GitHub pour préciser, sur le ticket où il manque la réponse", () => {
@@ -504,5 +506,49 @@ describe("qui doit agir, et l'action", () => {
       expect(turnOfFirst(project([ticket(1, { labelStep: "framing" }), ticket(2)]), developing())).toBe("human");
       expect(turnOfFirst(both, developing(), thread([human("/implement 1")]))).toBe("human");
     });
+  });
+});
+
+describe("le lancement d'une étape", () => {
+  const request = (step: Step, number = 1) => ({ projectId: "proj_1", workstreamId: `proj_1/${number}`, step });
+  const actions = (project: DashboardProject) => readDashboard([project], []).steps.flatMap(({ workstreams }) => workstreams.map(({ action }) => action));
+  const framing = project([ticket(1, { labelStep: "framing" })]);
+
+  it.each<[string, DashboardProject, Step, number, string, string, string]>([
+    ["un ticket à cadrer", framing, "framing", 1, "Cadrer", "/mattpocock-skills:grill-with-docs 1", "Cadrage · #1 Ticket 1"],
+    ["une carte wayfinder", project([ticket(1, { kind: "wayfinderMap" })]), "framing", 1, "Continuer", "/mattpocock-skills:wayfinder 1", "Cadrage · #1 Ticket 1"],
+    ["une change spec à découper", project([ticket(1, { kind: "changeSpec" })]), "framing", 1, "Découper", "/mattpocock-skills:to-tickets 1", "Cadrage · #1 Ticket 1"],
+    ["une pull request sans ticket", project([], [pullRequest(9)]), "review", 9, "Relire", "/charlouze-skills:guided-review 9", "Revue · PR #9 Pull request 9"],
+    ["la pull request d'un ticket", project([ticket(1)], [pullRequest(9, { closes: [1] })]), "review", 1, "Relire", "/charlouze-skills:guided-review 9", "Revue · #1 Ticket 1"],
+    ["la pull request de deux tickets", project([ticket(1), ticket(2)], [pullRequest(9, { closes: [1, 2] })]), "review", 1, "Relire", "/charlouze-skills:guided-review 9", "Revue · #1, #2 Pull request 9"],
+  ])("envoie la commande seule, et nomme le thread, pour %s", (_, project, step, number, label, message, threadTitle) => {
+    expect(actions(project)).toEqual([{ label, target: { kind: "launch", request: request(step, number) } }]);
+    expect(readLaunch(project, [], request(step, number))).toEqual({ kind: "allowed", message, threadTitle });
+  });
+
+  it("est refusé quand le chantier n'est plus à l'étape que voyait l'humain, ou plus là", () => {
+    const reviewed = project([ticket(1)], [pullRequest(9, { closes: [1] })]);
+
+    expect(readLaunch(reviewed, [], request("framing"))).toEqual({ kind: "refused", reason: "le chantier a changé d'étape, il est maintenant « À relire »" });
+    expect(readLaunch(framing, [], request("framing", 4))).toEqual({ kind: "refused", reason: "ce chantier n'est plus au dashboard" });
+  });
+
+  it("est refusé quand un thread s'occupe déjà de l'étape, même arrêté, mais pas s'il est archivé", () => {
+    const grilling = [human("/grill-with-docs 1")];
+
+    expect(readLaunch(framing, [thread(grilling)], request("framing"))).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
+    expect(readLaunch(framing, [thread(grilling, { archived: true })], request("framing"))).toMatchObject({ kind: "allowed" });
+  });
+
+  it("n'est ni proposé ni permis quand le projet ne se lit pas, même s'il s'est déjà lu", () => {
+    const unreadable = { ...framing, failure: "quotaExhausted" as const };
+
+    expect(actions(unreadable)).toEqual([null]);
+    expect(readLaunch(unreadable, [], request("framing"))).toEqual({ kind: "refused", reason: "son projet ne se lit pas : le quota de GitHub est épuisé" });
+  });
+
+  it("ne concerne pas encore les autres étapes", () => {
+    expect(actions(project([ticket(1), ticket(2, { labelStep: "triage" })], [pullRequest(9, { conflicting: true })]))).toEqual([null, null, null]);
+    expect(readLaunch(project([ticket(1)]), [], request("development"))).toEqual({ kind: "refused", reason: "cette étape ne se lance pas d'ici" });
   });
 });

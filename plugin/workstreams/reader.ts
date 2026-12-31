@@ -5,10 +5,18 @@ import { z } from "zod";
 import { counted } from "../lib/counted";
 import { ghFailureSchema } from "../lib/gh-failure";
 import type { SittingExpectation, ArrivalPlace } from "../sitting";
-import { readCreations, readStepCommand } from "./framework";
+import { PROJECT_FAILURES } from "./failures";
+import { LAUNCHED_COMMANDS, readCreations, readStepCommand } from "./framework";
 
 /** Les étapes, dans l'ordre du flux. */
-export type Step = "triage" | "clarification" | "framing" | "development" | "review" | "rework" | "merge";
+const stepSchema = z.enum(["triage", "clarification", "framing", "development", "review", "rework", "merge"]);
+export type Step = z.infer<typeof stepSchema>;
+
+/** Ce que l'app demande de lancer : un chantier, et l'étape que l'humain y voyait. */
+export const launchRequestSchema = z.object({ projectId: z.string().min(1), workstreamId: z.string().min(1), step: stepSchema }).strict();
+export type LaunchRequest = z.infer<typeof launchRequestSchema>;
+/** Ce qui part dans le thread à créer, et son nom ; ou pourquoi rien ne part, tel que l'humain le lit. */
+export type LaunchPermission = { kind: "allowed"; message: string; threadTitle: string } | { kind: "refused"; reason: string };
 
 const ticketSchema = z.object({
   number: z.number(),
@@ -115,10 +123,10 @@ export interface TicketLink {
 }
 /** Qui doit agir sur un chantier : l'humain, l'agent, ou personne tant qu'il est en attente. */
 export type WhoActs = "human" | "agent" | "waiting";
-/** Où mène l'action d'un chantier. */
+/** Où mène l'action d'un chantier, ou ce qu'elle lance. */
 export interface Action {
   label: string;
-  target: { kind: "thread"; threadId: string; place: ArrivalPlace } | { kind: "github"; url: string };
+  target: { kind: "thread"; threadId: string; place: ArrivalPlace } | { kind: "github"; url: string } | { kind: "launch"; request: LaunchRequest };
 }
 export interface Workstream {
   /** L'identifiant bb de son projet, puis son numéro. */
@@ -130,7 +138,7 @@ export interface Workstream {
   whoActs: WhoActs;
   /** Pourquoi c'est à l'humain, ou pourquoi il est en attente, puis le genre de son ticket principal et le nombre de ses sous-tickets. */
   detail: string | null;
-  /** `null` quand il faudrait lancer son étape. */
+  /** `null` quand il faudrait lancer son étape et que le dashboard ne le peut pas. */
   action: Action | null;
   /** Le nom de son étape. */
   stepName: string;
@@ -159,6 +167,7 @@ const STEPS: { step: Step; name: string; withoutThread: string; withThread?: str
 ];
 /** Les étapes dont un projet ne mène qu'une à la fois. */
 const EXCLUSIVE_STEPS: Step[] = ["development", "rework"];
+const stepOf = (step: Step) => STEPS.find((known) => known.step === step)!;
 const KIND_NAMES = { changeSpec: "Change spec", batch: "Lot", wayfinderMap: "Carte wayfinder" };
 
 export function readDashboard(projects: DashboardProject[], threads: DashboardThread[]): DashboardView {
@@ -167,12 +176,23 @@ export function readDashboard(projects: DashboardProject[], threads: DashboardTh
   const workstreams = shown.flatMap((project) => readWorkstreams(project, topThreads));
   return {
     steps: STEPS.flatMap(({ step, name }) => {
-      const atStep = workstreams.filter((workstream) => workstream.step === step).map(({ step: _, ...workstream }) => workstream);
+      const atStep = workstreams.filter((workstream) => workstream.step === step).map(({ step: _, launch: __, ...workstream }) => workstream);
       return atStep.length === 0 ? [] : [{ name, workstreams: atStep }];
     }),
     unreadable: shown.flatMap(({ id, name, failure, readAt }) => (failure === null ? [] : [{ id, name, failure, readAt }])),
     firstReadingPending: shown.some(({ lastReading, failure }) => lastReading === null && failure === null),
   };
+}
+
+/** Le lancement que demande l'humain, si l'action de ce chantier le permet encore. */
+export function readLaunch(project: DashboardProject, threads: DashboardThread[], { workstreamId, step }: LaunchRequest): LaunchPermission {
+  if (project.failure !== null) return { kind: "refused", reason: `son projet ne se lit pas : ${PROJECT_FAILURES[project.failure]}` };
+  const workstream = readWorkstreams(project, readTopThreads(threads)).find(({ id }) => id === workstreamId);
+  if (workstream === undefined) return { kind: "refused", reason: "ce chantier n'est plus au dashboard" };
+  const { launch, action, stepName, reference, title } = workstream;
+  if (workstream.step !== step) return { kind: "refused", reason: `le chantier a changé d'étape, il est maintenant « ${stepName} »` };
+  if (launch === null) return { kind: "refused", reason: action?.target.kind === "thread" ? "un thread s'occupe déjà de cette étape" : "cette étape ne se lance pas d'ici" };
+  return { kind: "allowed", message: launch.message, threadTitle: `${stepOf(step).name} · ${reference} ${title}` };
 }
 
 /** Si la discussion de cette pull request est à lire : elle coûte une requête de plus, et ne compte qu'après une demande de changements. */
@@ -197,8 +217,8 @@ export function isAttachedTo(project: Pick<DashboardProject, "id" | "repositoryN
   return thread !== undefined && attachedNumbers(project, topThreadFinder(threads)(thread)).length > 0;
 }
 
-function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[]): (Workstream & { step: Step })[] {
-  const { id, name, lastReading } = project;
+function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[]): (Workstream & { step: Step; launch: StepLaunch | null })[] {
+  const { id, name, lastReading, failure } = project;
   if (lastReading?.kind !== "read") return [];
   const { tickets, pullRequests } = lastReading;
   const mainTicketOf = mainTicketFinder(tickets);
@@ -217,10 +237,13 @@ function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[
     const otherWork = attending === null && EXCLUSIVE_STEPS.includes(step) ? exclusiveWork : null;
     // Un tri qui travaille ne mène pas l'étape, mais sa question attend l'humain elle aussi.
     const awaiting = [attending, ...threads.filter(({ working }) => working)].flatMap((thread) => (thread && expectationOf(thread)) ?? [])[0];
-    const { withoutThread, withThread = withoutThread } = STEPS.find((known) => known.step === step)!;
+    const { withoutThread, withThread = withoutThread } = stepOf(step);
     const subject = mainTickets.length === 1 ? mainTicket! : pullRequest!;
+    const workstreamId = `${id}/${(mainTicket ?? pullRequest!).number}`;
+    // Un projet qui ne se lit plus garde ses chantiers, mais rien ne s'y lance.
+    const launch = attending === null && failure === null ? launchOf(step, mainTicket, pullRequest) : null;
     return {
-      id: `${id}/${(mainTicket ?? pullRequest!).number}`,
+      id: workstreamId,
       projectName: name,
       reference: mainTicket ? mainTickets.map(({ number }) => `#${number}`).join(", ") : `PR #${pullRequest!.number}`,
       title: subject.title,
@@ -229,8 +252,12 @@ function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[
         awaiting?.reason ?? (step === "merge" ? mergeReason(pullRequest!) : attending !== null ? stopReason(attending) : blockedBy.length > 0 ? null : otherWork),
         mainTickets.length === 1 ? kindDetail(mainTicket!) : null,
       ),
-      action: actionOf(step, attending, pullRequest, [...mainTickets, ...subTickets].find(awaitsAnswer)),
+      action:
+        launch === null
+          ? actionOf(step, attending, pullRequest, [...mainTickets, ...subTickets].find(awaitsAnswer))
+          : { label: launch.label, target: { kind: "launch", request: { projectId: id, workstreamId, step } } },
       step,
+      launch,
       // Une pull request en brouillon est en développement, même sans thread.
       stepName: attending || (step === "development" && pullRequest) ? withThread : withoutThread,
       url: (pullRequest ?? mainTicket!).url,
@@ -337,6 +364,22 @@ function actionOf(step: Step, attending: DashboardThread | null, pullRequest: Pu
   if (attending === null) return null;
   const { label, place } = expectationOf(attending) ?? { label: "Ouvrir le thread", place: "conversation" };
   return { label, target: { kind: "thread", threadId: attending.id, place } };
+}
+
+/** Le lancement d'une étape : le libellé de l'action, et le message du thread, qui n'est que la commande. */
+interface StepLaunch {
+  label: string;
+  message: string;
+}
+/** Le lancement de cette étape, quand aucun thread ne s'en occupe ; `null` si elle ne se lance pas. */
+function launchOf(step: Step, mainTicket: Ticket | undefined, pullRequest: PullRequest | undefined): StepLaunch | null {
+  if (step === "review") return { label: "Relire", message: `${LAUNCHED_COMMANDS.guidedReview} ${pullRequest!.number}` };
+  if (step !== "framing") return null;
+  // Sans thread, seul un ticket donne le cadrage.
+  const { kind, number } = mainTicket!;
+  if (kind === "wayfinderMap") return { label: "Continuer", message: `${LAUNCHED_COMMANDS.wayfinderMap} ${number}` };
+  if (kind === "changeSpec") return { label: "Découper", message: `${LAUNCHED_COMMANDS.slicing} ${number}` };
+  return { label: "Cadrer", message: `${LAUNCHED_COMMANDS.grilling} ${number}` };
 }
 
 /** De quoi trouver le ticket principal d'un ticket ouvert, lui-même compris ; `null` quand le tri a écarté ce ticket principal. */

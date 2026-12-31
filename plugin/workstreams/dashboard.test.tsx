@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { DashboardView, Workstream } from "./reader";
+import type { LaunchResult } from "./rpc-contract";
 
 const app = await loadPluginApp(() => import("../app"));
 const panel = app.navPanels[0]!;
@@ -32,9 +34,9 @@ const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
 const view = (facts: Partial<DashboardView> = {}): DashboardView => ({ steps: [{ name: "Développement", workstreams: [workstream()] }], unreadable: [], firstReadingPending: false, ...facts });
 
 /** La page, et le nombre de fois où elle a demandé sa vue. */
-function render(getDashboard: () => DashboardView) {
+function render(getDashboard: () => DashboardView, launchStep: (request: unknown) => Promise<LaunchResult> = async () => ({ kind: "refused", reason: "" })) {
   const rpc = vi.fn(getDashboard);
-  const slot = renderSlot(panel, { subPath: "" }, { rpc: { getDashboard: rpc } as never });
+  const slot = renderSlot(panel, { subPath: "" }, { rpc: { getDashboard: rpc, launchStep } as never });
   return { ...slot, rpc };
 }
 const links = (element: HTMLElement) => within(element).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
@@ -173,4 +175,40 @@ it("garde ce qu'elle montrait quand le serveur ne répond plus, et le dit", asyn
   failing = false;
   await act(() => vi.advanceTimersByTimeAsync(60_000));
   expect(slot.queryByRole("alert")).toBeNull();
+});
+
+describe("lancer une étape", () => {
+  const request = { projectId: "proj_1", workstreamId: "proj_1/12", step: "framing" as const };
+  const toFrame = () => view({ steps: [{ name: "Cadrage", workstreams: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request } } })] }] });
+
+  it("demande l'étape du chantier, montre que le lancement est en cours, puis ouvre le thread", async () => {
+    let answer!: (result: LaunchResult) => void;
+    const launchStep = vi.fn(() => new Promise<LaunchResult>((resolve) => (answer = resolve)));
+    const slot = render(toFrame, launchStep);
+
+    fireEvent.click(await slot.findByRole("button", { name: "Cadrer #12" }));
+
+    const launching = await slot.findByRole("button", { name: "Lancement… #12" });
+    expect(launching.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(launching);
+    expect(launchStep.mock.calls).toEqual([[request]]);
+    expect(slot.navigateCalls).toEqual([]);
+
+    await act(async () => answer({ kind: "launched", threadId: "thr_neuf" }));
+    expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_neuf" }]);
+  });
+
+  it.each<[string, () => Promise<LaunchResult>, string]>([
+    ["refuse", async () => ({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" }), "#12 n'est pas lancé : un thread s'occupe déjà de cette étape"],
+    ["ne répond pas", () => Promise.reject(new Error("bb redémarre")), "#12 n'est pas lancé : bb redémarre"],
+  ])("dit pourquoi, reste sur la page et rend l'action quand le serveur %s", async (_, launchStep, message) => {
+    const error = vi.spyOn(toast, "error").mockReturnValue("");
+    const slot = render(toFrame, launchStep);
+
+    fireEvent.click(await slot.findByRole("button", { name: "Cadrer #12" }));
+
+    await waitFor(() => expect(error).toHaveBeenCalledWith(message));
+    expect((await slot.findByRole("button", { name: "Cadrer #12" })).hasAttribute("disabled")).toBe(false);
+    expect(slot.navigateCalls).toEqual([]);
+  });
 });

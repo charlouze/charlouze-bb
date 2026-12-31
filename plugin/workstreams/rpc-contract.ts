@@ -1,9 +1,18 @@
 // Ce que l'app du dashboard demande au serveur.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import type { DashboardView } from "./reader";
+import { launchRequestSchema, type DashboardView } from "./reader";
+
+const launchResultSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("launched"), threadId: z.string() }),
+  /** Aucun thread n'est créé ; la raison est telle que l'humain la lit. */
+  z.object({ kind: z.literal("refused"), reason: z.string() }),
+]);
+export type LaunchResult = z.infer<typeof launchResultSchema>;
 
 export const workstreamsRpcContract = defineRpcContract({
   // Une vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
   getDashboard: { input: z.object({}).strict(), output: z.custom<DashboardView>(() => true) },
+  /** Lance l'étape d'un chantier dans un nouveau thread, si elle est encore à lancer. */
+  launchStep: { input: launchRequestSchema, output: launchResultSchema },
 });
