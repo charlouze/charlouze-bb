@@ -341,7 +341,7 @@ describe("le lancement d'une étape", () => {
     { hostId: "h1", path: "/a", isDefault: false },
     { hostId: "h2", path: "/a", isDefault: true },
   ]);
-  const at = (labelStep: "framing" | "triage", numbers = [1]) => (): ProjectReading => {
+  const at = (labelStep: "framing" | "triage" | "development", numbers = [1]) => (): ProjectReading => {
     const reading = read("Le titre");
     return reading.kind === "read" ? { ...reading, tickets: numbers.map((number) => ({ ...reading.tickets[0]!, number, labelStep })) } : reading;
   };
@@ -384,6 +384,29 @@ describe("le lancement d'une étape", () => {
       { kind: "refused", reason: "un thread s'occupe déjà de cette étape" },
     ]);
     expect(spawned).toHaveLength(1);
+  });
+
+  it("ne mène qu'un développement à la fois par projet, même demandés ensemble, et dit pourquoi au second", async () => {
+    const { spawned, launch, change } = await load([un, project("b", "https://github.com/moi/deux")], { un: at("development", [1, 2]), deux: at("development") });
+
+    const results = await Promise.all([launch("development", "a/1"), launch("development", "a/2"), launch("development", "b/1")]);
+
+    expect(results.map((result) => (result.kind === "refused" ? result.reason : result.kind))).toEqual(["launched", "développement de #1 en cours sur le projet", "launched"]);
+    expect(spawned).toHaveLength(2);
+
+    // Arrêté, il n'empêche plus rien, et se relance dans un nouveau thread.
+    const own = (spawned as { projectId: string }[]).findIndex(({ projectId }) => projectId === "a") + 1;
+    await change("thread.failed", `lancé-${own}`, { status: "idle" });
+    expect(await launch("development", "a/1")).toEqual({ kind: "launched", threadId: "lancé-3" });
+    expect(spawned[2]).toMatchObject({ prompt: "/mattpocock-skills:implement 1", title: "Développement · #1 Le titre" });
+  });
+
+  it("compte un développement qui attend une place dans bb : ni un autre, ni une relance ne partent", async () => {
+    const { spawned, launch } = await load([un], { un: at("development", [1, 2]) }, [thread("t", { status: "pending" })], { t: [human("/implement 1")] });
+
+    expect(await launch("development", "a/1")).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
+    expect(await launch("development", "a/2")).toEqual({ kind: "refused", reason: "développement de #1 en cours sur le projet" });
+    expect(spawned).toEqual([]);
   });
 
   it("attend le lancement précédent du même projet, pas celui d'un autre", async () => {

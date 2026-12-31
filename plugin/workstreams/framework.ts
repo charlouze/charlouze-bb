@@ -25,7 +25,10 @@ export const LAUNCHED_COMMANDS = {
   grilling: "/mattpocock-skills:grill-with-docs",
   wayfinderMap: "/mattpocock-skills:wayfinder",
   slicing: "/mattpocock-skills:to-tickets",
+  changeSpecDevelopment: "/mattpocock-skills:implement-spec",
+  development: "/mattpocock-skills:implement",
   guidedReview: "/charlouze-skills:guided-review",
+  rework: "/charlouze-skills:rework-pr",
 };
 /** Une commande au tout début d'un message, avec ou sans le préfixe de son plugin, et la première ligne de ses arguments. */
 const COMMAND = /^\s*\/(?:(?:mattpocock|charlouze)-skills:)?([\w-]+)(?!\S)\s*(.*)/;

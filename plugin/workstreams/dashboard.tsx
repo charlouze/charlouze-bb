@@ -14,7 +14,7 @@ import { useOpenThread } from "../thread-arrival";
 import { DASHBOARD_CHANGED } from "./channel";
 import { PROJECT_FAILURES } from "./failures";
 import { DASHBOARD_PATH, HeaderButtons, HeaderButtonsSlot, HeaderTitle, useOpenPage, type DashboardAddress } from "./navigation";
-import type { Action, DashboardView, LaunchRequest, TicketLink, WhoActs, Workstream, WorkstreamGroup } from "./reader";
+import type { Action, DashboardView, LaunchTarget, TicketLink, WhoActs, Workstream, WorkstreamGroup } from "./reader";
 import type { workstreamsRpcContract } from "./rpc-contract";
 
 /** À enregistrer tel quel : la page, son adresse et son entrée dans la navigation de bb. */
@@ -279,7 +279,7 @@ const WorkstreamList = ({ workstreams }: { workstreams: Workstream[] }) => (
 
 /** `tag` : ce que dit l'étiquette, dont la couleur dit qui doit agir. */
 function WorkstreamCard({ workstream, tag }: { workstream: Workstream; tag: string }) {
-  const { projectName, reference, title, detail, whoActs, action, url } = workstream;
+  const { projectName, reference, title, detail, whoActs, action, relaunch, url } = workstream;
   return (
     <li className="flex flex-col items-start gap-1.5 rounded-lg border border-border bg-card px-3 py-2.5">
       <div className="flex w-full items-center gap-2">
@@ -297,7 +297,12 @@ function WorkstreamCard({ workstream, tag }: { workstream: Workstream; tag: stri
       <HoldingTickets workstream={workstream} />
       <div className="mt-auto flex flex-wrap gap-2">
         {action !== null && <ActionButton action={action} reference={reference} variant={whoActs === "human" ? "default" : "outline"} />}
-        <GithubButton url={url} reference={reference} variant={action === null ? "outline" : "ghost"} />
+        {/* Trois boutons ne tiennent pas dans une colonne. */}
+        {relaunch !== null ? (
+          <ActionButton action={relaunch} reference={reference} variant="outline" />
+        ) : (
+          <GithubButton url={url} reference={reference} variant={action === null ? "outline" : "ghost"} />
+        )}
       </div>
     </li>
   );
@@ -338,7 +343,7 @@ function ActionButton({ action: { label, target }, reference, variant }: { actio
         </GithubLink>
       </Button>
     );
-  if (target.kind === "launch") return <LaunchButton request={target.request} label={label} reference={reference} variant={variant} />;
+  if (target.kind === "launch") return <LaunchButton target={target} label={label} reference={reference} variant={variant} />;
   return (
     <Button variant={variant} size="sm" aria-label={accessibleName} onClick={() => openThread(target.threadId, target.place)}>
       {label}
@@ -347,7 +352,7 @@ function ActionButton({ action: { label, target }, reference, variant }: { actio
 }
 
 /** Lance l'étape, puis ouvre son thread. Un refus se dit hors de la carte, qui peut changer de place ou disparaître avec lui. */
-function LaunchButton({ request, label, reference, variant }: { request: LaunchRequest; label: string; reference: string; variant: "default" | "outline" }) {
+function LaunchButton({ target: { request, inactive }, label, reference, variant }: { target: LaunchTarget; label: string; reference: string; variant: "default" | "outline" }) {
   const rpc = useRpc<typeof workstreamsRpcContract>();
   const openThread = useOpenThread();
   const [launching, setLaunching] = useState(false);
@@ -366,7 +371,7 @@ function LaunchButton({ request, label, reference, variant }: { request: LaunchR
   };
   const shownLabel = launching ? "Lancement…" : label;
   return (
-    <Button variant={variant} size="sm" aria-label={`${shownLabel} ${reference}`} disabled={launching} onClick={() => void launch()}>
+    <Button variant={variant} size="sm" aria-label={`${shownLabel} ${reference}`} disabled={launching || inactive} onClick={() => void launch()}>
       {shownLabel}
     </Button>
   );

@@ -128,7 +128,8 @@ export function followThreads(
         projectId,
         parentId: parentThreadId,
         archived: archivedAt !== null,
-        working: AGENT_WORKING.includes(status),
+        // En attente d'une place dans bb, il partira seul.
+        working: status === "pending" || AGENT_WORKING.includes(status),
         hasPendingInteraction: hasPendingInteraction,
         lastActiveAt: latestAttentionAt,
         summary: null,

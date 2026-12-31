@@ -90,6 +90,12 @@ Si aucun thread ne s'occupe de l'étape, l'action du chantier lance un nouveau t
 
 Le thread lancé utilise Claude Code et travaille dans le dépôt principal du projet. Son nom donne l'étape, puis le numéro et le titre du chantier.
 
+Un projet n'a qu'un développement ou une reprise à la fois. Tant qu'un thread y travaille, le dashboard ne peut pas en lancer un autre et dit pourquoi. Un thread arrêté ou une pull request en brouillon n'empêche rien.
+
+L'humain peut relancer un développement ou une reprise si le thread s'est arrêté sans attendre de réponse de sa part, ou si la pull request est en brouillon et n'a pas de thread. Cela crée un nouveau thread. Le développement d'une pull request sans ticket ne peut pas être relancé.
+
+Un chantier bloqué ne peut pas être lancé. Une change spec ou un lot dont tous les sous-tickets sont fermés non plus : l'action ouvre alors le ticket sur GitHub.
+
 Lancer une étape n'archive et ne modifie aucun autre thread. Si l'humain appuie deux fois, un seul thread est créé.
 
 Si le chantier a changé d'étape entre-temps, ou si bb refuse le lancement, aucun thread n'est créé et le dashboard dit pourquoi.

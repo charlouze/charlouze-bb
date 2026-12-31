@@ -184,7 +184,7 @@ describe("les chantiers", () => {
   });
 
   it("dit de quel genre est son ticket principal, et combien de sous-tickets il a", () => {
-    const tickets = [ticket(1, { kind: "batch", subTicketCount: 7 }), ticket(2, { kind: "changeSpec" }), ticket(3, { kind: "wayfinderMap", subTicketCount: 1 }), ticket(4)];
+    const tickets = [ticket(1, { kind: "batch", subTicketCount: 7 }), ticket(5, { parent: 1 }), ticket(2, { kind: "changeSpec" }), ticket(3, { kind: "wayfinderMap", subTicketCount: 1 }), ticket(4)];
 
     expect(Object.fromEntries(workstreams(project(tickets)).map(({ reference, detail }) => [reference, detail]))).toEqual({
       "#1": "Lot · 7 tickets",
@@ -453,7 +453,7 @@ describe("qui doit agir, et l'action", () => {
   });
 
   it("laisse à l'humain une étape que personne ne mène, à lancer ; un thread archivé ne la mène plus", () => {
-    const action = { label: "Cadrer", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/1", step: "framing" } } };
+    const action = { label: "Cadrer", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/1", step: "framing" }, inactive: false } };
 
     expect(cards(framing, grilling({ archived: true, working: true, ...series(3) }))).toEqual([{ reference: "#1", whoActs: "human", detail: null, action }]);
   });
@@ -496,8 +496,8 @@ describe("qui doit agir, et l'action", () => {
       const waiting = cards(both, thread([human(command)], { working: true })).filter(({ whoActs }) => whoActs === "waiting");
 
       expect(waiting).toEqual([
-        { reference: "PR #10", whoActs: "waiting", detail, action: null },
-        { reference: "#1", whoActs: "waiting", detail, action: null },
+        { reference: "PR #10", whoActs: "waiting", detail, action: { label: "Reprendre", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/10", step: "rework" }, inactive: true } } },
+        { reference: "#1", whoActs: "waiting", detail, action: { label: "Développer", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/1", step: "development" }, inactive: true } } },
       ]);
     });
 
@@ -526,8 +526,15 @@ describe("le lancement d'une étape", () => {
     ["une pull request sans ticket", project([], [pullRequest(9)]), "review", 9, "Relire", "/charlouze-skills:guided-review 9", "Revue · PR #9 Pull request 9"],
     ["la pull request d'un ticket", project([ticket(1)], [pullRequest(9, { closes: [1] })]), "review", 1, "Relire", "/charlouze-skills:guided-review 9", "Revue · #1 Ticket 1"],
     ["la pull request de deux tickets", project([ticket(1), ticket(2)], [pullRequest(9, { closes: [1, 2] })]), "review", 1, "Relire", "/charlouze-skills:guided-review 9", "Revue · #1, #2 Pull request 9"],
+    ["un ticket à développer", project([ticket(1)]), "development", 1, "Développer", "/mattpocock-skills:implement 1", "Développement · #1 Ticket 1"],
+    ["un lot", project([ticket(1, { kind: "batch", subTicketCount: 2 }), ticket(2, { parent: 1 })]), "development", 1, "Développer", "/mattpocock-skills:implement 1", "Développement · #1 Ticket 1"],
+    ["une change spec découpée", project([ticket(1, { kind: "changeSpec", subTicketCount: 2 }), ticket(2, { parent: 1 })]), "development", 1, "Développer", "/mattpocock-skills:implement-spec 1", "Développement · #1 Ticket 1"],
+    ["une pull request en brouillon de deux tickets", project([ticket(1), ticket(2)], [pullRequest(9, { draft: true, closes: [2, 1] })]), "development", 1, "Relancer", "/mattpocock-skills:implement 1 2", "Développement · #1, #2 Pull request 9"],
+    ["une pull request en brouillon d'une change spec", project([ticket(1, { kind: "changeSpec", subTicketCount: 1 }), ticket(2, { parent: 1 })], [pullRequest(9, { draft: true, closes: [2] })]), "development", 1, "Relancer", "/mattpocock-skills:implement-spec 1", "Développement · #1 Ticket 1"],
+    ["une pull request en conflit", project([ticket(1), ticket(2)], [pullRequest(9, { conflicting: true, closes: [1, 2] })]), "rework", 1, "Reprendre", "/charlouze-skills:rework-pr 9", "Reprise · #1, #2 Pull request 9"],
+    ["une reprise restée en brouillon, sans ticket", project([], [pullRequest(9, { draft: true, lastReview: "changesRequested", discussion: unanswered })]), "rework", 9, "Relancer", "/charlouze-skills:rework-pr 9", "Reprise · PR #9 Pull request 9"],
   ])("envoie la commande seule, et nomme le thread, pour %s", (_, project, step, number, label, message, threadTitle) => {
-    expect(actions(project)).toEqual([{ label, target: { kind: "launch", request: request(step, number) } }]);
+    expect(actions(project)).toEqual([{ label, target: { kind: "launch", request: request(step, number), inactive: false } }]);
     expect(readLaunch(project, [], request(step, number))).toEqual({ kind: "allowed", message, threadTitle });
   });
 
@@ -552,9 +559,91 @@ describe("le lancement d'une étape", () => {
     expect(readLaunch(unreadable, [], request("framing"))).toEqual({ kind: "refused", reason: "son projet ne se lit pas : le quota de GitHub est épuisé" });
   });
 
-  it("ne concerne pas encore les autres étapes", () => {
-    expect(actions(project([ticket(1), ticket(2, { labelStep: "triage" })], [pullRequest(9, { conflicting: true })]))).toEqual([null, null, null]);
-    expect(readLaunch(project([ticket(1)]), [], request("development"))).toEqual({ kind: "refused", reason: "cette étape ne se lance pas d'ici" });
+  it("ne concerne pas encore le tri", () => {
+    expect(actions(project([ticket(1, { labelStep: "triage" })]))).toEqual([null]);
+    expect(readLaunch(project([ticket(1, { labelStep: "triage" })]), [], request("triage"))).toEqual({ kind: "refused", reason: "cette étape ne se lance pas d'ici" });
+  });
+
+  describe("d'un développement ou d'une reprise", () => {
+    const developing = thread([human("/implement 2")], { id: "autre", working: true });
+    /** Le chantier de #1, ou de la seule pull request. */
+    const firstWorkstream = (project: DashboardProject, ...threads: DashboardThread[]) => {
+      const all = everyWorkstream(readDashboard([project], threads));
+      return all.find(({ id }) => id === "proj_1/1") ?? all[0]!;
+    };
+    const offeredLabels = ({ action, relaunch }: Workstream) => [action, relaunch].flatMap((offered) => (offered === null ? [] : [offered.target.kind === "launch" && offered.target.inactive ? `(${offered.label})` : offered.label]));
+
+    it("attend la fin de l'autre développement ou de l'autre reprise du projet", () => {
+      const both = project([ticket(1), ticket(2)]);
+
+      expect(readLaunch(both, [developing], request("development"))).toEqual({ kind: "refused", reason: "développement de #2 en cours sur le projet" });
+      expect(readLaunch(both, [{ ...developing, working: false }], request("development"))).toMatchObject({ kind: "allowed" });
+      expect(readLaunch(both, [{ ...developing, projectId: "proj_2" }], request("development"))).toMatchObject({ kind: "allowed" });
+      expect(readLaunch(project([ticket(1), ticket(2)], [pullRequest(9, { draft: true, closes: [2] })]), [], request("development"))).toMatchObject({ kind: "allowed" });
+    });
+
+    it("est refusé tant que le chantier est bloqué", () => {
+      const blocked = project([ticket(1, { blockers: [{ reference: "#3", url: "u3", open: true }, { reference: "#4", url: "u4", open: true }] })]);
+
+      expect(firstWorkstream(blocked)).toMatchObject({ whoActs: "waiting", action: null, relaunch: null });
+      expect(readLaunch(blocked, [], request("development"))).toEqual({ kind: "refused", reason: "il est bloqué par #3, #4" });
+      const stopped = thread([human("/implement 1")]);
+      expect(firstWorkstream(blocked, stopped)).toMatchObject({ action: { label: "Ouvrir le thread" }, relaunch: null });
+      expect(readLaunch(blocked, [stopped], request("development"))).toEqual({ kind: "refused", reason: "il est bloqué par #3, #4" });
+    });
+
+    it.each(["changeSpec", "batch"] as const)("laisse place au ticket sur GitHub quand tous les sous-tickets sont fermés : %s", (kind) => {
+      const finished = project([ticket(1, { kind, subTicketCount: 2 }), ticket(2)]);
+      const action = { label: "Voir le ticket", target: { kind: "github", url: "https://github.com/moi/projet/issues/1" } };
+
+      // Un autre développement n'y change rien : il n'y a rien à lancer.
+      for (const threads of [[], [developing]]) expect(firstWorkstream(finished, ...threads)).toMatchObject({ whoActs: "human", detail: expect.stringMatching(/^Tous ses sous-tickets sont fermés · /), action, relaunch: null });
+      expect(readLaunch(finished, [], request("development"))).toEqual({ kind: "refused", reason: "tous ses sous-tickets sont fermés" });
+      const stopped = thread([human("/implement 1")]);
+      expect(firstWorkstream(finished, stopped)).toMatchObject({ detail: expect.stringMatching(/^Le thread s'est arrêté · tous ses sous-tickets sont fermés · /), action: { label: "Ouvrir le thread" }, relaunch: null });
+      expect(readLaunch(finished, [stopped], request("development"))).toEqual({ kind: "refused", reason: "tous ses sous-tickets sont fermés" });
+    });
+
+    it.each(["changeSpec", "batch"] as const)("ne propose pas non plus de le cadrer quand il revient à l'humain : %s", (kind) => {
+      const finished = project([ticket(1, { kind, subTicketCount: 2, labelStep: "framing" })]);
+
+      expect(firstWorkstream(finished).action).toMatchObject({ label: "Voir le ticket" });
+      expect(readLaunch(finished, [], request("framing"))).toEqual({ kind: "refused", reason: "tous ses sous-tickets sont fermés" });
+    });
+
+    const ready = project([ticket(1), ticket(2)]);
+    const draft = project([ticket(1), ticket(2)], [pullRequest(9, { draft: true, closes: [1] })]);
+    const draftWithoutTicket = project([], [pullRequest(9, { draft: true })]);
+    const conflicting = project([], [pullRequest(9, { conflicting: true })]);
+    const series = { sittingExpectation: { currentSeries: { unansweredCount: 2 }, guidedReview: null } };
+    it.each<[string, DashboardProject, DashboardThread[], string[], string | null]>([
+      ["un développement arrêté", ready, [thread([human("/implement 1")])], ["Ouvrir le thread", "Relancer"], "Le thread s'est arrêté"],
+      ["un développement arrêté, sa pull request en brouillon", draft, [thread([human("/implement 1")])], ["Ouvrir le thread", "Relancer"], "Le thread s'est arrêté"],
+      ["une reprise arrêtée, même sans ticket", conflicting, [thread([human("/rework-pr 9")])], ["Ouvrir le thread", "Relancer"], "Le thread s'est arrêté"],
+      ["un brouillon dont le thread est archivé", draft, [thread([human("/implement 1")], { archived: true })], ["Relancer"], null],
+      ["un développement arrêté pendant un autre", ready, [thread([human("/implement 1")]), developing], ["Ouvrir le thread", "(Relancer)"], "Le thread s'est arrêté · développement de #2 en cours sur le projet"],
+      ["un brouillon sans thread pendant un autre développement", draft, [developing], ["(Relancer)"], "Développement de #2 en cours sur le projet"],
+      ["un ticket dont le tri pose une question, pendant un autre développement", ready, [thread([human("/triage 1")], { working: true, hasPendingInteraction: true }), developing], ["(Développer)"], "L'agent attend ta réponse · développement de #2 en cours sur le projet"],
+      ["un développement qui travaille", ready, [thread([human("/implement 1")], { working: true })], ["Ouvrir le thread"], null],
+      ["un développement arrêté sur une série", ready, [thread([human("/implement 1")], series)], ["Répondre"], "Une série de 2 questions t'attend"],
+      ["le développement d'une pull request sans ticket", draftWithoutTicket, [], [], null],
+      ["le développement d'une pull request sans ticket, pendant un autre", draftWithoutTicket, [developing], [], null],
+      ["le développement arrêté d'une pull request sans ticket", draftWithoutTicket, [thread([human("/implement 9")])], ["Ouvrir le thread"], "Le thread s'est arrêté"],
+      ["un cadrage arrêté", framing, [thread([human("/grill-with-docs 1")])], ["Ouvrir le thread"], "Le thread s'est arrêté"],
+      ["un développement arrêté dans un projet illisible", { ...ready, failure: "noAnswer" }, [thread([human("/implement 1")])], ["Ouvrir le thread"], "Le thread s'est arrêté"],
+    ])("propose de quoi avancer pour %s", (_, project, threads, offered, detail) => {
+      expect(offeredLabels(firstWorkstream(project, ...threads))).toEqual(offered);
+      expect(firstWorkstream(project, ...threads).detail).toBe(detail);
+    });
+
+    it("relance avec la même commande, mais pas tant que le thread travaille", () => {
+      const own = thread([human("/implement 1")]);
+
+      expect(readLaunch(ready, [own], request("development"))).toEqual({ kind: "allowed", message: "/mattpocock-skills:implement 1", threadTitle: "Développement · #1 Ticket 1" });
+      expect(readLaunch(ready, [{ ...own, working: true }], request("development"))).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
+      expect(readLaunch(ready, [own, developing], request("development"))).toEqual({ kind: "refused", reason: "développement de #2 en cours sur le projet" });
+      expect(readLaunch(draftWithoutTicket, [], request("development", 9))).toEqual({ kind: "refused", reason: "cette étape ne se lance pas d'ici" });
+    });
   });
 });
 
@@ -595,7 +684,7 @@ describe("l'accueil et le Backlog", () => {
 
   // Une pull request par étape, et de quoi la mener.
   const everyStep = project(
-    [ticket(1, { kind: "wayfinderMap" }), ticket(2, { labelStep: "triage" }), ticket(3, { labelStep: "clarification" }), ticket(4, { kind: "changeSpec", subTicketCount: 1, updatedAt: 2 })],
+    [ticket(1, { kind: "wayfinderMap" }), ticket(2, { labelStep: "triage" }), ticket(3, { labelStep: "clarification" }), ticket(4, { kind: "changeSpec", subTicketCount: 1, updatedAt: 2 }), ticket(5, { parent: 4 })],
     [pullRequest(10, { draft: true }), pullRequest(11), pullRequest(12, { conflicting: true }), pullRequest(13, { lastReview: "approved" })],
   );
   const alreadyFramed = thread([human("/grill-with-docs 2 3")], { archived: true });

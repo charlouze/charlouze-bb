@@ -42,7 +42,7 @@ afterEach(() => {
 /** Appuie, dans le dashboard, sur l'action d'un chantier qui ouvre `threadId`. */
 async function openFromDashboard(threadId: string, place: ArrivalPlace) {
   const action = { label: "Ouvrir", target: { kind: "thread", threadId, place } } as const;
-  const workstream = { id: "p/1", projectName: "p", reference: "#1", title: "t", whoActs: "human", detail: null, action, stepName: "En cadrage", url: "u", blockedBy: [], awaitingAnswer: [] } as const;
+  const workstream = { id: "p/1", projectName: "p", reference: "#1", title: "t", whoActs: "human", detail: null, action, stepName: "En cadrage", url: "u", blockedBy: [], relaunch: null, awaitingAnswer: [] } as const;
   const workstreams = [workstream as never];
   const view: DashboardView = { awaitingHuman: workstreams, withoutHuman: [], kanban: [{ name: "Cadrage", workstreams }], backlog: [], projects: [{ id: "p", name: "p" }], unreadable: [], firstReadingPending: false };
   const slot = renderSlot(dashboard, { subPath: "" }, { rpc: { getDashboard: () => view } as never });

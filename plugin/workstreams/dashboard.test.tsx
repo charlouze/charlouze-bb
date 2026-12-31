@@ -35,6 +35,7 @@ const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
   whoActs: "human",
   detail: null,
   action: null,
+  relaunch: null,
   stepName: "Prêt à développer",
   url: "https://github.com/moi/rocca/issues/12",
   blockedBy: [],
@@ -299,7 +300,7 @@ it("garde ce qu'elle montrait quand le serveur ne répond plus, et le dit", asyn
 
 describe("lancer une étape", () => {
   const request = { projectId: "proj_1", workstreamId: "proj_1/12", step: "framing" as const };
-  const toFrame = () => view({ awaitingHuman: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request } } })] });
+  const toFrame = () => view({ awaitingHuman: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request, inactive: false } } })] });
 
   it("demande l'étape du chantier, montre que le lancement est en cours, puis ouvre le thread", async () => {
     let answer!: (result: LaunchResult) => void;
@@ -316,6 +317,35 @@ describe("lancer une étape", () => {
 
     await act(async () => answer({ kind: "launched", threadId: "thr_neuf" }));
     expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_neuf" }]);
+  });
+
+  it("montre une action inactive, sans rien demander au serveur, quand un autre développement l'empêche", async () => {
+    const launchStep = vi.fn();
+    const action = { label: "Développer", target: { kind: "launch" as const, request, inactive: true } };
+    const slot = render(() => view({ backlog: [{ name: "Prêts à développer", workstreams: [workstream({ whoActs: "waiting", detail: "Développement de #2 en cours sur le projet", action })] }] }), "backlog", undefined, launchStep);
+
+    const button = await slot.findByRole("button", { name: "Développer #12" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button);
+    expect(launchStep).not.toHaveBeenCalled();
+    expect(slot.getByText("#12 · Développement de #2 en cours sur le projet")).toBeTruthy();
+  });
+
+  it("propose de relancer à côté d'ouvrir le thread arrêté, et mène au nouveau thread", async () => {
+    const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "launched", threadId: "thr_neuf" }));
+    const stopped = workstream({
+      action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } },
+      relaunch: { label: "Relancer", target: { kind: "launch", request, inactive: false } },
+    });
+    const slot = render(() => view({ awaitingHuman: [stopped] }), "", undefined, launchStep);
+
+    expect(within(await slot.findByRole("listitem")).getAllByRole("button").map(({ textContent }) => textContent)).toEqual(["Ouvrir le thread", "Relancer"]);
+    // Trois boutons ne tiennent pas dans une colonne.
+    expect(slot.queryByRole("link", { name: "GitHub ↗ #12" })).toBeNull();
+    fireEvent.click(slot.getByRole("button", { name: "Relancer #12" }));
+
+    await waitFor(() => expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_neuf" }]));
+    expect(launchStep.mock.calls).toEqual([[request]]);
   });
 
   it.each<[string, () => Promise<LaunchResult>, string]>([
