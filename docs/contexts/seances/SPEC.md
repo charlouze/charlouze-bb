@@ -1,12 +1,12 @@
-# Plugin
+# Séances
 
 ## Boundary
 
-Le plugin met en lumière dans bb le flux que mène le framework : il le montre et facilite les réponses de l'humain, sans mener le flux lui-même. Il couvre le grilling et la revue guidée.
+Le contexte Séances met en lumière dans bb les séances du framework : le grilling et la revue guidée. Le plugin les montre et facilite les réponses de l'humain, mais c'est le framework qui les mène.
 
 Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR, la lecture de la pull request, la préparation des vérifications manuelles et l'envoi de la review. Le framework fonctionne sans le plugin comme dans Claude Code.
 
-Le plugin sert dans tout thread bb, quel que soit son provider. Il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread, le fichier d'état et, sur GitHub, la review que l'humain a fait poster, et ne parle à l'agent que par des messages ordinaires du thread.
+Le plugin met en lumière une séance dans tout thread bb, quel que soit son provider. Pour elle, il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread, le fichier d'état et, sur GitHub, la review que l'humain a fait poster, et ne parle à l'agent que par des messages ordinaires du thread.
 
 ## Grilling
 

@@ -1,6 +1,6 @@
-# Plugin
+# Séances
 
-Le plugin bb qui met en lumière, dans bb, le flux que mène le framework.
+Le grilling et la revue guidée du framework, tels que le plugin les met en lumière dans bb.
 
 ## Language
 
@@ -14,8 +14,13 @@ Le plugin bb qui met en lumière le flux du framework. À ne pas confondre avec 
 _Avoid_: extension
 _Code_: `plugin`, « Charlouze » dans l'interface
 
+**Séance** :
+Un grilling ou une revue guidée, que l'humain et l'agent mènent dans un thread.
+_Avoid_: session
+_Code_: `sitting`
+
 **Grilling** :
-Une session où l'agent pose des séries de questions jusqu'à épuiser l'arbre de décisions.
+Une séance où l'agent pose des séries de questions jusqu'à épuiser l'arbre de décisions.
 _Avoid_: interview
 _Code_: `grilling`, « Grilling » dans l'interface
 
@@ -94,7 +99,7 @@ Le moment où l'agent signale qu'il ne reste aucune décision en discussion.
 _Code_: `finished`, « Grilling terminé » dans l'interface
 
 **Revue guidée** :
-La passe où l'humain juge avec l'agent les éléments d'une pull request, puis fait poster sa review.
+La séance où l'humain juge avec l'agent les éléments d'une pull request, puis fait poster sa review.
 _Avoid_: walkthrough, débrief
 _Code_: `guidedReview`, « Revue » dans l'interface
 
