@@ -1,0 +1,236 @@
+import { describe, expect, it } from "vitest";
+import { readDashboard, type DashboardProject, type PullRequest, type Ticket } from "./reader";
+
+const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
+  number,
+  title: `Ticket ${number}`,
+  url: `https://github.com/moi/projet/issues/${number}`,
+  kind: null,
+  labelStep: "development",
+  setAside: false,
+  parent: null,
+  subTicketCount: 0,
+  blockers: [],
+  lastCommentByHuman: false,
+  ...facts,
+});
+const pullRequest = (number: number, facts: Partial<PullRequest> = {}): PullRequest => ({
+  number,
+  title: `Pull request ${number}`,
+  url: `https://github.com/moi/projet/pull/${number}`,
+  draft: false,
+  conflicting: false,
+  closes: [],
+  lastReview: null,
+  discussion: null,
+  ...facts,
+});
+const project = (tickets: Ticket[], pullRequests: PullRequest[] = [], facts: Partial<DashboardProject> = {}): DashboardProject => ({
+  id: "proj_1",
+  name: "projet",
+  lastReading: { kind: "read", tickets, pullRequests },
+  readAt: 1000,
+  failure: null,
+  ...facts,
+});
+
+/** Les chantiers du dashboard, toutes étapes confondues, avec le nom de leur étape. */
+const workstreams = (...projects: DashboardProject[]) => readDashboard(projects).steps.flatMap(({ name, workstreams }) => workstreams.map((workstream) => ({ step: name, ...workstream })));
+/** `référence : étape · nom de l'étape`, pour chaque chantier. */
+const summary = (...projects: DashboardProject[]) => workstreams(...projects).map(({ reference, step, stepName }) => `${reference} : ${step} · ${stepName}`);
+
+/** Une discussion où l'humain a posté un commentaire resté sans réponse. */
+const unanswered = { reviewThreads: [], messages: [{ by: "human" as const, answered: false }] };
+const allAnswered = { reviewThreads: [{ resolved: false, lastMessageBy: "agent" as const }], messages: [{ by: "human" as const, answered: true }] };
+
+describe("l'étape que dit le ticket", () => {
+  it.each<[string, Partial<Ticket>, string]>([
+    ["pas trié", { labelStep: "triage" }, "Tri · À trier"],
+    ["où il manque une réponse de l'humain", { labelStep: "clarification" }, "Précision · À préciser"],
+    ["où l'humain vient de répondre", { labelStep: "clarification", lastCommentByHuman: true }, "Tri · À trier"],
+    ["qui demande l'humain", { labelStep: "framing" }, "Cadrage · À cadrer"],
+    ["qui demande l'humain, commenté par lui", { labelStep: "framing", lastCommentByHuman: true }, "Cadrage · À cadrer"],
+    ["prêt pour l'agent", {}, "Développement · Prêt à développer"],
+    ["carte wayfinder, quel que soit son label", { kind: "wayfinderMap", labelStep: "triage", subTicketCount: 3 }, "Cadrage · À cadrer"],
+    ["change spec sans sous-ticket, même prête pour l'agent", { kind: "changeSpec" }, "Cadrage · À cadrer"],
+    ["change spec découpée", { kind: "changeSpec", subTicketCount: 2 }, "Développement · Prêt à développer"],
+    ["lot", { kind: "batch", subTicketCount: 2 }, "Développement · Prêt à développer"],
+  ])("ticket %s", (_, facts, expected) => {
+    expect(summary(project([ticket(1, facts)]))).toEqual([`#1 : ${expected}`]);
+  });
+});
+
+describe("l'étape que dit la pull request", () => {
+  it.each<[string, Partial<PullRequest>, string]>([
+    ["prête, sans review", {}, "Revue · À relire"],
+    ["prête, approuvée et sans conflit", { lastReview: "approved" }, "Fusion · À fusionner"],
+    ["dont l'approbation est révoquée", { lastReview: "dismissed" }, "Revue · À relire"],
+    ["approuvée, avec un commentaire sans réponse", { lastReview: "approved", discussion: unanswered }, "Fusion · À fusionner"],
+    ["en conflit", { conflicting: true }, "Reprise · À reprendre"],
+    ["approuvée mais en conflit", { lastReview: "approved", conflicting: true }, "Reprise · À reprendre"],
+    ["à changer, avec un commentaire sans réponse", { lastReview: "changesRequested", discussion: unanswered }, "Reprise · À reprendre"],
+    [
+      "à changer, avec un fil où l'humain a parlé en dernier",
+      { lastReview: "changesRequested", discussion: { reviewThreads: [{ resolved: false, lastMessageBy: "human" }], messages: [] } },
+      "Reprise · À reprendre",
+    ],
+    [
+      "à changer, avec un fil résolu où l'humain a parlé en dernier",
+      { lastReview: "changesRequested", discussion: { reviewThreads: [{ resolved: true, lastMessageBy: "human" }], messages: [] } },
+      "Revue · À relire",
+    ],
+    [
+      "à changer, avec le commentaire d'un tiers",
+      { lastReview: "changesRequested", discussion: { reviewThreads: [{ resolved: false, lastMessageBy: "other" }], messages: [{ by: "other", answered: false }] } },
+      "Revue · À relire",
+    ],
+    ["à changer, où l'agent a répondu à tout", { lastReview: "changesRequested", discussion: allAnswered }, "Revue · À relire"],
+    ["en brouillon, même sans thread", { draft: true }, "Développement · En développement"],
+    ["en brouillon et en conflit", { draft: true, conflicting: true }, "Développement · En développement"],
+    ["en brouillon et approuvée", { draft: true, lastReview: "approved" }, "Développement · En développement"],
+    ["en brouillon, à changer et sans réponse", { draft: true, lastReview: "changesRequested", discussion: unanswered }, "Reprise · À reprendre"],
+    ["en brouillon, à changer, où l'agent a répondu à tout", { draft: true, lastReview: "changesRequested", discussion: allAnswered }, "Développement · En développement"],
+  ])("pull request %s", (_, facts, expected) => {
+    // L'étape du ticket, « À cadrer », ne compte plus.
+    expect(summary(project([ticket(1, { labelStep: "framing" })], [pullRequest(9, { closes: [1], ...facts })]))).toEqual([`#1 : ${expected}`]);
+  });
+
+  it("suit la dernière ouverte quand le chantier en a plusieurs", () => {
+    const pullRequests = [pullRequest(12, { closes: [1], draft: true }), pullRequest(9, { closes: [1], lastReview: "approved" })];
+
+    expect(workstreams(project([ticket(1)], pullRequests))).toMatchObject([{ stepName: "En développement", url: "https://github.com/moi/projet/pull/12" }]);
+  });
+});
+
+describe("les chantiers", () => {
+  it("en donne un par ticket principal : ni sous-ticket d'un ticket ouvert, ni ticket écarté", () => {
+    const tickets = [
+      ticket(1, { kind: "batch", subTicketCount: 2 }),
+      ticket(2, { parent: 1 }),
+      ticket(3, { setAside: true }),
+      // Son parent, fermé, n'est pas parmi les tickets lus.
+      ticket(4, { parent: 99 }),
+    ];
+
+    expect(workstreams(project(tickets)).map(({ reference }) => reference)).toEqual(["#1", "#4"]);
+  });
+
+  it("en donne un à une change spec, même sous une carte wayfinder", () => {
+    const tickets = [ticket(1, { kind: "wayfinderMap", subTicketCount: 2 }), ticket(2, { kind: "changeSpec", parent: 1, subTicketCount: 1 }), ticket(3, { parent: 2 })];
+
+    expect(summary(project(tickets))).toEqual(["#2 : Développement · Prêt à développer", "#1 : Cadrage · À cadrer"]);
+  });
+
+  it("rattache la pull request qui ferme un sous-ticket au chantier de son ticket principal", () => {
+    const tickets = [ticket(1, { kind: "changeSpec", subTicketCount: 1 }), ticket(2, { parent: 1 }), ticket(3, { parent: 2 })];
+
+    expect(workstreams(project(tickets, [pullRequest(9, { closes: [3] })]))).toMatchObject([{ reference: "#1", title: "Ticket 1", stepName: "À relire" }]);
+  });
+
+  it("réunit en un seul les chantiers que ferme une même pull request, même de proche en proche", () => {
+    const pullRequests = [pullRequest(8, { closes: [1, 2] }), pullRequest(9, { closes: [2, 3] })];
+
+    expect(workstreams(project([ticket(1), ticket(2), ticket(3), ticket(4)], pullRequests))).toMatchObject([
+      { reference: "#1, #2, #3", title: "Pull request 9", url: "https://github.com/moi/projet/pull/9" },
+      { reference: "#4", title: "Ticket 4", url: "https://github.com/moi/projet/issues/4" },
+    ]);
+  });
+
+  it.each([
+    ["aucun ticket", []],
+    ["un ticket déjà fermé", [99]],
+    ["un ticket écarté", [3]],
+  ])("en donne un à une pull request qui ferme %s", (_, closes) => {
+    expect(workstreams(project([ticket(3, { setAside: true })], [pullRequest(9, { closes })]))).toMatchObject([
+      { reference: "PR #9", title: "Pull request 9", stepName: "À relire" },
+    ]);
+  });
+
+  it("ne mélange pas les tickets de même numéro de deux projets", () => {
+    const other = project([ticket(1)], [], { id: "proj_2", name: "autre" });
+
+    expect(workstreams(project([ticket(1)], [pullRequest(9, { closes: [1] })]), other).map(({ id, projectName, stepName }) => [id, projectName, stepName])).toEqual([
+      ["proj_1/1", "projet", "À relire"],
+      ["proj_2/1", "autre", "Prêt à développer"],
+    ]);
+  });
+
+  it("dit de quel genre est son ticket principal, et combien de sous-tickets il a", () => {
+    const tickets = [ticket(1, { kind: "batch", subTicketCount: 7 }), ticket(2, { kind: "changeSpec" }), ticket(3, { kind: "wayfinderMap", subTicketCount: 1 }), ticket(4)];
+
+    expect(Object.fromEntries(workstreams(project(tickets)).map(({ reference, detail }) => [reference, detail]))).toEqual({
+      "#1": "Lot · 7 tickets",
+      "#2": "Change spec",
+      "#3": "Carte wayfinder · 1 ticket",
+      "#4": null,
+    });
+  });
+});
+
+describe("ce qui retient un chantier", () => {
+  const blocker = (number: number, open: boolean) => ({ reference: `#${number}`, url: `https://github.com/moi/projet/issues/${number}`, open });
+
+  it("montre les tickets ouverts qui bloquent un chantier prêt à développer, sans changer son étape", () => {
+    const [workstream] = workstreams(project([ticket(1, { blockers: [blocker(2, false), blocker(3, true)] })]));
+
+    expect(workstream).toMatchObject({ stepName: "Prêt à développer", blockedBy: [{ reference: "#3", url: "https://github.com/moi/projet/issues/3" }] });
+  });
+
+  it.each<[string, Partial<Ticket>, PullRequest[]]>([
+    ["à cadrer", { labelStep: "framing" }, []],
+    ["qui a une pull request", {}, [pullRequest(9, { closes: [1], draft: true })]],
+  ])("ne dit pas bloqué un chantier %s", (_, facts, pullRequests) => {
+    expect(workstreams(project([ticket(1, { ...facts, blockers: [blocker(3, true)] })], pullRequests))).toMatchObject([{ blockedBy: [] }]);
+  });
+
+  const batch = ticket(1, { kind: "batch", subTicketCount: 2 });
+  const unclear = (number: number, facts: Partial<Ticket> = {}) => ticket(number, { parent: 1, labelStep: "clarification", ...facts });
+
+  it("signale les sous-tickets où il manque une réponse, sans changer l'étape", () => {
+    expect(workstreams(project([batch, unclear(2), ticket(3, { parent: 1 }), unclear(4, { lastCommentByHuman: true })]))).toMatchObject([
+      { stepName: "Prêt à développer", awaitingAnswer: [{ reference: "#2", url: "https://github.com/moi/projet/issues/2" }] },
+    ]);
+  });
+
+  it("met à préciser le chantier dont tous les sous-tickets ouverts attendent une réponse", () => {
+    expect(summary(project([batch, unclear(2), unclear(3)]))).toEqual(["#1 : Précision · À préciser"]);
+  });
+
+  it("garde l'étape de la pull request, même quand tous les sous-tickets attendent une réponse", () => {
+    expect(workstreams(project([batch, unclear(2)], [pullRequest(9, { closes: [1] })]))).toMatchObject([{ stepName: "À relire", awaitingAnswer: [{ reference: "#2" }] }]);
+  });
+
+  it("garde une carte wayfinder en cadrage, même quand tous ses sous-tickets attendent une réponse", () => {
+    expect(summary(project([ticket(1, { kind: "wayfinderMap", subTicketCount: 1 }), unclear(2)]))).toEqual(["#1 : Cadrage · À cadrer"]);
+  });
+});
+
+describe("les projets", () => {
+  it("range les chantiers de tous les projets par étape, de la plus proche à la plus loin de la fusion", () => {
+    const first = project([ticket(1, { labelStep: "triage" }), ticket(2)], [pullRequest(9, { lastReview: "approved" })]);
+    const second = project([ticket(5)], [], { id: "proj_2" });
+
+    expect(readDashboard([first, second]).steps.map(({ name, workstreams }) => [name, workstreams.map(({ id }) => id)])).toEqual([
+      ["Fusion", ["proj_1/9"]],
+      ["Développement", ["proj_1/2", "proj_2/5"]],
+      ["Tri", ["proj_1/1"]],
+    ]);
+  });
+
+  it("ne montre pas un projet sans le framework, même quand sa relecture échoue", () => {
+    const without = project([], [], { lastReading: { kind: "withoutFramework" }, failure: "noAnswer" });
+
+    expect(readDashboard([without])).toEqual({ steps: [], unreadable: [], firstReadingPending: false });
+  });
+
+  it("dit pourquoi un projet ne se lit pas, garde sa dernière lecture avec l'heure, et montre les autres", () => {
+    const view = readDashboard([project([ticket(1)], [], { failure: "noAnswer" }), project([ticket(5)], [], { id: "proj_2" })]);
+
+    expect(view.unreadable).toEqual([{ id: "proj_1", name: "projet", failure: "noAnswer", readAt: 1000 }]);
+    expect(view.steps[0]!.workstreams.map(({ id }) => id)).toEqual(["proj_1/1", "proj_2/5"]);
+  });
+
+  it("dit qu'un projet attend encore sa première lecture", () => {
+    expect(readDashboard([project([], [], { lastReading: null, readAt: null })])).toEqual({ steps: [], unreadable: [], firstReadingPending: true });
+  });
+});

@@ -1,0 +1,226 @@
+// La lecture d'un projet sur GitHub, par le `gh` de l'humain, pour l'entrée hôte. Elle ne fait que lire, et traduit ce que dit GitHub
+// dans les mots du glossaire. Les règles sont au lecteur, et ce que le plugin reconnaît du framework, à `framework.ts`.
+import { z } from "zod";
+import { runGh } from "../lib/gh";
+import { answeredUrl, followsFramework, isAgentText, readLabels } from "./framework";
+import type { Repository } from "./host-contract";
+import {
+  needsDiscussion,
+  type Author,
+  type ProjectFailure,
+  type ProjectReading,
+  type PullRequest,
+  type Ticket,
+} from "./reader";
+
+// Les sous-tickets et les fils de tout coûteraient 133 points de quota par lecture ; le parent et le compte des sous-tickets, 5.
+// shortcut: 50 blocages, 50 tickets fermés et 50 reviews au plus par élément ; à paginer si un projet en a plus.
+const PROJECT_QUERY = `query($owner: String!, $name: String!, $withTickets: Boolean!, $withPullRequests: Boolean!, $ticketsAfter: String, $pullRequestsAfter: String) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    agents: object(expression: "HEAD:AGENTS.md") { ... on Blob { text } }
+    claude: object(expression: "HEAD:CLAUDE.md") { ... on Blob { text } }
+    issues(first: 100, after: $ticketsAfter, states: OPEN) @include(if: $withTickets) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title url
+        labels(first: 50) { nodes { name } }
+        parent { number repository { nameWithOwner } }
+        subIssuesSummary { total }
+        blockedBy(first: 50) { nodes { number url state repository { nameWithOwner } } }
+        comments(last: 1) { nodes { author { __typename login } body } }
+      }
+    }
+    pullRequests(first: 50, after: $pullRequestsAfter, states: OPEN) @include(if: $withPullRequests) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title url isDraft mergeable
+        closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
+        reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) { nodes { author { __typename login } state } }
+      }
+    }
+  }
+}`;
+
+// shortcut: les 100 derniers fils, reviews et commentaires ; à paginer si une pull request en a plus.
+const DISCUSSION_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(last: 100) { nodes { isResolved comments(last: 20) { nodes { author { __typename login } body state } } } }
+      reviews(last: 100) { nodes { author { __typename login } body url state } }
+      comments(last: 100) { nodes { author { __typename login } body url } }
+    }
+  }
+}`;
+
+const nodes = <Node extends z.ZodType>(node: Node) => z.object({ nodes: z.array(node) });
+const page = <Node extends z.ZodType>(node: Node) => nodes(node).extend({ pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }) });
+const inRepository = z.object({ nameWithOwner: z.string() });
+// `null` : un compte supprimé.
+const authorSchema = z.object({ __typename: z.string(), login: z.string() }).nullable();
+const messageSchema = z.object({ author: authorSchema, body: z.string() });
+const instructionsSchema = z.object({ text: z.string().nullish() }).nullable();
+
+const issueSchema = z.object({
+  number: z.number(),
+  title: z.string(),
+  url: z.string(),
+  labels: nodes(z.object({ name: z.string() })),
+  parent: z.object({ number: z.number(), repository: inRepository }).nullable(),
+  subIssuesSummary: z.object({ total: z.number() }),
+  blockedBy: nodes(z.object({ number: z.number(), url: z.string(), state: z.string(), repository: inRepository })),
+  comments: nodes(messageSchema),
+});
+const pullRequestSchema = z.object({
+  number: z.number(),
+  title: z.string(),
+  url: z.string(),
+  isDraft: z.boolean(),
+  mergeable: z.string(),
+  closingIssuesReferences: nodes(z.object({ number: z.number(), repository: inRepository })),
+  reviews: nodes(z.object({ author: authorSchema, state: z.enum(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]) })),
+});
+const projectSchema = z.object({
+  viewer: z.object({ login: z.string() }),
+  repository: z.object({
+    nameWithOwner: z.string(),
+    agents: instructionsSchema,
+    claude: instructionsSchema,
+    issues: page(issueSchema).optional(),
+    pullRequests: page(pullRequestSchema).optional(),
+  }),
+});
+const discussionSchema = z.object({
+  repository: z.object({
+    pullRequest: z.object({
+      reviewThreads: nodes(z.object({ isResolved: z.boolean(), comments: nodes(messageSchema.extend({ state: z.string() })) })),
+      reviews: nodes(messageSchema.extend({ url: z.string(), state: z.string() })),
+      comments: nodes(messageSchema.extend({ url: z.string() })),
+    }),
+  }),
+});
+/** Ce que `gh` écrit quand GitHub refuse : des erreurs GraphQL, ou un message seul. */
+const refusalSchema = z.object({ message: z.string().default(""), errors: z.array(z.object({ type: z.string().default(""), message: z.string().default("") })).default([]) });
+
+const LAST_REVIEWS = { APPROVED: "approved", CHANGES_REQUESTED: "changesRequested", DISMISSED: "dismissed" } as const;
+
+class ReadError extends Error {
+  constructor(readonly failure: ProjectFailure) {
+    super(failure);
+  }
+}
+
+/** Les tickets et les pull requests ouverts de ce dépôt, tous ou aucun : un échec, d'où qu'il vienne, se dit. */
+export async function readProject(repository: Repository, signal: AbortSignal): Promise<ProjectReading> {
+  try {
+    return await readPages(repository, signal);
+  } catch (cause) {
+    if (cause instanceof ReadError) return { kind: "failed", failure: cause.failure };
+    throw cause;
+  }
+}
+
+async function readPages({ owner, name }: Repository, signal: AbortSignal): Promise<ProjectReading> {
+  const tickets: Ticket[] = [];
+  const pullRequests: PullRequest[] = [];
+  const target = ["-f", `owner=${owner}`, "-f", `name=${name}`];
+  // Le curseur de la page à lire, `undefined` quand il n'y en a plus ; la première n'en a pas.
+  let ticketsAfter: string | null | undefined = null;
+  let pullRequestsAfter: string | null | undefined = null;
+  while (ticketsAfter !== undefined || pullRequestsAfter !== undefined) {
+    const { viewer, repository }: z.infer<typeof projectSchema> = await query(projectSchema, PROJECT_QUERY, signal, [
+      ...target,
+      ...["-F", `withTickets=${ticketsAfter !== undefined}`, "-F", `withPullRequests=${pullRequestsAfter !== undefined}`],
+      ...(ticketsAfter ? ["-f", `ticketsAfter=${ticketsAfter}`] : []),
+      ...(pullRequestsAfter ? ["-f", `pullRequestsAfter=${pullRequestsAfter}`] : []),
+    ]);
+    if (![repository.agents, repository.claude].some((instructions) => followsFramework(instructions?.text ?? ""))) return { kind: "withoutFramework" };
+
+    const { issues, pullRequests: opened, nameWithOwner } = repository;
+    tickets.push(...(issues?.nodes ?? []).map((issue) => toTicket(issue, nameWithOwner, viewer.login)));
+    for (const node of opened?.nodes ?? []) {
+      const pullRequest = toPullRequest(node, nameWithOwner, viewer.login);
+      if (needsDiscussion(pullRequest)) pullRequest.discussion = await readDiscussion([...target, "-F", `number=${node.number}`], viewer.login, signal);
+      pullRequests.push(pullRequest);
+    }
+    ticketsAfter = nextPage(issues);
+    pullRequestsAfter = nextPage(opened);
+  }
+  return { kind: "read", tickets, pullRequests };
+}
+
+const nextPage = (page: { pageInfo: { hasNextPage: boolean; endCursor: string | null } } | undefined) => (page?.pageInfo.hasNextPage ? (page.pageInfo.endCursor ?? undefined) : undefined);
+
+/** La réponse de GitHub à cette requête, ou la raison de son absence. */
+async function query<Data>(schema: z.ZodType<Data>, text: string, signal: AbortSignal, variables: string[]): Promise<Data> {
+  const { stdout, failureIfUnreadable } = await runGh(["api", "graphql", "-f", `query=${text}`, ...variables], signal);
+  let json: unknown;
+  try {
+    json = JSON.parse(stdout);
+  } catch {
+    throw new ReadError(failureIfUnreadable);
+  }
+  const { message, errors } = refusalSchema.safeParse(json).data ?? { message: "", errors: [] };
+  if (errors.some(({ type }) => type === "RATE_LIMITED") || /rate limit/i.test(message)) throw new ReadError("quotaExhausted");
+  if (errors.some(({ type }) => type === "NOT_FOUND")) throw new ReadError("repositoryNotFound");
+  const response = schema.safeParse((json as { data?: unknown } | null)?.data);
+  if (errors.length > 0 || !response.success) throw new ReadError(failureIfUnreadable);
+  return response.data;
+}
+
+/** L'agent se reconnaît à son texte même sous le compte de l'humain ; l'humain est le compte de `gh`. */
+function authorOf({ author, body }: z.infer<typeof messageSchema>, humanLogin: string): Author {
+  if (author?.__typename === "Bot" || isAgentText(body)) return "agent";
+  return author?.login === humanLogin ? "human" : "other";
+}
+
+function toTicket(issue: z.infer<typeof issueSchema>, repository: string, humanLogin: string): Ticket {
+  const { number, title, url, parent } = issue;
+  return {
+    number,
+    title,
+    url,
+    ...readLabels(issue.labels.nodes.map(({ name }) => name)),
+    parent: parent?.repository.nameWithOwner === repository ? parent.number : null,
+    subTicketCount: issue.subIssuesSummary.total,
+    blockers: issue.blockedBy.nodes.map((blocker) => ({
+      reference: `${blocker.repository.nameWithOwner === repository ? "" : blocker.repository.nameWithOwner}#${blocker.number}`,
+      url: blocker.url,
+      open: blocker.state === "OPEN",
+    })),
+    lastCommentByHuman: issue.comments.nodes.some((comment) => authorOf(comment, humanLogin) === "human"),
+  };
+}
+
+function toPullRequest(node: z.infer<typeof pullRequestSchema>, repository: string, humanLogin: string): PullRequest {
+  const { number, title, url } = node;
+  const lastReview = node.reviews.nodes.filter(({ author }) => author?.login === humanLogin).at(-1);
+  return {
+    number,
+    title,
+    url,
+    draft: node.isDraft,
+    // UNKNOWN : GitHub calcule encore, la lecture suivante le dira.
+    conflicting: node.mergeable === "CONFLICTING",
+    closes: node.closingIssuesReferences.nodes.filter((ticket) => ticket.repository.nameWithOwner === repository).map((ticket) => ticket.number),
+    lastReview: lastReview ? LAST_REVIEWS[lastReview.state] : null,
+    discussion: null,
+  };
+}
+
+async function readDiscussion(variables: string[], humanLogin: string, signal: AbortSignal): Promise<PullRequest["discussion"]> {
+  const { reviewThreads, reviews, comments } = (await query(discussionSchema, DISCUSSION_QUERY, signal, variables)).repository.pullRequest;
+  const answered = comments.nodes.filter((comment) => authorOf(comment, humanLogin) === "agent").map(({ body }) => answeredUrl(body));
+  // GitHub rend aussi à l'humain la review qu'il écrit encore : elle n'est pas postée.
+  const posted = ({ state }: { state: string }) => state !== "PENDING";
+  // Une review sans texte ne porte que des fils, ou une réponse dans un fil.
+  const messages = [...reviews.nodes.filter((review) => posted(review) && review.body.trim() !== ""), ...comments.nodes];
+  return {
+    reviewThreads: reviewThreads.nodes.map(({ isResolved, comments }) => {
+      const last = comments.nodes.filter(posted).at(-1);
+      return { resolved: isResolved, lastMessageBy: last ? authorOf(last, humanLogin) : "other" };
+    }),
+    messages: messages.map((message) => ({ by: authorOf(message, humanLogin), answered: answered.includes(message.url) })),
+  };
+}

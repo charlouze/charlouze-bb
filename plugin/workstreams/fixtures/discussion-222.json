@@ -1,0 +1,160 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewThreads": {
+          "nodes": [
+            {
+              "isResolved": true,
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "__typename": "User",
+                      "login": "charlouze"
+                    },
+                    "body": "Ajoute dans `CONTRIBUTING.md`, à côté de la raison du libellé `Domain docs in change specs`, une phrase : la ligne `Git ",
+                    "state": "SUBMITTED"
+                  },
+                  {
+                    "author": {
+                      "__typename": "Bot",
+                      "login": "charlouze-dev-agent"
+                    },
+                    "body": "🤖 Correction : la phrase est ajoutée dans `CONTRIBUTING.md`, juste après la raison du libellé `Domain docs in change spe",
+                    "state": "SUBMITTED"
+                  }
+                ]
+              }
+            },
+            {
+              "isResolved": true,
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "__typename": "Bot",
+                      "login": "charlouze-dev-agent"
+                    },
+                    "body": "🤖 2/2 Ce test n’a jamais été rouge : le script retirait déjà une ligne abandonnée par le plugin, et il ne change pas ici",
+                    "state": "SUBMITTED"
+                  }
+                ]
+              }
+            },
+            {
+              "isResolved": true,
+              "comments": {
+                "nodes": [
+                  {
+                    "author": {
+                      "__typename": "User",
+                      "login": "charlouze"
+                    },
+                    "body": "Remplace la fin de la phrase par : « pour que même une session qui n'a pas lu ce fichier ne réécrive pas une branche pou",
+                    "state": "SUBMITTED"
+                  },
+                  {
+                    "author": {
+                      "__typename": "Bot",
+                      "login": "charlouze-dev-agent"
+                    },
+                    "body": "🤖 Correction : la phrase finit maintenant par « pour que même une session qui n'a pas lu ce fichier ne réécrive pas une ",
+                    "state": "SUBMITTED"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "charlouze-dev-agent"
+              },
+              "body": "",
+              "url": "https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6496992818",
+              "state": "COMMENTED"
+            },
+            {
+              "author": {
+                "__typename": "User",
+                "login": "charlouze"
+              },
+              "body": "Relu. Il manque une phrase dans `CONTRIBUTING.md`, demandée dans le fil de la ligne `Git history`.",
+              "url": "https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6514484181",
+              "state": "CHANGES_REQUESTED"
+            },
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "charlouze-dev-agent"
+              },
+              "body": "",
+              "url": "https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6514552819",
+              "state": "COMMENTED"
+            },
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "charlouze-dev-agent"
+              },
+              "body": "",
+              "url": "https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6514553657",
+              "state": "COMMENTED"
+            },
+            {
+              "author": {
+                "__typename": "User",
+                "login": "charlouze"
+              },
+              "body": "Relu. La raison de la ligne `Git history` est bien ajoutée ; il reste à reformuler la fin de la phrase, voir le fil sur ",
+              "url": "https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6514575843",
+              "state": "CHANGES_REQUESTED"
+            },
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "charlouze-dev-agent"
+              },
+              "body": "",
+              "url": "https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6514624230",
+              "state": "COMMENTED"
+            },
+            {
+              "author": {
+                "__typename": "User",
+                "login": "charlouze"
+              },
+              "body": "Relu. La phrase de `CONTRIBUTING.md` est reformulée comme demandé.",
+              "url": "https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6514631157",
+              "state": "APPROVED"
+            }
+          ]
+        },
+        "comments": {
+          "nodes": [
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "charlouze-dev-agent"
+              },
+              "body": "🤖 https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6514484181\n\n> Relu. Il manque une phrase dans",
+              "url": "https://github.com/charlouze/charlouze-skills/pull/222#issuecomment-8093514999"
+            },
+            {
+              "author": {
+                "__typename": "Bot",
+                "login": "charlouze-dev-agent"
+              },
+              "body": "🤖 https://github.com/charlouze/charlouze-skills/pull/222#pullrequestreview-6514575843\n\n> Relu. La raison de la ligne `Gi",
+              "url": "https://github.com/charlouze/charlouze-skills/pull/222#issuecomment-8093771489"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -35,6 +35,7 @@
     "components",
     "lib",
     "grilling",
-    "guided-review"
+    "guided-review",
+    "workstreams"
   ]
 }

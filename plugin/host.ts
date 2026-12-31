@@ -1,13 +1,15 @@
-// L'entrée hôte du plugin : elle lit les reviews d'une pull request sur GitHub, par le `gh` de l'humain, sur la machine du thread. Elle ne
-// fait que lire, et traduit les états de GitHub : aucun n'en sort tel quel.
+// L'entrée hôte du plugin : elle lit GitHub par le `gh` de l'humain, les reviews d'une pull request sur la machine du thread, et un projet,
+// pour le dashboard, sur la sienne. Elle ne fait que lire, et traduit les états de GitHub : aucun n'en sort tel quel.
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { GithubReading, ReadFailure } from "./guided-review/reader";
 import { hostContract } from "./host-contract";
 import { runGh } from "./lib/gh";
+import { readProject } from "./workstreams/github";
 
 /** Sous les 30 secondes que bb laisse à l'appel : au-delà, il échouerait sans dire pourquoi. */
 const ANSWER_TIMEOUT_MS = 20_000;
+const withTimeout = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(ANSWER_TIMEOUT_MS)]);
 
 const EVENT_BY_STATE = { COMMENTED: "comment", CHANGES_REQUESTED: "requestChanges", APPROVED: "approve", DISMISSED: "dismissed" } as const;
 
@@ -39,9 +41,10 @@ export default experimental_defineHostEntry({
     readReviews: async ({ pullRequestUrl }, { signal }) => {
       // `-f` et non `-F`, qui interpréterait le lien.
       const args = ["api", "graphql", "-f", `query=${QUERY}`, "-f", `url=${pullRequestUrl}`];
-      const { stdout, failureIfUnreadable } = await runGh(args, AbortSignal.any([signal, AbortSignal.timeout(ANSWER_TIMEOUT_MS)]));
+      const { stdout, failureIfUnreadable } = await runGh(args, withTimeout(signal));
       return readResponse(stdout) ?? failed(failureIfUnreadable);
     },
+    readProject: (repository, { signal }) => readProject(repository, withTimeout(signal)),
   },
 });
 
