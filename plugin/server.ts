@@ -1,4 +1,5 @@
-// Le serveur du plugin Charlouze : un adaptateur mince entre bb et ses deux lecteurs, celui du grilling et celui de la revue guidée.
+// Le serveur du plugin Charlouze : il branche le dashboard, que sert `workstreams/server.ts`, et sert lui-même les séances.
+// Pour elles, c'est un adaptateur mince entre bb et deux lecteurs, celui du grilling et celui de la revue guidée.
 // Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne aux lecteurs, et stocke, sous
 // la forme que chaque lecteur lui rend, ce que l'app lui confie, la note de la fin du grilling et la review que l'entrée hôte lit.
 // Il sert tout thread, quel que soit son provider, y injecte la consigne du grilling, et ne tient que deux règles, parce qu'elles
@@ -35,6 +36,8 @@ import {
   type GuidedReviewView,
 } from "./guided-review/reader";
 import type { MetadataPatch, ThreadMessage } from "./thread";
+import { workstreamsRpcContract } from "./workstreams/rpc-contract";
+import { workstreamsHandlers } from "./workstreams/server";
 
 const STATE_FILE = "grilling.json";
 
@@ -86,6 +89,7 @@ export const rpcContract = defineRpcContract({
   saveVerdictText: { input: threadInput.extend({ ...itemInput.shape, kind: verdictTextKindSchema, text: z.string() }).strict(), output: z.null() },
   /** L'événement choisi pour la review, et le message qui montre la soumission. */
   saveReviewEvent: { input: threadInput.extend({ messageId: z.string().min(1), event: reviewEventSchema }).strict(), output: z.null() },
+  ...workstreamsRpcContract,
 });
 
 interface ConversationRow {
@@ -249,6 +253,7 @@ export default async function plugin(bb: BbPluginApi) {
     saveVerdicts: ({ threadId, verdicts }) => patchMetadata(threadId, unsentVerdictsPatch(verdicts)),
     saveVerdictText: ({ threadId, key, kind, messageId, text }) => patchMetadata(threadId, verdictTextPatch(key, kind, messageId, text)),
     saveReviewEvent: ({ threadId, messageId, event }) => patchMetadata(threadId, reviewEventPatch({ messageId, event })),
+    ...workstreamsHandlers(bb, (repository, hostId) => host.call("readProject", repository, { hostId })),
   });
 
   bb.agents.configure(() => ({ tools: [], skills: [], instructions: GRILLING_INSTRUCTIONS }));

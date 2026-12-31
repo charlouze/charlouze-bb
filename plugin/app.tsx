@@ -1,5 +1,5 @@
-// L'app du plugin Charlouze : la ligne du grilling et celle de la revue, au-dessus du composer, et les onglets Grilling
-// et Revue du panneau du thread. Elle n'interprète rien : la vue de chaque lecteur lui donne ce qu'elle montre.
+// L'app du plugin Charlouze : la page « Chantiers », la ligne du grilling et celle de la revue, au-dessus du composer, et les
+// onglets Grilling et Revue du panneau du thread. Elle n'interprète rien : la vue de chaque lecteur lui donne ce qu'elle montre.
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { GrillingTab } from "./grilling-tab";
 import { GrillingLine } from "./grilling-line";
@@ -8,8 +8,10 @@ import { GuidedReviewTab } from "./guided-review-tab";
 import { useGuidedReviewView } from "./guided-review-view";
 import { grillingTab, guidedReviewTab, usePanelOverThread } from "./panel";
 import { ReviewLine } from "./review-line";
+import { dashboardPanel } from "./workstreams/dashboard";
 
 export default definePluginApp((app) => {
+  app.slots.navPanel(dashboardPanel);
   app.composer.customize({
     id: "grilling-series",
     scopes: ["thread"],
