@@ -6,6 +6,8 @@ Le contexte Séances met en lumière dans bb les séances du framework : le gril
 
 Le flux reste au framework : les questions, les décisions, l'écriture des glossaires, des spécifications fonctionnelles et des ADR, la lecture de la pull request, la préparation des vérifications manuelles et l'envoi de la review. Le framework fonctionne sans le plugin comme dans Claude Code.
 
+Le contexte [Chantiers](../chantiers/SPEC.md) suit les chantiers et lance leurs étapes.
+
 Le plugin met en lumière une séance dans tout thread bb, quel que soit son provider. Pour elle, il s'appuie sur bb pour les threads, le composer et le panneau, lit le transcript du thread, le fichier d'état et, sur GitHub, la review que l'humain a fait poster, et ne parle à l'agent que par des messages ordinaires du thread.
 
 ## Grilling
