@@ -3,15 +3,22 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { usePanelOverThread } from "./panel";
 import { Button } from "@/components/ui/button";
+import type { ArrivalPlace } from "./sitting";
+import { useBannerArrival } from "./thread-arrival";
 import { cn } from "@/lib/utils";
 
 export function FoldableBanner({
+  threadId,
+  place,
   status,
   openLabel,
   openVariant,
   openTab,
   children,
 }: {
+  threadId: string;
+  /** Ce que montre la bannière : arriver dessus la déplie. */
+  place: Exclude<ArrivalPlace, "conversation">;
   /** Où en est ce que montre la bannière, repliée ou dépliée. */
   status: (expanded: boolean) => ReactNode;
   openLabel: string;
@@ -22,6 +29,7 @@ export function FoldableBanner({
 }) {
   const overThread = usePanelOverThread();
   const [unfolded, setUnfolded] = useState(false);
+  useBannerArrival(threadId, place, () => setUnfolded(true));
   const expanded = unfolded && !overThread;
   const banner = useAvailableHeight(expanded);
   return (

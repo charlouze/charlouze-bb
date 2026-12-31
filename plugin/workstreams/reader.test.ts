@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ArrivalPlace } from "../sitting";
 import { readDashboard, summarizeThread, type DashboardProject, type DashboardThread, type PullRequest, type ThreadEntry, type Ticket } from "./reader";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
@@ -397,25 +398,26 @@ describe("qui doit agir, et l'action", () => {
   const NOTHING_EXPECTED = { currentSeries: null, guidedReview: null };
   const series = (unansweredCount: number) => ({ sittingExpectation: { ...NOTHING_EXPECTED, currentSeries: { unansweredCount } } });
   const guidedReview = (unjudgedCount: number, reviewPosted = false) => ({ sittingExpectation: { ...NOTHING_EXPECTED, guidedReview: { unjudgedCount, reviewPosted } } });
-  const toThread = (label: string, threadId = "thr_1") => ({ label, target: { kind: "thread", threadId } });
+  const toThread = (label: string, threadId = "thr_1", place = "conversation") => ({ label, target: { kind: "thread", threadId, place } });
   const toGithub = (label: string, path: string) => ({ label, target: { kind: "github", url: `https://github.com/moi/projet/${path}` } });
   const cards = (project: DashboardProject, ...threads: DashboardThread[]) =>
     readDashboard([project], threads).steps.flatMap(({ workstreams }) => workstreams.map(({ reference, whoActs, detail, action }) => ({ reference, whoActs, detail, action })));
   const framing = project([ticket(1, { labelStep: "framing" })]);
   const grilling = (facts: Partial<DashboardThread> = {}) => thread([human("/grill-with-docs 1")], facts);
 
-  it.each<[string, Partial<DashboardThread>, string, string | null, string]>([
+  it.each<[string, Partial<DashboardThread>, string, string | null, string, ArrivalPlace?]>([
     ["travaille", { working: true }, "agent", null, "Ouvrir le thread"],
     ["est arrêté", {}, "human", "Le thread s'est arrêté", "Ouvrir le thread"],
-    ["est arrêté sur une série", series(3), "human", "Une série de 3 questions t'attend", "Répondre"],
-    ["travaille avec une série en cours", { working: true, ...series(1) }, "human", "Une série de 1 question t'attend", "Répondre"],
-    ["a une série dont il ne manque que l'envoi", series(0), "human", "Une série attend ton envoi", "Répondre"],
-    ["travaille avec une revue non postée", { working: true, ...guidedReview(6) }, "human", "Revue prête · 6 éléments à juger", "Relire"],
-    ["a une revue où tout est jugé", guidedReview(0), "human", "Revue en cours · review pas encore postée", "Relire"],
+    ["est arrêté sur une série", series(3), "human", "Une série de 3 questions t'attend", "Répondre", "currentSeries"],
+    ["travaille avec une série en cours", { working: true, ...series(1) }, "human", "Une série de 1 question t'attend", "Répondre", "currentSeries"],
+    ["a une série dont il ne manque que l'envoi", series(0), "human", "Une série attend ton envoi", "Répondre", "currentSeries"],
+    ["travaille avec une revue non postée", { working: true, ...guidedReview(6) }, "human", "Revue prête · 6 éléments à juger", "Relire", "guidedReview"],
+    ["a une revue où tout est jugé", guidedReview(0), "human", "Revue en cours · review pas encore postée", "Relire", "guidedReview"],
     ["travaille, sa review postée", { working: true, ...guidedReview(0, true) }, "agent", null, "Ouvrir le thread"],
     ["pose une question avec l'outil", { working: true, hasPendingInteraction: true }, "human", "L'agent attend ta réponse", "Répondre"],
-  ])("quand le thread de l'étape %s", (_, facts, whoActs, detail, label) => {
-    expect(cards(framing, grilling(facts))).toEqual([{ reference: "#1", whoActs, detail, action: toThread(label) }]);
+    ["pose une question avec l'outil, une série en cours", { hasPendingInteraction: true, ...series(3) }, "human", "L'agent attend ta réponse", "Répondre", "conversation"],
+  ])("quand le thread de l'étape %s", (_, facts, whoActs, detail, label, place) => {
+    expect(cards(framing, grilling(facts))).toEqual([{ reference: "#1", whoActs, detail, action: toThread(label, "thr_1", place) }]);
   });
 
   it("dit ce qui attend l'humain avant le genre du ticket", () => {
@@ -442,7 +444,7 @@ describe("qui doit agir, et l'action", () => {
 
     expect(cards(framing, old, recent)).toMatchObject([{ action: toThread("Ouvrir le thread", "récent") }]);
     expect(cards(framing, old, recent, working)).toMatchObject([{ whoActs: "agent", action: toThread("Ouvrir le thread", "travaille") }]);
-    expect(cards(framing, old, recent, working, awaiting)).toMatchObject([{ whoActs: "agent", action: toThread("Répondre", "attend") }]);
+    expect(cards(framing, old, recent, working, awaiting)).toMatchObject([{ whoActs: "agent", action: toThread("Répondre", "attend", "currentSeries") }]);
   });
 
   it("laisse à l'humain, sans action, une étape que personne ne mène ; un thread archivé ne la mène plus", () => {

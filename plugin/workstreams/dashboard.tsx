@@ -1,9 +1,10 @@
 // La page « Chantiers » : elle montre la vue que rend le serveur, sans rien y calculer, et la redemande tant qu'elle est affichée.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { errorMessage } from "@/lib/error-message";
+import { useOpenThread } from "../thread-arrival";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { Action, DashboardView, ProjectFailure, TicketLink, WhoActs, Workstream } from "./reader";
 import type { workstreamsRpcContract } from "./rpc-contract";
@@ -131,7 +132,7 @@ function WorkstreamCard({ workstream }: { workstream: Workstream }) {
 }
 
 function ActionButton({ action: { label, target }, reference, variant }: { action: Action; reference: string; variant: "default" | "outline" }) {
-  const navigate = useBbNavigate();
+  const openThread = useOpenThread();
   const accessibleName = `${label} ${reference}`;
   if (target.kind === "github")
     return (
@@ -142,7 +143,7 @@ function ActionButton({ action: { label, target }, reference, variant }: { actio
       </Button>
     );
   return (
-    <Button variant={variant} size="sm" aria-label={accessibleName} onClick={() => navigate.toThread(target.threadId)}>
+    <Button variant={variant} size="sm" aria-label={accessibleName} onClick={() => openThread(target.threadId, target.place)}>
       {label}
     </Button>
   );

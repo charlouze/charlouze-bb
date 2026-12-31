@@ -13,6 +13,8 @@ export function CurrentSeriesBanner({ threadId, series, refetch }: { threadId: s
   const openGrillingTab = useOpenTab(grillingTab);
   return (
     <FoldableBanner
+      threadId={threadId}
+      place="currentSeries"
       status={(expanded) => <CurrentSeriesStatus threadId={threadId} series={series} submitShown={expanded} />}
       openLabel="Répondre"
       openVariant="default"

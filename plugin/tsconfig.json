@@ -32,6 +32,7 @@
     "app.tsx",
     "app.test.tsx",
     "guided-review-app.test.tsx",
+    "thread-arrival.test.tsx",
     "components",
     "lib",
     "grilling",

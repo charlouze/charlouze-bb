@@ -70,6 +70,8 @@ Un thread attend une réponse de l'humain s'il a une série en cours, une revue 
 
 Si un thread s'occupe de l'étape, l'action du chantier ouvre ce thread. S'il y en a plusieurs, elle ouvre celui qui attend une réponse de l'humain, sinon celui qui travaille, sinon le dernier actif.
 
+L'humain arrive sur la conversation si l'agent y a posé une question avec l'outil de bb, sinon sur la série en cours ou sur la revue guidée dont la review n'est pas postée, sinon sur la conversation.
+
 Pour un chantier à préciser, l'action ouvre le ticket sur GitHub. Pour un chantier à fusionner, elle ouvre la pull request sur GitHub, et le dashboard signale si la CI échoue.
 
 ## Dashboard

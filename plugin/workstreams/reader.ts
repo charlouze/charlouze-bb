@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { counted } from "../lib/counted";
 import { ghFailureSchema } from "../lib/gh-failure";
-import type { SittingExpectation } from "../sitting";
+import type { SittingExpectation, ArrivalPlace } from "../sitting";
 import { readCreations, readStepCommand } from "./framework";
 
 /** Les étapes, dans l'ordre du flux. */
@@ -118,7 +118,7 @@ export type WhoActs = "human" | "agent" | "waiting";
 /** Où mène l'action d'un chantier. */
 export interface Action {
   label: string;
-  target: { kind: "thread"; threadId: string } | { kind: "github"; url: string };
+  target: { kind: "thread"; threadId: string; place: ArrivalPlace } | { kind: "github"; url: string };
 }
 export interface Workstream {
   /** L'identifiant bb de son projet, puis son numéro. */
@@ -287,18 +287,18 @@ function attendsTo(step: Step, thread: DashboardThread, threads: DashboardThread
   return thread.working || !threads.some((other) => other !== thread && other.summary!.commands.some((command) => command.at > last.at && command.step !== step));
 }
 
-/** Ce que ce thread attend de l'humain, et le libellé de l'action qui y mène ; `null` s'il n'attend rien. */
-function expectationOf({ hasPendingInteraction, sittingExpectation }: DashboardThread): { reason: string; label: string } | null {
-  if (hasPendingInteraction) return { reason: "L'agent attend ta réponse", label: "Répondre" };
+/** Ce que ce thread attend de l'humain, le libellé de l'action qui y mène, et où elle fait arriver ; `null` s'il n'attend rien. */
+function expectationOf({ hasPendingInteraction, sittingExpectation }: DashboardThread): { reason: string; label: string; place: ArrivalPlace } | null {
+  if (hasPendingInteraction) return { reason: "L'agent attend ta réponse", label: "Répondre", place: "conversation" };
   const { currentSeries = null, guidedReview = null } = sittingExpectation ?? {};
   if (currentSeries !== null) {
     const { unansweredCount } = currentSeries;
-    return { reason: unansweredCount === 0 ? "Une série attend ton envoi" : `Une série de ${counted(unansweredCount, "question", "questions")} t'attend`, label: "Répondre" };
+    return { reason: unansweredCount === 0 ? "Une série attend ton envoi" : `Une série de ${counted(unansweredCount, "question", "questions")} t'attend`, label: "Répondre", place: "currentSeries" };
   }
   if (guidedReview === null || guidedReview.reviewPosted) return null;
   const { unjudgedCount } = guidedReview;
   // Sans rien à juger, l'agent peut être en train de poster la review : la dire à poster la ferait poster deux fois.
-  return { reason: unjudgedCount === 0 ? "Revue en cours · review pas encore postée" : `Revue prête · ${counted(unjudgedCount, "élément", "éléments")} à juger`, label: "Relire" };
+  return { reason: unjudgedCount === 0 ? "Revue en cours · review pas encore postée" : `Revue prête · ${counted(unjudgedCount, "élément", "éléments")} à juger`, label: "Relire", place: "guidedReview" };
 }
 
 /** Celui de ces threads qu'ouvre l'action : celui qui attend l'humain, sinon celui qui travaille, sinon le dernier actif. */
@@ -334,7 +334,9 @@ const stopReason = ({ working }: DashboardThread) => (working ? null : "Le threa
 function actionOf(step: Step, attending: DashboardThread | null, pullRequest: PullRequest | undefined, unanswered: Ticket | undefined): Action | null {
   if (step === "clarification") return { label: "Répondre", target: { kind: "github", url: unanswered!.url } };
   if (step === "merge") return { label: pullRequest!.ciFailing ? "Voir la CI" : "Fusionner", target: { kind: "github", url: pullRequest!.url } };
-  return attending && { label: expectationOf(attending)?.label ?? "Ouvrir le thread", target: { kind: "thread", threadId: attending.id } };
+  if (attending === null) return null;
+  const { label, place } = expectationOf(attending) ?? { label: "Ouvrir le thread", place: "conversation" };
+  return { label, target: { kind: "thread", threadId: attending.id, place } };
 }
 
 /** De quoi trouver le ticket principal d'un ticket ouvert, lui-même compris ; `null` quand le tri a écarté ce ticket principal. */

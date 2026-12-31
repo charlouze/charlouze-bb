@@ -86,7 +86,7 @@ it("dit qui doit agir et pourquoi, et mène au thread ou à GitHub", async () =>
         {
           name: "Cadrage",
           workstreams: [
-            workstream({ stepName: "En cadrage", detail: "Une série de 3 questions t'attend", action: { label: "Répondre", target: { kind: "thread", threadId: "thr_1" } } }),
+            workstream({ stepName: "En cadrage", detail: "Une série de 3 questions t'attend", action: { label: "Répondre", target: { kind: "thread", threadId: "thr_1", place: "currentSeries" } } }),
             workstream({ id: "proj_1/13", reference: "#13", stepName: "À fusionner", action: { label: "Voir la CI", target: { kind: "github", url: "u13" } } }),
             workstream({ id: "proj_1/14", whoActs: "agent" }),
             workstream({ id: "proj_1/15", whoActs: "waiting" }),
