@@ -22,6 +22,7 @@ const STEP_BY_COMMAND = new Map<string, Step>([
 ]);
 /** Les commandes que lance le dashboard, préfixe de leur plugin compris. */
 export const LAUNCHED_COMMANDS = {
+  triage: "/mattpocock-skills:triage",
   grilling: "/mattpocock-skills:grill-with-docs",
   wayfinderMap: "/mattpocock-skills:wayfinder",
   slicing: "/mattpocock-skills:to-tickets",

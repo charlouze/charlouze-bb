@@ -13,6 +13,6 @@ export type LaunchResult = z.infer<typeof launchResultSchema>;
 export const workstreamsRpcContract = defineRpcContract({
   // Une vue ne passe le contrat que si elle est du JSON strict : on la décrit sans la redéfinir.
   getDashboard: { input: z.object({}).strict(), output: z.custom<DashboardView>(() => true) },
-  /** Lance l'étape d'un chantier dans un nouveau thread, si elle est encore à lancer. */
+  /** Lance l'étape d'un chantier, ou le tri d'un projet, dans un nouveau thread, s'il est encore à lancer. */
   launchStep: { input: launchRequestSchema, output: launchResultSchema },
 });

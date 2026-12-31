@@ -457,6 +457,28 @@ describe("le lancement d'une étape", () => {
     expect(spawned).toEqual([]);
   });
 
+  it("ne crée qu'un tri par projet pour deux demandes simultanées, puis relit GitHub dès qu'il s'arrête", async () => {
+    const answers = { un: at("triage", [1, 2]) };
+    const { harness, spawned, getDashboard, change } = await load([un], { un: () => answers.un() });
+    const triage = () => harness.callRpc("launchStep", { projectId: "a", step: "triage" });
+
+    expect(await Promise.all([triage(), triage()])).toEqual([
+      { kind: "launched", threadId: "lancé-1" },
+      { kind: "refused", reason: "un tri travaille déjà sur ce projet" },
+    ]);
+    expect(spawned).toMatchObject([{ title: "Tri · projet a", prompt: "/mattpocock-skills:triage" }]);
+    const section = async () => (await getDashboard()).backlog.find(({ name }) => name === "À trier");
+    expect((await section())?.projectTriages).toMatchObject([{ working: true, tickets: [{ reference: "#1" }, { reference: "#2" }] }]);
+
+    // bb le retient quand trop de threads travaillent déjà : il partira seul.
+    await change("experimental_thread.events", "lancé-1", { status: "pending" });
+    expect(await triage()).toMatchObject({ kind: "refused" });
+
+    answers.un = at("framing", [1, 2]);
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.waitFor(async () => expect(await section()).toBeUndefined());
+  });
+
   it("dit pourquoi bb a refusé, sans empêcher un nouvel essai", async () => {
     const { spawned, spawning, launch } = await load([un], { un: at("framing") });
     spawning.before = async () => {

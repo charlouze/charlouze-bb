@@ -449,7 +449,13 @@ describe("qui doit agir, et l'action", () => {
 
     expect(cards(framing, old, recent)).toMatchObject([{ action: toThread("Ouvrir le thread", "récent") }]);
     expect(cards(framing, old, recent, working)).toMatchObject([{ whoActs: "agent", action: toThread("Ouvrir le thread", "travaille") }]);
-    expect(cards(framing, old, recent, working, awaiting)).toMatchObject([{ whoActs: "agent", action: toThread("Répondre", "attend", "currentSeries") }]);
+    expect(cards(framing, old, recent, working, awaiting)).toMatchObject([{ whoActs: "human", action: toThread("Répondre", "attend", "currentSeries") }]);
+  });
+
+  it("laisse à l'agent le chantier où il travaille, quand le thread qui attend l'humain ne s'occupe pas de l'étape", () => {
+    const developing = thread([human("/implement 1", 2)], { id: "dev", working: true });
+
+    expect(cards(framing, grilling(series(2)), developing)).toMatchObject([{ whoActs: "agent", action: toThread("Ouvrir le thread", "dev") }]);
   });
 
   it("laisse à l'humain une étape que personne ne mène, à lancer ; un thread archivé ne la mène plus", () => {
@@ -559,8 +565,7 @@ describe("le lancement d'une étape", () => {
     expect(readLaunch(unreadable, [], request("framing"))).toEqual({ kind: "refused", reason: "son projet ne se lit pas : le quota de GitHub est épuisé" });
   });
 
-  it("ne concerne pas encore le tri", () => {
-    expect(actions(project([ticket(1, { labelStep: "triage" })]))).toEqual([null]);
+  it("ne se demande pas pour le tri d'un seul chantier", () => {
     expect(readLaunch(project([ticket(1, { labelStep: "triage" })]), [], request("triage"))).toEqual({ kind: "refused", reason: "cette étape ne se lance pas d'ici" });
   });
 
@@ -644,6 +649,92 @@ describe("le lancement d'une étape", () => {
       expect(readLaunch(ready, [own, developing], request("development"))).toEqual({ kind: "refused", reason: "développement de #2 en cours sur le projet" });
       expect(readLaunch(draftWithoutTicket, [], request("development", 9))).toEqual({ kind: "refused", reason: "cette étape ne se lance pas d'ici" });
     });
+  });
+});
+
+describe("le tri d'un projet", () => {
+  const request = { projectId: "proj_1", step: "triage" as const };
+  const launch = (label: string) => ({ label, target: { kind: "launch", request, inactive: false } });
+  const toTriage = (...numbers: number[]) => project(numbers.map((number) => ticket(number, { labelStep: "triage" })));
+  const projectTriages = (projects: DashboardProject[], ...threads: DashboardThread[]) => readDashboard(projects, threads).backlog.find(({ name }) => name === "À trier")?.projectTriages;
+  const working = { working: true };
+  const triaging = thread([human("/mattpocock-skills:triage")], working);
+
+  it("réunit en une carte par projet ses tickets à trier du Backlog, et les trie tous d'un appui", () => {
+    const first = project([ticket(2, { labelStep: "triage", openedAt: 9 }), ticket(3, { labelStep: "triage", openedAt: 5 }), ticket(4)]);
+    const second = project([ticket(7, { labelStep: "clarification", lastCommentByHuman: true, openedAt: 1 })], [], { id: "proj_2", name: "autre" });
+
+    expect(projectTriages([first, second])).toEqual([
+      {
+        projectId: "proj_2",
+        projectName: "autre",
+        tickets: [{ reference: "#7", url: "https://github.com/moi/projet/issues/7" }],
+        working: false,
+        whoActs: "human",
+        action: { label: "Trier", target: { kind: "launch", request: { ...request, projectId: "proj_2" }, inactive: false } },
+      },
+      {
+        projectId: "proj_1",
+        projectName: "projet",
+        tickets: [
+          { reference: "#3", url: "https://github.com/moi/projet/issues/3" },
+          { reference: "#2", url: "https://github.com/moi/projet/issues/2" },
+        ],
+        working: false,
+        whoActs: "human",
+        action: launch("Trier les 2"),
+      },
+    ]);
+  });
+
+  it("envoie la commande sans numéro, et nomme le thread par le projet", () => {
+    expect(readLaunch(toTriage(1, 2), [], request)).toEqual({ kind: "allowed", message: "/mattpocock-skills:triage", threadTitle: "Tri · projet" });
+  });
+
+  it("est aussi l'action d'un chantier commencé, à trier de nouveau", () => {
+    const framed = thread([human("/grill-with-docs 1")], { archived: true });
+
+    expect(readDashboard([toTriage(1, 2)], [framed]).awaitingHuman).toMatchObject([{ reference: "#1", action: launch("Trier les 2") }]);
+  });
+
+  it("qui travaille se montre, mène à son thread et n'en laisse pas partir un autre", () => {
+    const opened = { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } };
+
+    expect(projectTriages([toTriage(1, 2)], triaging)).toMatchObject([{ working: true, whoActs: "agent", action: opened }]);
+    expect(readLaunch(toTriage(1, 2), [triaging], request)).toEqual({ kind: "refused", reason: "un tri travaille déjà sur ce projet" });
+    // Le dernier ticket est trié, mais l'agent n'a pas fini.
+    expect(projectTriages([project([])], triaging)).toMatchObject([{ tickets: [], working: true, action: opened }]);
+  });
+
+  it("qui pose une question attend l'humain", () => {
+    expect(projectTriages([toTriage(1)], { ...triaging, hasPendingInteraction: true })).toMatchObject([{ working: true, whoActs: "human", action: { label: "Répondre" } }]);
+  });
+
+  it.each<[string, DashboardThread]>([
+    ["arrêté", { ...triaging, working: false }],
+    ["archivé", { ...triaging, archived: true }],
+    ["d'un autre projet", { ...triaging, projectId: "proj_2" }],
+    ["avec un numéro", thread([human("/triage 8")], working)],
+    ["suivi d'une autre commande", thread([human("/triage"), human("/implement 8", 2)], working)],
+  ])("reste à lancer malgré un tri %s", (_, other) => {
+    expect(projectTriages([toTriage(1)], other)).toMatchObject([{ working: false, action: launch("Trier") }]);
+    expect(readLaunch(toTriage(1), [other], request)).toMatchObject({ kind: "allowed" });
+  });
+
+  it("ne change l'étape d'aucun chantier, et n'empêche pas un développement", () => {
+    const tickets = project([ticket(1), ticket(2, { labelStep: "triage" })], [pullRequest(9)]);
+
+    expect(stepNames(tickets, triaging)).toEqual(stepNames(tickets));
+    expect(everyWorkstream(readDashboard([tickets], [triaging])).map(({ whoActs }) => whoActs)).toEqual(["human", "human", "human"]);
+  });
+
+  it("n'est ni proposé ni permis sans ticket à trier, ou quand le projet ne se lit pas", () => {
+    const unreadable = { ...toTriage(1), failure: "quotaExhausted" as const };
+
+    expect(projectTriages([project([ticket(1)])])).toBeUndefined();
+    expect(readLaunch(project([ticket(1)]), [], request)).toEqual({ kind: "refused", reason: "il n'y a plus de ticket à trier" });
+    expect(projectTriages([unreadable])).toMatchObject([{ action: null }]);
+    expect(readLaunch(unreadable, [], request)).toEqual({ kind: "refused", reason: "son projet ne se lit pas : le quota de GitHub est épuisé" });
   });
 });
 

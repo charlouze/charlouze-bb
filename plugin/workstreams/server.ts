@@ -6,7 +6,7 @@ import { errorMessage } from "../lib/error-message";
 import type { SittingExpectation } from "../sitting";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { Repository } from "./host-contract";
-import { isAttachedTo, readDashboard, readLaunch, type DashboardProject, type LaunchRequest, type ProjectReading } from "./reader";
+import { concernsProject, readDashboard, readLaunch, type DashboardProject, type LaunchRequest, type ProjectReading } from "./reader";
 import type { LaunchResult, workstreamsRpcContract } from "./rpc-contract";
 import { followThreads, type FollowedThreads, type TimelineRow } from "./threads";
 
@@ -44,7 +44,7 @@ export function serveWorkstreams(
     // GitHub ne se relit qu'à la prochaine demande : page fermée, rien ne part.
     onStop: async (threadId) => {
       const threads = await listThreads();
-      for (const [id, reading] of readings) if (isAttachedTo({ id, repositoryName: reading.repositoryName }, threadId, threads)) reading.outdated = true;
+      for (const [id, reading] of readings) if (concernsProject({ id, repositoryName: reading.repositoryName }, threadId, threads)) reading.outdated = true;
     },
   });
 

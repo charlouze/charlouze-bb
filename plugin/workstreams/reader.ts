@@ -12,8 +12,11 @@ import { LAUNCHED_COMMANDS, readCreations, readStepCommand } from "./framework";
 const stepSchema = z.enum(["triage", "clarification", "framing", "development", "review", "rework", "merge"]);
 export type Step = z.infer<typeof stepSchema>;
 
-/** Ce que l'app demande de lancer : un chantier, et l'étape que l'humain y voyait. */
-export const launchRequestSchema = z.object({ projectId: z.string().min(1), workstreamId: z.string().min(1), step: stepSchema }).strict();
+/** Ce que l'app demande de lancer : un chantier, et l'étape que l'humain y voyait ; ou le tri de tout un projet. */
+export const launchRequestSchema = z.union([
+  z.object({ projectId: z.string().min(1), workstreamId: z.string().min(1), step: stepSchema }).strict(),
+  z.object({ projectId: z.string().min(1), step: z.literal("triage") }).strict(),
+]);
 export type LaunchRequest = z.infer<typeof launchRequestSchema>;
 /** Ce qui part dans le thread à créer, et son nom ; ou pourquoi rien ne part, tel que l'humain le lit. */
 export type LaunchPermission = { kind: "allowed"; message: string; threadTitle: string } | { kind: "refused"; reason: string };
@@ -164,6 +167,22 @@ export interface WorkstreamGroup {
   name: string;
   workstreams: Workstream[];
 }
+/** Les tickets à trier d'un projet, que trie un seul thread. */
+export interface ProjectTriage {
+  projectId: string;
+  projectName: string;
+  /** Ceux du Backlog, du plus ancien au plus récent. */
+  tickets: TicketLink[];
+  /** Si un thread trie le projet. */
+  working: boolean;
+  whoActs: WhoActs;
+  /** Ouvre le thread qui trie le projet, ou lance le tri ; `null` quand le dashboard ne le peut pas. */
+  action: Action | null;
+}
+export interface BacklogGroup extends WorkstreamGroup {
+  /** Dans la section « À trier » seulement : ses cartes, une par projet, à montrer à la place de ses chantiers. */
+  projectTriages?: ProjectTriage[];
+}
 export interface DashboardView {
   /** L'accueil du téléphone : les chantiers commencés où c'est à l'humain d'agir, du plus proche au plus loin de la fusion. */
   awaitingHuman: Workstream[];
@@ -172,7 +191,7 @@ export interface DashboardView {
   /** L'accueil du bureau : tous les chantiers commencés, dans leurs colonnes, vides comprises. */
   kanban: WorkstreamGroup[];
   /** Les chantiers pas commencés, par étape ; sans les étapes qui n'en ont pas. */
-  backlog: WorkstreamGroup[];
+  backlog: BacklogGroup[];
   /** Les projets lus, qui suivent le framework. */
   projects: { id: string; name: string }[];
   unreadable: { id: string; name: string; failure: ProjectFailure; readAt: number | null }[];
@@ -220,6 +239,8 @@ export function readDashboard(projects: DashboardProject[], threads: DashboardTh
   const started = workstreams.filter((workstream) => workstream.started).sort(byTurn);
   const byStep = STEPS.flatMap(({ step }) => started.filter((workstream) => workstream.step === step));
   const notStarted = workstreams.filter((workstream) => !workstream.started).sort((a, b) => a.openedAt - b.openedAt);
+  const backlogOf = (step: Step) => notStarted.filter((workstream) => workstream.step === step);
+  const projectTriages = readProjectTriages(shown, topThreads, workstreams, backlogOf("triage"));
   return {
     awaitingHuman: byStep.filter(({ whoActs }) => whoActs === "human").map(toWorkstream),
     withoutHuman: byStep.filter(({ whoActs }) => whoActs !== "human").map(toWorkstream),
@@ -229,8 +250,8 @@ export function readDashboard(projects: DashboardProject[], threads: DashboardTh
         .filter((workstream) => steps.includes(workstream.step) && (underway === undefined || workstream.underway === underway))
         .map((workstream) => ({ ...toWorkstream(workstream), detail: columnDetail(workstream, steps[0]!) })),
     })),
-    backlog: BACKLOG_SECTIONS.map(({ name, step }) => ({ name, workstreams: notStarted.filter((workstream) => workstream.step === step).map(toWorkstream) })).filter(
-      ({ workstreams }) => workstreams.length > 0,
+    backlog: BACKLOG_SECTIONS.map(({ name, step }) => ({ name, workstreams: backlogOf(step).map(toWorkstream), ...(step === "triage" && { projectTriages }) })).filter(
+      ({ workstreams, projectTriages = [] }) => workstreams.length + projectTriages.length > 0,
     ),
     projects: shown.flatMap(({ id, name, lastReading }) => (lastReading === null ? [] : [{ id, name }])),
     unreadable: shown.flatMap(({ id, name, failure, readAt }) => (failure === null ? [] : [{ id, name, failure, readAt }])),
@@ -238,10 +259,15 @@ export function readDashboard(projects: DashboardProject[], threads: DashboardTh
   };
 }
 
-/** Le lancement que demande l'humain, si l'action de ce chantier le permet encore. */
-export function readLaunch(project: DashboardProject, threads: DashboardThread[], { workstreamId, step }: LaunchRequest): LaunchPermission {
-  if (project.failure !== null) return { kind: "refused", reason: `son projet ne se lit pas : ${PROJECT_FAILURES[project.failure]}` };
-  const workstream = readWorkstreams(project, readTopThreads(threads)).find(({ id }) => id === workstreamId);
+/** Le lancement que demande l'humain, si l'action de ce chantier, ou du tri de ce projet, le permet encore. */
+export function readLaunch(project: DashboardProject, threads: DashboardThread[], request: LaunchRequest): LaunchPermission {
+  // Avant de chercher le chantier : un projet jamais lu n'en a aucun.
+  if (project.failure !== null) return { kind: "refused", reason: unreadableReason(project.failure) };
+  const topThreads = readTopThreads(threads);
+  const workstreams = readWorkstreams(project, topThreads);
+  if (!("workstreamId" in request)) return readProjectTriage(project, topThreads, workstreams).launchPermission;
+  const { workstreamId, step } = request;
+  const workstream = workstreams.find(({ id }) => id === workstreamId);
   if (workstream === undefined) return { kind: "refused", reason: "ce chantier n'est plus au dashboard" };
   if (workstream.step !== step) return { kind: "refused", reason: `le chantier a changé d'étape, il est maintenant « ${workstream.stepName} »` };
   return workstream.launchPermission;
@@ -263,10 +289,12 @@ export function summarizeThread(entries: ThreadEntry[]): ThreadSummary {
   return summary;
 }
 
-/** Si ce thread, ou celui dont il est l'enfant, est rattaché à un ticket ou à une pull request de ce projet. */
-export function isAttachedTo(project: Pick<DashboardProject, "id" | "repositoryName">, threadId: string, threads: DashboardThread[]): boolean {
+/** Si ce thread, ou celui dont il est l'enfant, est rattaché à un ticket ou à une pull request de ce projet, ou trie le projet. */
+export function concernsProject(project: Pick<DashboardProject, "id" | "repositoryName">, threadId: string, threads: DashboardThread[]): boolean {
   const thread = threads.find(({ id }) => id === threadId);
-  return thread !== undefined && attachedNumbers(project, topThreadFinder(threads)(thread)).length > 0;
+  if (thread === undefined) return false;
+  const topThread = topThreadFinder(threads)(thread);
+  return triagesProject(project, topThread) || attachedNumbers(project, topThread).length > 0;
 }
 
 /** Un chantier, et ce qui dit où le ranger dans chaque vue. */
@@ -288,12 +316,12 @@ const byTurn = (a: PlacedWorkstream, b: PlacedWorkstream) => TURNS.indexOf(a.who
 const columnDetail = ({ step, stepName, detail }: PlacedWorkstream, columnStep: Step) => (detail === null ? stepName : step === columnStep ? detail : `${stepName} · ${detail}`);
 
 function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[]): PlacedWorkstream[] {
-  const { id, name, lastReading, failure } = project;
+  const { id, name, lastReading } = project;
   if (lastReading?.kind !== "read") return [];
   const { tickets, pullRequests } = lastReading;
   const mainTicketOf = mainTicketFinder(tickets);
   const exclusiveWork = readExclusiveWork(project, topThreads);
-  return groupByPullRequest(tickets, pullRequests, mainTicketOf).map(({ mainTickets, pullRequests }) => {
+  const workstreams: PlacedWorkstream[] = groupByPullRequest(tickets, pullRequests, mainTicketOf).map(({ mainTickets, pullRequests }) => {
     const pullRequest = pullRequests.at(-1);
     const subTickets = tickets.filter((ticket) => !mainTickets.includes(ticket) && mainTickets.includes(mainTicketOf(ticket)!));
     // Sans pull request, un chantier n'a qu'un ticket principal ; sans ticket, il a une pull request.
@@ -310,25 +338,26 @@ function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[
     const occupied = attending !== null && !(stopped && EXCLUSIVE_STEPS.includes(step));
     const obstacle = obstacleOf(occupied, subTicketsClosed, blockedBy);
     const launch = obstacle === null ? launchOf(step, mainTickets, pullRequest, stopped) : null;
-    const otherWork = launch !== null && EXCLUSIVE_STEPS.includes(step) ? exclusiveWork : null;
+    const subject = mainTickets.length === 1 ? mainTicket! : pullRequest!;
+    const workstreamId = `${id}/${(mainTicket ?? pullRequest!).number}`;
+    const reference = mainTicket ? mainTickets.map(({ number }) => `#${number}`).join(", ") : `PR #${pullRequest!.number}`;
+    const { otherWork, launchAction, launchPermission } = decideLaunch(project, launch ?? { refusal: obstacle ?? "cette étape ne se lance pas d'ici" }, {
+      request: { projectId: id, workstreamId, step },
+      subject: `${reference} ${subject.title}`,
+      otherWork: EXCLUSIVE_STEPS.includes(step) ? exclusiveWork : null,
+    });
     // Un tri qui travaille ne mène pas l'étape, mais sa question attend l'humain elle aussi.
     const awaiting = [attending, ...threads.filter(({ working }) => working)].flatMap((thread) => (thread && expectationOf(thread)) ?? [])[0];
     // Une pull request en brouillon est en développement, même sans thread.
     const underway = attending !== null || (step === "development" && pullRequest !== undefined);
     const { withoutThread, withThread = withoutThread } = stepOf(step);
-    const subject = mainTickets.length === 1 ? mainTicket! : pullRequest!;
-    const workstreamId = `${id}/${(mainTicket ?? pullRequest!).number}`;
-    const reference = mainTicket ? mainTickets.map(({ number }) => `#${number}`).join(", ") : `PR #${pullRequest!.number}`;
-    // Un projet qui ne se lit plus garde ses chantiers, mais rien ne s'y lance.
-    const launchAction: Action | null =
-      launch === null || failure !== null ? null : { label: launch.label, target: { kind: "launch", request: { projectId: id, workstreamId, step }, inactive: otherWork !== null } };
     return {
       id: workstreamId,
       projectId: id,
       projectName: name,
       reference,
       title: subject.title,
-      whoActs: whoActsOn(threads, awaiting !== undefined, blockedBy.length > 0 || (attending === null && otherWork !== null)),
+      whoActs: whoActsOn(threads, attending, awaiting !== undefined, blockedBy.length > 0 || (attending === null && otherWork !== null)),
       detail: joinDetails(
         awaiting?.reason ?? (step === "merge" ? mergeReason(pullRequest!) : stopped ? "Le thread s'est arrêté" : null),
         subTicketsClosed ? SUB_TICKETS_CLOSED : null,
@@ -340,12 +369,7 @@ function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[
         (subTicketsClosed ? { label: "Voir le ticket", target: { kind: "github", url: mainTicket!.url } } : launchAction),
       relaunch: attending === null ? null : launchAction,
       step,
-      launchPermission:
-        launch === null
-          ? { kind: "refused", reason: obstacle ?? "cette étape ne se lance pas d'ici" }
-          : otherWork !== null
-            ? { kind: "refused", reason: lowerFirst(otherWork) }
-            : { kind: "allowed", message: launch.message, threadTitle: `${stepOf(step).name} · ${reference} ${subject.title}` },
+      launchPermission,
       underway,
       started:
         underway || pullRequest !== undefined || mainTicket!.kind === "wayfinderMap" || mainTicket!.kind === "changeSpec" || topThreads.some((thread) => framedNumbers(project, thread).some((number) => numbers.includes(number))),
@@ -357,6 +381,45 @@ function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[
       awaitingAnswer: awaitingAnswer.map(({ number, url }) => ({ reference: `#${number}`, url })),
     };
   });
+  // Un chantier à trier que personne ne trie à part l'est avec tous ceux du projet.
+  const { action } = readProjectTriage(project, topThreads, workstreams);
+  return workstreams.map((workstream) => (workstream.step === "triage" && workstream.action === null ? { ...workstream, action } : workstream));
+}
+
+/** Les cartes de la section « À trier » : celle d'un projet reste tant qu'un thread le trie, même vide. `toTriage` : les chantiers de la section, dans l'ordre. */
+function readProjectTriages(projects: DashboardProject[], topThreads: DashboardThread[], workstreams: PlacedWorkstream[], toTriage: PlacedWorkstream[]): ProjectTriage[] {
+  const rank = ({ projectId }: ProjectTriage) => toTriage.findIndex((workstream) => workstream.projectId === projectId);
+  return projects
+    .filter(({ lastReading }) => lastReading !== null)
+    .map((project) => {
+      const ofProject = ({ projectId }: PlacedWorkstream) => projectId === project.id;
+      const { working, whoActs, action } = readProjectTriage(project, topThreads, workstreams.filter(ofProject));
+      return {
+        projectId: project.id,
+        projectName: project.name,
+        tickets: toTriage.filter(ofProject).map(({ reference, url }) => ({ reference, url })),
+        working,
+        whoActs,
+        action,
+      };
+    })
+    .filter(({ tickets, working }) => tickets.length > 0 || working)
+    .sort((a, b) => rank(a) - rank(b));
+}
+
+/** Le tri d'un projet entier. `workstreams` : tous ses chantiers, commencés compris, car le tri les prend aussi. */
+function readProjectTriage(
+  project: DashboardProject,
+  topThreads: DashboardThread[],
+  workstreams: PlacedWorkstream[],
+): Pick<ProjectTriage, "working" | "whoActs" | "action"> & Pick<LaunchDecision, "launchPermission"> {
+  const thread = leadingThread(topThreads.filter((thread) => thread.working && triagesProject(project, thread)));
+  if (thread !== null)
+    return { working: true, whoActs: whoActsOn([thread], thread, false, false), action: openingOf(thread), launchPermission: { kind: "refused", reason: "un tri travaille déjà sur ce projet" } };
+  const count = workstreams.filter(({ step }) => step === "triage").length;
+  const launch = count === 0 ? { refusal: "il n'y a plus de ticket à trier" } : { label: count === 1 ? "Trier" : `Trier les ${count}`, message: LAUNCHED_COMMANDS.triage };
+  const { launchAction, launchPermission } = decideLaunch(project, launch, { request: { projectId: project.id, step: "triage" }, subject: project.name, otherWork: null });
+  return { working: false, whoActs: "human", action: launchAction, launchPermission };
 }
 
 /** De quoi trouver le thread de premier niveau d'un thread, lui-même compris. */
@@ -375,6 +438,12 @@ function readTopThreads(threads: DashboardThread[]): DashboardThread[] {
   const working = topOf((thread) => thread.working);
   const asking = topOf((thread) => thread.hasPendingInteraction);
   return threads.filter((thread) => topThreadOf(thread) === thread).map((thread) => ({ ...thread, working: working.has(thread) && !thread.archived, hasPendingInteraction: asking.has(thread) }));
+}
+
+/** Si la dernière commande de ce thread est un tri sans numéro, qui concerne tout ce projet. */
+function triagesProject({ id }: Pick<DashboardProject, "id">, { projectId, summary }: DashboardThread): boolean {
+  const last = summary?.commands.at(-1);
+  return projectId === id && last?.step === "triage" && last.cited.length === 0;
 }
 
 /** Les numéros des tickets et des pull requests de ce projet auxquels ce thread est rattaché. */
@@ -447,8 +516,9 @@ function readExclusiveWork(project: DashboardProject, topThreads: DashboardThrea
   return `${[name, ...(numbers.length === 0 ? [] : ["de", numbers.join(", ")])].join(" ")} en cours sur le projet`;
 }
 
-/** `awaiting` : un thread du chantier attend une réponse. `held` : il est bloqué, ou un autre développement empêche de lancer son étape. */
-function whoActsOn(threads: DashboardThread[], awaiting: boolean, held: boolean): WhoActs {
+/** `attending` : le thread qui s'occupe de l'étape. `awaiting` : un thread du chantier attend une réponse. `held` : il est bloqué, ou un autre développement empêche de lancer son étape. */
+function whoActsOn(threads: DashboardThread[], attending: DashboardThread | null, awaiting: boolean, held: boolean): WhoActs {
+  if (attending !== null && expectationOf(attending) !== null) return "human";
   if (threads.some((thread) => thread.working && expectationOf(thread) === null)) return "agent";
   // Une réponse attendue passe avant un blocage : l'attente la cacherait.
   return held && !awaiting ? "waiting" : "human";
@@ -461,9 +531,13 @@ const SUB_TICKETS_CLOSED = "Tous ses sous-tickets sont fermés";
 function actionOf(step: Step, attending: DashboardThread | null, pullRequest: PullRequest | undefined, unanswered: Ticket | undefined): Action | null {
   if (step === "clarification") return { label: "Répondre", target: { kind: "github", url: unanswered!.url } };
   if (step === "merge") return { label: pullRequest!.ciFailing ? "Voir la CI" : "Fusionner", target: { kind: "github", url: pullRequest!.url } };
-  if (attending === null) return null;
-  const { label, place } = expectationOf(attending) ?? { label: "Ouvrir le thread", place: "conversation" };
-  return { label, target: { kind: "thread", threadId: attending.id, place } };
+  return attending === null ? null : openingOf(attending);
+}
+
+/** L'action qui ouvre ce thread, là où il attend l'humain. */
+function openingOf(thread: DashboardThread): Action {
+  const { label, place } = expectationOf(thread) ?? { label: "Ouvrir le thread", place: "conversation" };
+  return { label, target: { kind: "thread", threadId: thread.id, place } };
 }
 
 /** Le lancement d'une étape : le libellé de l'action, et le message du thread, qui n'est que la commande. */
@@ -489,6 +563,32 @@ function launchOf(step: Step, mainTickets: Ticket[], pullRequest: PullRequest | 
   if (kind === "changeSpec") return { label: "Découper", message: `${LAUNCHED_COMMANDS.slicing} ${number}` };
   return { label: "Cadrer", message: `${LAUNCHED_COMMANDS.grilling} ${number}` };
 }
+
+/** Si une étape se lance : ce qu'en montre le dashboard et ce que le serveur en permet, pour qu'ils ne se contredisent jamais. */
+interface LaunchDecision {
+  /** L'action qui la lance, inactive quand un autre travail la retient ; `null` si elle ne se lance pas. */
+  launchAction: Action | null;
+  launchPermission: LaunchPermission;
+  /** Le développement ou la reprise du projet qui la retient, ou `null`. */
+  otherWork: string | null;
+}
+/** `launch` : ce qui se lance, ou pourquoi rien ne se lance, tel que l'humain le lit. `subject` : ce que nomme le thread après l'étape. */
+function decideLaunch(
+  { failure }: DashboardProject,
+  launch: StepLaunch | { refusal: string },
+  { request, subject, otherWork }: { request: LaunchRequest; subject: string; otherWork: string | null },
+): LaunchDecision {
+  if ("refusal" in launch) return { launchAction: null, launchPermission: { kind: "refused", reason: launch.refusal }, otherWork: null };
+  // Un projet qui ne se lit plus garde ses chantiers, mais rien ne s'y lance.
+  if (failure !== null) return { launchAction: null, launchPermission: { kind: "refused", reason: unreadableReason(failure) }, otherWork };
+  return {
+    launchAction: { label: launch.label, target: { kind: "launch", request, inactive: otherWork !== null } },
+    launchPermission:
+      otherWork === null ? { kind: "allowed", message: launch.message, threadTitle: `${stepOf(request.step).name} · ${subject}` } : { kind: "refused", reason: lowerFirst(otherWork) },
+    otherWork,
+  };
+}
+const unreadableReason = (failure: ProjectFailure) => `son projet ne se lit pas : ${PROJECT_FAILURES[failure]}`;
 
 /** Ce qui empêche de lancer l'étape de ce chantier, hors d'un autre développement du projet, tel que l'humain le lit après « n'est pas lancé : ». */
 function obstacleOf(occupied: boolean, subTicketsClosed: boolean, blockedBy: TicketLink[]): string | null {

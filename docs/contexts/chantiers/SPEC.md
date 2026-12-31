@@ -64,7 +64,7 @@ Un thread s'occupe de l'étape d'un chantier s'il lui est rattaché, s'il n'est 
 
 ## Qui doit agir
 
-C'est à l'agent d'agir si un thread du chantier travaille et n'attend pas de réponse de l'humain. Sauf si un de ses threads attend une réponse de l'humain, le chantier est en attente s'il est bloqué, ou si aucun thread ne s'occupe de son étape et qu'un autre développement du projet empêche de la lancer. Dans tous les autres cas, c'est à l'humain d'agir.
+C'est à l'humain d'agir si un thread qui s'occupe de l'étape du chantier attend une réponse de sa part, même si un autre thread travaille. Sinon, c'est à l'agent d'agir si un thread du chantier travaille et n'attend pas de réponse de l'humain. Sauf si un thread qui s'occupe de son étape, ou qui travaille, attend une réponse de l'humain, le chantier est en attente s'il est bloqué, ou si aucun thread ne s'occupe de son étape et qu'un autre développement du projet empêche de la lancer. Dans tous les autres cas, c'est à l'humain d'agir.
 
 Un thread attend une réponse de l'humain s'il a une série en cours, une revue guidée dont la review n'est pas postée, ou une question que l'agent a posée avec l'outil de bb. Une série en cours ne compte plus une fois le grilling signalé comme fini.
 
@@ -87,6 +87,8 @@ Si aucun thread ne s'occupe de l'étape, l'action du chantier lance un nouveau t
 | Développement | développe la change spec, le lot ou le ticket |
 | Revue | mène la revue guidée de la pull request |
 | Reprise | corrige la pull request et répond à la review |
+
+Un projet n'a qu'un tri sans numéro à la fois. Tant qu'il travaille, le dashboard le montre et ne peut pas en lancer un autre.
 
 Le thread lancé utilise Claude Code et travaille dans le dépôt principal du projet. Son nom donne l'étape, puis le numéro et le titre du chantier.
 

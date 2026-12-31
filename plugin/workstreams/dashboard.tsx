@@ -14,7 +14,7 @@ import { useOpenThread } from "../thread-arrival";
 import { DASHBOARD_CHANGED } from "./channel";
 import { PROJECT_FAILURES } from "./failures";
 import { DASHBOARD_PATH, HeaderButtons, HeaderButtonsSlot, HeaderTitle, useOpenPage, type DashboardAddress } from "./navigation";
-import type { Action, DashboardView, LaunchTarget, TicketLink, WhoActs, Workstream, WorkstreamGroup } from "./reader";
+import type { Action, DashboardView, LaunchTarget, ProjectTriage, TicketLink, WhoActs, Workstream, WorkstreamGroup } from "./reader";
 import type { workstreamsRpcContract } from "./rpc-contract";
 
 /** À enregistrer tel quel : la page, son adresse et son entrée dans la navigation de bb. */
@@ -178,7 +178,13 @@ function Backlog({ view: { backlog, projects, firstReadingPending }, search, nar
     const current = chosen ?? projects.map(({ id }) => id);
     choose(isChosen(projectId) ? current.filter((id) => id !== projectId) : [...current, projectId]);
   };
-  const sections = backlog.map(({ name, workstreams }) => ({ name, workstreams: workstreams.filter(({ projectId }) => isChosen(projectId)) })).filter(({ workstreams }) => workstreams.length > 0);
+  const sections = backlog
+    .map(({ name, workstreams, projectTriages }) => ({
+      name,
+      workstreams: workstreams.filter(({ projectId }) => isChosen(projectId)),
+      projectTriages: projectTriages?.filter(({ projectId }) => isChosen(projectId)),
+    }))
+    .filter(({ workstreams, projectTriages = [] }) => workstreams.length + projectTriages.length > 0);
   return (
     <>
       <HeaderButtons>
@@ -204,12 +210,12 @@ function Backlog({ view: { backlog, projects, firstReadingPending }, search, nar
           </Portal>
         </Root>
       </HeaderButtons>
-      {sections.map(({ name, workstreams }, index) => (
+      {sections.map(({ name, workstreams, projectTriages }, index) => (
         <BacklogSection key={name} name={name} count={workstreams.length} foldable={narrow} initiallyOpen={index === 0}>
           <ul className="flex flex-col gap-2">
-            {workstreams.map((workstream) => (
-              <BacklogRow key={workstream.id} workstream={workstream} />
-            ))}
+            {projectTriages
+              ? projectTriages.map((triage) => <ProjectTriageRow key={triage.projectId} triage={triage} narrow={narrow} />)
+              : workstreams.map((workstream) => <BacklogRow key={workstream.id} workstream={workstream} />)}
           </ul>
         </BacklogSection>
       ))}
@@ -245,17 +251,50 @@ function BacklogRow({ workstream }: { workstream: Workstream }) {
   const { projectName, reference, title, detail, action, url } = workstream;
   const outside = action?.target.kind === "github" ? " ↗" : "";
   return (
-    <li className="flex items-center gap-3 rounded-lg border border-border bg-card py-2 pr-2 pl-3">
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-        <Tag tone="neutral">{projectName}</Tag>
-        <h3 className="font-medium wrap-anywhere">{title}</h3>
-        <p className="text-muted-foreground">{detail === null ? reference : `${reference} · ${detail}`}</p>
-        <HoldingTickets workstream={workstream} />
-      </div>
-      {action === null ? <GithubButton url={url} reference={reference} variant="outline" /> : <ActionButton action={{ ...action, label: `${action.label}${outside}` }} reference={reference} variant="outline" />}
-    </li>
+    <RowFrame
+      tags={<Tag tone="neutral">{projectName}</Tag>}
+      title={title}
+      button={action === null ? <GithubButton url={url} reference={reference} variant="outline" /> : <ActionButton action={{ ...action, label: `${action.label}${outside}` }} reference={reference} variant="outline" />}
+    >
+      <p className="text-muted-foreground">{detail === null ? reference : `${reference} · ${detail}`}</p>
+      <HoldingTickets workstream={workstream} />
+    </RowFrame>
   );
 }
+
+/** Les tickets à trier d'un projet, et l'action qui les trie tous ou mène au thread qui les trie. */
+function ProjectTriageRow({ triage: { projectName, tickets, working, whoActs, action }, narrow }: { triage: ProjectTriage; narrow: boolean }) {
+  const count = counted(tickets.length, "ticket", "tickets");
+  return (
+    <RowFrame
+      tags={
+        <>
+          <Tag tone="neutral">{projectName}</Tag>
+          {working && <Tag tone={WHO_ACTS[whoActs].tone}>Tri en cours</Tag>}
+        </>
+      }
+      title={tickets.length === 0 ? "Plus aucun ticket à trier" : narrow ? `${count} à trier` : count}
+      button={action !== null && <ActionButton action={action} reference={projectName} variant="outline" />}
+    >
+      {tickets.length > 0 && (
+        <p className="text-muted-foreground">
+          <TicketLinks tickets={tickets} />
+        </p>
+      )}
+    </RowFrame>
+  );
+}
+
+const RowFrame = ({ tags, title, button, children }: { tags: ReactNode; title: string; button: ReactNode; children: ReactNode }) => (
+  <li className="flex items-center gap-3 rounded-lg border border-border bg-card py-2 pr-2 pl-3">
+    <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+      <div className="flex flex-wrap gap-2">{tags}</div>
+      <h3 className="font-medium wrap-anywhere">{title}</h3>
+      {children}
+    </div>
+    {button}
+  </li>
+);
 
 const GroupTitle = ({ name, count }: { name: string; count: number }) => (
   <h2 className="font-semibold">
@@ -356,7 +395,7 @@ function LaunchButton({ target: { request, inactive }, label, reference, variant
   const rpc = useRpc<typeof workstreamsRpcContract>();
   const openThread = useOpenThread();
   const [launching, setLaunching] = useState(false);
-  const refuse = (reason: string) => toast.error(`${reference} n'est pas lancé : ${reason}`);
+  const refuse = (reason: string) => toast.error(`${"workstreamId" in request ? reference : "Le tri"} n'est pas lancé : ${reason}`);
   const launch = async () => {
     setLaunching(true);
     try {

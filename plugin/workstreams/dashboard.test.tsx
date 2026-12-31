@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NARROW_WINDOW_QUERY } from "../lib/narrow-window";
 import { DASHBOARD_CHANGED } from "./channel";
-import type { DashboardView, Workstream } from "./reader";
+import type { DashboardView, ProjectTriage, Workstream } from "./reader";
 import type { LaunchResult } from "./rpc-contract";
 
 const app = await loadPluginApp(() => import("../app"));
@@ -233,6 +233,65 @@ describe("le Backlog", () => {
     fireEvent.click(slot.getByRole("checkbox", { name: toggled }));
 
     expect(slot.navigateCalls).toEqual([{ method: "toPluginPanel", path: "chantiers", options: { subPath: "backlog", experimental_search: expected, replace: true } }]);
+  });
+
+  describe("la section « À trier »", () => {
+    const triage = (facts: Partial<ProjectTriage> = {}): ProjectTriage => ({
+      projectId: "proj_1",
+      projectName: "rocca-ventura",
+      tickets: [{ reference: "#1", url: "u1" }, { reference: "#4", url: "u4" }],
+      working: false,
+      whoActs: "human",
+      action: { label: "Trier les 2", target: { kind: "launch", request: { projectId: "proj_1", step: "triage" }, inactive: false } },
+      ...facts,
+    });
+    const toTriage = (...projectTriages: ProjectTriage[]) => () =>
+      view({ backlog: [{ name: "À trier", workstreams: projectTriages.flatMap(({ projectId, tickets }) => tickets.map(({ reference }) => workstream({ id: `${projectId}/${reference}`, projectId }))), projectTriages }] });
+    const other = triage({ projectId: "proj_2", projectName: "charlouze-bb", tickets: [{ reference: "#7", url: "u7" }] });
+
+    it("a une carte par projet, qui mène à ses tickets et les trie tous d'un appui", async () => {
+      setWidth("desktop");
+      const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "launched", threadId: "thr_tri" }));
+      const slot = render(toTriage(triage(), other), "backlog", undefined, launchStep);
+
+      const section = within(await slot.findByRole("region", { name: "À trier 3" }));
+      const cards = section.getAllByRole("listitem");
+      expect(cards.map(({ textContent }) => textContent)).toEqual(["rocca-ventura2 tickets#1, #4Trier les 2", "charlouze-bb1 ticket#7Trier les 2"]);
+      expect(links(cards[0]!)).toEqual([["#1", "u1"], ["#4", "u4"]]);
+
+      fireEvent.click(section.getByRole("button", { name: "Trier les 2 rocca-ventura" }));
+      await waitFor(() => expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_tri" }]));
+      expect(launchStep.mock.calls).toEqual([[{ projectId: "proj_1", step: "triage" }]]);
+    });
+
+    it("dit que ce sont des tickets à trier sur téléphone", async () => {
+      expect(await render(toTriage(triage()), "backlog").findByText("2 tickets à trier")).toBeTruthy();
+    });
+
+    it("suit le filtre par projet", async () => {
+      const slot = render(toTriage(triage(), other), "backlog", "?projet=proj_2");
+
+      const section = await slot.findByRole("region", { name: "À trier 1" });
+      expect(within(section).getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual(["charlouze-bb1 ticket à trier#7Trier les 2"]);
+    });
+
+    it("montre un tri en cours et mène à son thread, même quand il n'a plus de ticket", async () => {
+      const action = { label: "Ouvrir le thread", target: { kind: "thread" as const, threadId: "thr_tri", place: "conversation" as const } };
+      const slot = render(toTriage(triage({ tickets: [], working: true, whoActs: "agent", action })), "backlog");
+
+      const section = within(await slot.findByRole("region", { name: "À trier 0" }));
+      expect(section.getByRole("listitem").textContent).toBe("rocca-venturaTri en coursPlus aucun ticket à trierOuvrir le thread");
+      fireEvent.click(section.getByRole("button", { name: "Ouvrir le thread rocca-ventura" }));
+      expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_tri" }]);
+    });
+
+    it("dit pourquoi le tri n'est pas lancé", async () => {
+      const error = vi.spyOn(toast, "error").mockReturnValue("");
+      const slot = render(toTriage(triage()), "backlog", undefined, async () => ({ kind: "refused", reason: "un tri travaille déjà sur ce projet" }));
+
+      fireEvent.click(await slot.findByRole("button", { name: "Trier les 2 rocca-ventura" }));
+      await waitFor(() => expect(error).toHaveBeenCalledWith("Le tri n'est pas lancé : un tri travaille déjà sur ce projet"));
+    });
   });
 
   it("distingue un Backlog vide d'un filtre qui ne garde rien", async () => {
