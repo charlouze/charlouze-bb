@@ -4,6 +4,7 @@
 // Il tient enfin la forme sous laquelle les verdicts non envoyés, le texte pas encore validé, l'événement choisi et les
 // reviews postées sont stockés, et écrit le message des verdicts et celui qui fait poster la review là où il les relit.
 import { z } from "zod";
+import { ghFailureSchema } from "../lib/gh-failure";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 import {
   isManualCheck,
@@ -52,8 +53,8 @@ export type UnsentVerdict = z.infer<typeof unsentVerdictSchema>;
 export const verdictTextKindSchema = z.enum(["changeRequest", "failed", "postponed"]);
 export type VerdictTextKind = z.infer<typeof verdictTextKindSchema>;
 
-/** Pourquoi les reviews de la pull request ne se lisent pas : `gh` absent, `gh` non connecté, pas de réponse, pull request introuvable, ou tout autre échec. */
-export const readFailureSchema = z.enum(["ghMissing", "notConnected", "noAnswer", "pullRequestNotFound", "unknown"]);
+/** Pourquoi les reviews de la pull request ne se lisent pas : l'échec de `gh`, ou la pull request introuvable. */
+export const readFailureSchema = z.enum([...ghFailureSchema.options, "pullRequestNotFound"]);
 export type ReadFailure = z.infer<typeof readFailureSchema>;
 
 /** Ce que rend une lecture de la pull request sur GitHub : le compte connecté et les reviews qui y sont postées, par n'importe qui, ou l'échec. */
