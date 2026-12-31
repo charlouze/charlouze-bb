@@ -35,6 +35,7 @@ import {
   type GuidedReviewInput,
   type GuidedReviewView,
 } from "./guided-review/reader";
+import { AGENT_WORKING, type ThreadStatus } from "./lib/thread-status";
 import type { MetadataPatch, ThreadMessage } from "./thread";
 import { workstreamsRpcContract } from "./workstreams/rpc-contract";
 import { workstreamsHandlers } from "./workstreams/server";
@@ -139,13 +140,14 @@ export function finishedMessages(rows: ConversationRow[], agentWriting: boolean)
   return toMessages(rows.filter((row) => row !== writing));
 }
 
-async function readTimeline(bb: BbPluginApi, threadId: string): Promise<ConversationRow[]> {
+async function readTimeline(bb: BbPluginApi, threadId: string, options: { includeNestedRows?: "true" } = {}): Promise<ConversationRow[]> {
   const pages: ConversationRow[][] = [];
   let before = null as { anchorId: string; anchorSeq: number } | null;
   do {
     const page = await bb.sdk.threads.timeline({
       threadId,
       segmentLimit: "100",
+      ...options,
       ...(before === null ? {} : { beforeAnchorId: before.anchorId, beforeAnchorSeq: String(before.anchorSeq) }),
     });
     pages.unshift(page.rows as ConversationRow[]);
@@ -166,11 +168,6 @@ async function readStateFileContent(bb: BbPluginApi, threadId: string): Promise<
     return null;
   }
 }
-
-type ThreadStatus = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>["status"];
-// Les statuts où l'agent travaille, sous-agents en arrière-plan compris : la vue le dit.
-// thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
-const AGENT_WORKING: readonly ThreadStatus[] = ["active", "starting", "stopping"];
 
 // Les événements de tour qui disent si l'agent principal écrit ; `turn/mainRun/updated` n'est documenté que par son schéma.
 const TURN_EVENTS = ["turn/started", "turn/input/accepted", "turn/mainRun/updated"] as const;
@@ -253,7 +250,12 @@ export default async function plugin(bb: BbPluginApi) {
     saveVerdicts: ({ threadId, verdicts }) => patchMetadata(threadId, unsentVerdictsPatch(verdicts)),
     saveVerdictText: ({ threadId, key, kind, messageId, text }) => patchMetadata(threadId, verdictTextPatch(key, kind, messageId, text)),
     saveReviewEvent: ({ threadId, messageId, event }) => patchMetadata(threadId, reviewEventPatch({ messageId, event })),
-    ...workstreamsHandlers(bb, (repository, hostId) => host.call("readProject", repository, { hostId })),
+    ...workstreamsHandlers(
+      bb,
+      (repository, hostId) => host.call("readProject", repository, { hostId }),
+      // Codex replie ses tours terminés, et avec eux les commandes de l'agent.
+      (threadId) => readTimeline(bb, threadId, { includeNestedRows: "true" }),
+    ),
   });
 
   bb.agents.configure(() => ({ tools: [], skills: [], instructions: GRILLING_INSTRUCTIONS }));

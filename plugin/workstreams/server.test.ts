@@ -1,5 +1,5 @@
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "../server";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { DashboardView, ProjectReading } from "./reader";
@@ -18,16 +18,35 @@ const read = (title: string): ProjectReading => ({
   pullRequests: [],
 });
 
-/** Un plugin chargé sur un hôte factice, où GitHub répond `readings`, par nom de dépôt, et où chaque lecture se note. */
-async function load(projects: object[], readings: Record<string, () => ProjectReading | Promise<ProjectReading>>) {
+type ThreadFacts = NonNullable<Parameters<typeof makeThreadResponse>[0]>;
+const thread = (id: string, facts: ThreadFacts = {}) => makeThreadResponse({ id, projectId: "a", ...facts });
+const human = (text: string, at = 1) => ({ kind: "conversation", role: "user", initiator: "user", startedAt: at, text });
+const shell = (command: string, output: string) => ({ kind: "work", workKind: "command", command, output });
+
+/**
+ * Un plugin chargé sur un hôte factice, où GitHub répond `readings`, par nom de dépôt, et où chaque lecture se note.
+ * `threads` et `rows`, le timeline de chacun, peuvent changer en cours de test.
+ */
+async function load(projects: object[], readings: Record<string, () => ProjectReading | Promise<ProjectReading>>, threads: ReturnType<typeof thread>[] = [], rows: Record<string, object[]> = {}) {
   const calls: string[] = [];
+  const timelines: string[] = [];
   const { bb, harness } = createFakePluginHost({
     experimental_callHostRpc: ({ method, input, hostId }) => {
       const { owner, name } = input as { owner: string; name: string };
       calls.push(`${method} ${owner}/${name} sur ${hostId}`);
       return readings[name]!();
     },
-    sdk: { projects: { list: async () => projects as never } },
+    sdk: {
+      projects: { list: async () => projects as never },
+      threads: {
+        list: async () => threads as never,
+        timeline: async ({ threadId }) => {
+          timelines.push(threadId);
+          if (rows[threadId] === undefined) throw new Error("thread illisible");
+          return { rows: [...rows[threadId]], timelinePage: { olderCursor: null } } as never;
+        },
+      },
+    },
   });
   await plugin(bb);
   const getDashboard = async () => (await harness.callRpc("getDashboard", {})) as DashboardView;
@@ -39,7 +58,15 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
     await vi.waitFor(() => expect(signals()).toBe(before + readingCount));
     return getDashboard();
   };
-  return { calls, getDashboard, settled, signals };
+  /** Résume les threads, comme au démarrage du plugin. */
+  const summarizeAll = () => harness.runService("thread-summaries").done;
+  /** Change un thread, puis le dit comme bb. */
+  const change = async (event: "thread.active" | "thread.idle" | "thread.failed" | "thread.archived" | "experimental_thread.events", id: string, facts: ThreadFacts = {}) => {
+    const index = threads.findIndex((known) => known.id === id);
+    threads[index] = { ...threads[index]!, ...facts };
+    await harness.emitThreadEvent(event, { thread: threads[index], sequence: 1, lastAssistantText: null, error: null } as never);
+  };
+  return { calls, timelines, getDashboard, settled, signals, summarizeAll, change };
 }
 const titles = (view: DashboardView) => view.steps.flatMap(({ workstreams }) => workstreams.map(({ title }) => title));
 const later = (seconds: number) => (now += seconds * 1000);
@@ -125,4 +152,109 @@ it.each<[string, () => ProjectReading, string]>([
   answers.un = () => read("Un, relu");
   later(60);
   expect(await settled(2)).toMatchObject({ unreadable: [], steps: [{ workstreams: [{ title: "Un, relu" }, {}] }] });
+});
+
+describe("les threads", () => {
+  const un = project("a", "https://github.com/moi/un");
+  const stepNames = (view: DashboardView) => view.steps.flatMap(({ workstreams }) => workstreams.map(({ stepName }) => stepName));
+
+  it("se résument au démarrage, les non archivés d'abord, sans les enfants ni s'arrêter à un thread illisible", async () => {
+    const threads = [thread("vieux", { archivedAt: 5 }), thread("illisible"), thread("enfant", { parentThreadId: "b" }), thread("b")];
+    const { timelines, settled, summarizeAll, signals } = await load([un], { un: () => read("Un") }, threads, { vieux: [], enfant: [], b: [human("/grill-with-docs 1")] });
+
+    await summarizeAll();
+
+    expect(timelines).toEqual(["illisible", "b", "vieux"]);
+    expect(signals()).toBeGreaterThan(0);
+    expect(stepNames(await settled())).toEqual(["À trier"]);
+  });
+
+  it("ne se relisent pas pour afficher la page, dont l'étape suit pourtant leur état", async () => {
+    const threads = [thread("t", { status: "active" })];
+    const { timelines, getDashboard, settled, summarizeAll } = await load([un], { un: () => read("Un") }, threads, { t: [human("/grill-with-docs 1")] });
+    await summarizeAll();
+
+    expect(stepNames(await settled())).toEqual(["En cadrage"]);
+    threads[0] = thread("t", { status: "idle" });
+    expect(stepNames(await getDashboard())).toEqual(["À trier"]);
+    expect(timelines).toEqual(["t"]);
+  });
+
+  it("se relisent seuls quand ils changent, et préviennent l'app aussitôt si cela change le dashboard", async () => {
+    const rows = { t: [human("Bonjour")], autre: [human("/implement 1")] };
+    const { timelines, getDashboard, settled, signals, summarizeAll, change } = await load([un], { un: () => read("Un") }, [thread("t"), thread("autre", { projectId: "z" })], rows);
+    await summarizeAll();
+    await settled();
+    const before = signals();
+
+    await change("experimental_thread.events", "t");
+    expect(signals()).toBe(before);
+
+    rows.t.push(human("/grill-with-docs 1", 2));
+    await change("thread.active", "t", { status: "active" });
+    expect(signals()).toBe(before + 1);
+    expect(stepNames(await getDashboard())).toEqual(["En cadrage"]);
+    expect(timelines).toEqual(["t", "autre", "t", "t"]);
+  });
+
+  it("se voient dès qu'un ticket y est créé, avant même leur arrêt", async () => {
+    const rows: Record<string, object[]> = { t: [human("/to-spec")] };
+    const { getDashboard, settled, signals, summarizeAll, change } = await load([un], { un: () => read("Un") }, [thread("t", { status: "active" })], rows);
+    await summarizeAll();
+    await settled();
+    const before = signals();
+
+    rows.t!.push({ kind: "turn", children: [shell("gh issue create", "https://github.com/moi/un/issues/1\n")] });
+    await change("experimental_thread.events", "t");
+
+    expect(signals()).toBe(before + 1);
+    expect(stepNames(await getDashboard())).toEqual(["En cadrage"]);
+  });
+
+  it.each(["thread.idle", "thread.failed"] as const)("rattachés à un projet, le font relire sur GitHub quand eux ou un enfant s'arrêtent (%s), même lu il y a peu", async (event) => {
+    const deux = project("b", "https://github.com/moi/deux");
+    const threads = [thread("t", { status: "active" }), thread("enfant", { parentThreadId: "t", status: "active" }), thread("sans", { status: "active" })];
+    const { calls, getDashboard, settled, summarizeAll, change } = await load([un, deux], { un: () => read("Un"), deux: () => read("Deux") }, threads, { t: [human("/implement 1")], sans: [human("Bonjour")] });
+    await summarizeAll();
+    await settled(2);
+    calls.length = 0;
+
+    await change(event, "sans", { status: "idle" });
+    await getDashboard();
+    expect(calls).toEqual([]);
+
+    await change(event, "enfant", { status: "idle" });
+    expect(calls).toEqual([]);
+    await settled();
+    await change(event, "t", { status: "idle" });
+    await settled();
+    expect(calls).toEqual(["readProject moi/un sur h1", "readProject moi/un sur h1"]);
+  });
+
+  it("qui s'arrêtent pendant une lecture de GitHub en font faire une autre ensuite", async () => {
+    const answers: ((reading: ProjectReading) => void)[] = [];
+    const { calls, getDashboard, signals, summarizeAll, change } = await load([un], { un: () => new Promise((resolve) => answers.push(resolve)) }, [thread("t", { status: "active" })], { t: [human("/implement 1")] });
+    await summarizeAll();
+    await getDashboard();
+    await change("thread.idle", "t", { status: "idle" });
+    const before = signals();
+
+    answers[0]!(read("Avant"));
+    await vi.waitFor(() => expect(signals()).toBe(before + 1));
+    await getDashboard();
+
+    expect(calls).toHaveLength(2);
+  });
+
+  it("archivés, ne s'occupent plus de l'étape, et l'app est prévenue", async () => {
+    const { getDashboard, settled, signals, summarizeAll, change } = await load([un], { un: () => read("Un") }, [thread("t", { status: "active" })], { t: [human("/implement 1")] });
+    await summarizeAll();
+    expect(stepNames(await settled())).toEqual(["En développement"]);
+    const before = signals();
+
+    await change("thread.archived", "t", { status: "idle", archivedAt: 9 });
+
+    expect(signals()).toBe(before + 1);
+    expect(stepNames(await getDashboard())).toEqual(["À trier"]);
+  });
 });

@@ -48,6 +48,18 @@ Un chantier prêt à développer est bloqué tant que son ticket principal est b
 
 S'il manque une réponse de l'humain sur un sous-ticket, le chantier reste à la même étape et le dashboard le signale. S'il en manque une sur tous les sous-tickets ouverts et qu'il n'y a pas de pull request, le chantier est à préciser.
 
+## Threads d'un chantier
+
+Les commandes d'étape sont les commandes du framework qui font le travail d'une étape. Un thread est rattaché aux tickets et aux pull requests que l'humain cite au début des arguments d'une commande d'étape : `132`, `#132`, `sur #177`, `190 193 170` ou une adresse GitHub. Un numéro cité plus loin ne compte pas. La règle est la même pour tous les threads, lancés depuis le dashboard ou non.
+
+Si aucune commande d'étape du thread ne cite de ticket ni de pull request, le thread est rattaché aux tickets et aux pull requests que l'agent y crée. Un tri lancé sans numéro concerne tout le projet : il n'est rattaché à aucun chantier.
+
+Un thread enfant appartient aux mêmes chantiers que son parent et n'est pas montré à part. Un thread travaille si lui ou l'un de ses enfants travaille. Un thread sans commande d'étape n'est rattaché à rien.
+
+L'étape d'un thread est celle de la dernière commande d'étape qu'il a reçue. Le cadrage comprend le grilling d'un ticket, l'avancée d'une carte wayfinder, l'écriture d'une change spec et son découpage.
+
+Un thread s'occupe de l'étape d'un chantier s'il lui est rattaché, s'il n'est pas archivé, et si son étape est celle du chantier. S'il ne travaille pas, il faut aussi qu'aucun autre thread du chantier n'ait reçu ensuite une commande d'une autre étape. Tant qu'un thread travaille, le chantier prend l'étape de ce thread, quoi que dise GitHub ; si plusieurs travaillent, celle du dernier qui a reçu une commande. Un thread de tri ne change pas l'étape d'un chantier.
+
 ## Dashboard
 
 Le dashboard réunit les chantiers de tous les projets. Chaque vue et chaque chantier ont une adresse, que l'humain peut garder ou partager.

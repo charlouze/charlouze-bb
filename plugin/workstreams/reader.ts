@@ -1,8 +1,10 @@
-// Le lecteur des chantiers : pur, sans rien de bb ni de GitHub. Il reçoit les projets lus et rend la vue du dashboard, que l'app
-// affiche sans rien recalculer. Toutes les règles du contexte vivent ici ; ce que le plugin reconnaît du framework, dans `framework.ts`.
+// Le lecteur des chantiers : pur, sans rien de bb ni de GitHub. Il reçoit les projets lus et les threads résumés, et rend la vue du
+// dashboard, que l'app affiche sans rien recalculer. Toutes les règles du contexte vivent ici ; ce que le plugin reconnaît du
+// framework, dans `framework.ts`.
 import { z } from "zod";
 import { counted } from "../lib/counted";
 import { ghFailureSchema } from "../lib/gh-failure";
+import { readCreations, readStepCommand } from "./framework";
 
 /** Les étapes, dans l'ordre du flux. */
 export type Step = "triage" | "clarification" | "framing" | "development" | "review" | "rework" | "merge";
@@ -66,11 +68,37 @@ export type SuccessfulReading = Exclude<ProjectReading, { kind: "failed" }>;
 export interface DashboardProject {
   id: string;
   name: string;
+  /** `propriétaire/nom`. */
+  repositoryName: string;
   /** Sa dernière lecture réussie et son heure, ou `null` avant elle. */
   lastReading: SuccessfulReading | null;
   readAt: number | null;
   /** Pourquoi la dernière tentative a échoué, ou `null` si elle a réussi. */
   failure: ProjectFailure | null;
+}
+
+/** Le numéro d'un ticket ou d'une pull request que cite ou crée un thread. */
+export interface GithubNumber {
+  /** `propriétaire/nom`, ou `null` pour le dépôt du projet du thread. */
+  repositoryName: string | null;
+  number: number;
+}
+/** Ce qui se passe dans un thread et sert à le résumer. */
+export type ThreadEntry = { kind: "humanMessage"; text: string; at: number } | { kind: "shellCommand"; command: string; output: string };
+export interface ThreadSummary {
+  /** Les commandes d'étape qu'il a reçues, dans l'ordre. */
+  commands: { step: Step; cited: GithubNumber[]; at: number }[];
+  /** Les tickets et les pull requests que l'agent y a créés. */
+  created: GithubNumber[];
+}
+export interface DashboardThread {
+  id: string;
+  projectId: string;
+  parentId: string | null;
+  archived: boolean;
+  working: boolean;
+  /** `null` tant qu'il n'est pas résumé, et pour un thread enfant, dont seul l'état compte. */
+  summary: ThreadSummary | null;
 }
 
 export interface TicketLink {
@@ -102,22 +130,21 @@ export interface DashboardView {
   firstReadingPending: boolean;
 }
 
-const STEPS: { step: Step; name: string; withoutThread: string }[] = [
+const STEPS: { step: Step; name: string; withoutThread: string; withThread?: string }[] = [
   { step: "merge", name: "Fusion", withoutThread: "À fusionner" },
-  { step: "rework", name: "Reprise", withoutThread: "À reprendre" },
-  { step: "review", name: "Revue", withoutThread: "À relire" },
-  { step: "development", name: "Développement", withoutThread: "Prêt à développer" },
-  { step: "framing", name: "Cadrage", withoutThread: "À cadrer" },
+  { step: "rework", name: "Reprise", withoutThread: "À reprendre", withThread: "En reprise" },
+  { step: "review", name: "Revue", withoutThread: "À relire", withThread: "En revue" },
+  { step: "development", name: "Développement", withoutThread: "Prêt à développer", withThread: "En développement" },
+  { step: "framing", name: "Cadrage", withoutThread: "À cadrer", withThread: "En cadrage" },
   { step: "clarification", name: "Précision", withoutThread: "À préciser" },
   { step: "triage", name: "Tri", withoutThread: "À trier" },
 ];
-/** Le nom d'une pull request en brouillon, même sans thread. */
-const DRAFT_IN_DEVELOPMENT = "En développement";
 const KIND_NAMES = { changeSpec: "Change spec", batch: "Lot", wayfinderMap: "Carte wayfinder" };
 
-export function readDashboard(projects: DashboardProject[]): DashboardView {
+export function readDashboard(projects: DashboardProject[], threads: DashboardThread[]): DashboardView {
+  const topThreads = readTopThreads(threads);
   const shown = projects.filter(({ lastReading }) => lastReading?.kind !== "withoutFramework");
-  const workstreams = shown.flatMap(readWorkstreams);
+  const workstreams = shown.flatMap((project) => readWorkstreams(project, topThreads));
   return {
     steps: STEPS.flatMap(({ step, name }) => {
       const atStep = workstreams.filter((workstream) => workstream.step === step).map(({ step: _, ...workstream }) => workstream);
@@ -131,15 +158,40 @@ export function readDashboard(projects: DashboardProject[]): DashboardView {
 /** Si la discussion de cette pull request est à lire : elle coûte une requête de plus, et ne compte qu'après une demande de changements. */
 export const needsDiscussion = ({ lastReview }: Pick<PullRequest, "lastReview">) => lastReview === "changesRequested";
 
-function readWorkstreams({ id, name, lastReading }: DashboardProject): (Workstream & { step: Step })[] {
+/** Le résumé d'un thread, d'après ce qui s'y est passé, dans l'ordre. */
+export function summarizeThread(entries: ThreadEntry[]): ThreadSummary {
+  const summary: ThreadSummary = { commands: [], created: [] };
+  for (const entry of entries) {
+    if (entry.kind === "shellCommand") summary.created.push(...readCreations(entry.command, entry.output));
+    else {
+      const command = readStepCommand(entry.text);
+      if (command !== null) summary.commands.push({ ...command, at: entry.at });
+    }
+  }
+  return summary;
+}
+
+/** Si ce thread, ou celui dont il est l'enfant, est rattaché à un ticket ou à une pull request de ce projet. */
+export function isAttachedTo(project: Pick<DashboardProject, "id" | "repositoryName">, threadId: string, threads: DashboardThread[]): boolean {
+  const thread = threads.find(({ id }) => id === threadId);
+  return thread !== undefined && attachedNumbers(project, topThreadFinder(threads)(thread)).length > 0;
+}
+
+function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[]): (Workstream & { step: Step })[] {
+  const { id, name, lastReading } = project;
   if (lastReading?.kind !== "read") return [];
   const { tickets, pullRequests } = lastReading;
   const mainTicketOf = mainTicketFinder(tickets);
-  return groupByPullRequest(tickets, pullRequests, mainTicketOf).map(({ mainTickets, pullRequest }) => {
+  return groupByPullRequest(tickets, pullRequests, mainTicketOf).map(({ mainTickets, pullRequests }) => {
+    const pullRequest = pullRequests.at(-1);
     const subTickets = tickets.filter((ticket) => !mainTickets.includes(ticket) && mainTickets.includes(mainTicketOf(ticket)!));
     // Sans pull request, un chantier n'a qu'un ticket principal ; sans ticket, il a une pull request.
     const [mainTicket] = mainTickets;
-    const step = pullRequest ? pullRequestStep(pullRequest) : ticketStep(mainTicket!, subTickets);
+    const numbers = [...mainTickets, ...subTickets, ...pullRequests].map(({ number }) => number);
+    const threads = topThreads.filter((thread) => attachedNumbers(project, thread).some((number) => numbers.includes(number)));
+    const step = workingStep(threads) ?? (pullRequest ? pullRequestStep(pullRequest) : ticketStep(mainTicket!, subTickets));
+    const attended = threads.some((thread) => attendsTo(step, thread, threads));
+    const { withoutThread, withThread = withoutThread } = STEPS.find((known) => known.step === step)!;
     const subject = mainTickets.length === 1 ? mainTicket! : pullRequest!;
     return {
       id: `${id}/${(mainTicket ?? pullRequest!).number}`,
@@ -148,12 +200,58 @@ function readWorkstreams({ id, name, lastReading }: DashboardProject): (Workstre
       title: subject.title,
       detail: mainTickets.length === 1 ? detailOf(mainTicket!) : null,
       step,
-      stepName: step === "development" && pullRequest ? DRAFT_IN_DEVELOPMENT : STEPS.find((known) => known.step === step)!.withoutThread,
+      // Une pull request en brouillon est en développement, même sans thread.
+      stepName: attended || (step === "development" && pullRequest) ? withThread : withoutThread,
       url: (pullRequest ?? mainTicket!).url,
       blockedBy: step === "development" && !pullRequest ? mainTicket!.blockers.filter(({ open }) => open).map(({ reference, url }) => ({ reference, url })) : [],
       awaitingAnswer: subTickets.filter(awaitsAnswer).map(({ number, url }) => ({ reference: `#${number}`, url })),
     };
   });
+}
+
+/** De quoi trouver le thread de premier niveau d'un thread, lui-même compris. */
+function topThreadFinder(threads: DashboardThread[]) {
+  const byId = new Map(threads.map((thread) => [thread.id, thread]));
+  return function topThreadOf(thread: DashboardThread): DashboardThread {
+    const parent = thread.parentId === null ? undefined : byId.get(thread.parentId);
+    return parent ? topThreadOf(parent) : thread;
+  };
+}
+
+/** Les threads de premier niveau : chacun travaille si lui ou l'un de ses enfants travaille. Archivé, il ne travaille plus. */
+function readTopThreads(threads: DashboardThread[]): DashboardThread[] {
+  const topThreadOf = topThreadFinder(threads);
+  const working = new Set(threads.filter((thread) => thread.working).map(topThreadOf));
+  return threads.filter((thread) => topThreadOf(thread) === thread).map((thread) => ({ ...thread, working: working.has(thread) && !thread.archived }));
+}
+
+/** Les numéros des tickets et des pull requests de ce projet auxquels ce thread est rattaché. */
+function attachedNumbers({ id, repositoryName }: Pick<DashboardProject, "id" | "repositoryName">, { projectId, summary }: DashboardThread): number[] {
+  if (summary === null) return [];
+  const { commands, created } = summary;
+  const cited = commands.flatMap((command) => command.cited);
+  // Un tri sans numéro concerne tout le projet : ce qu'il crée ne le rattache à rien.
+  const attached = cited.length > 0 || commands.every(({ step }) => step === "triage") ? cited : created;
+  return attached
+    .filter((known) => (known.repositoryName === null ? projectId === id : known.repositoryName.toLowerCase() === repositoryName.toLowerCase()))
+    .map(({ number }) => number);
+}
+
+/** La dernière commande d'étape d'un thread rattaché, qui en a toujours une. */
+const lastCommand = ({ summary }: DashboardThread) => summary!.commands.at(-1)!;
+
+/** L'étape que donnent à un chantier ceux de ses threads qui travaillent, ou `null`. */
+function workingStep(threads: DashboardThread[]): Step | null {
+  const commands = threads.filter(({ working }) => working).map(lastCommand);
+  const latest = commands.filter(({ step }) => step !== "triage").sort((a, b) => a.at - b.at).at(-1);
+  return latest?.step ?? null;
+}
+
+/** Si ce thread, parmi ceux du chantier, s'occupe de cette étape. Celui qui y travaille s'en occupe, même si un autre est passé ensuite à une autre étape. */
+function attendsTo(step: Step, thread: DashboardThread, threads: DashboardThread[]): boolean {
+  const last = lastCommand(thread);
+  if (thread.archived || last.step !== step) return false;
+  return thread.working || !threads.some((other) => other !== thread && other.summary!.commands.some((command) => command.at > last.at && command.step !== step));
 }
 
 /** De quoi trouver le ticket principal d'un ticket ouvert, lui-même compris ; `null` quand le tri a écarté ce ticket principal. */
@@ -168,15 +266,15 @@ function mainTicketFinder(tickets: Ticket[]) {
 
 /** Les chantiers : un par ticket principal, sauf ceux que réunit une même pull request, et un par pull request qui n'en ferme aucun. */
 function groupByPullRequest(tickets: Ticket[], pullRequests: PullRequest[], mainTicketOf: (ticket: Ticket) => Ticket | null) {
-  let groups: { mainTickets: Ticket[]; pullRequest: PullRequest | null }[] = tickets
+  let groups: { mainTickets: Ticket[]; pullRequests: PullRequest[] }[] = tickets
     .filter((ticket) => mainTicketOf(ticket) === ticket)
-    .map((ticket) => ({ mainTickets: [ticket], pullRequest: null }));
+    .map((ticket) => ({ mainTickets: [ticket], pullRequests: [] }));
   // De la première ouverte à la dernière, qui donne l'étape.
   for (const pullRequest of [...pullRequests].sort((a, b) => a.number - b.number)) {
     const closedMainTickets = tickets.filter(({ number }) => pullRequest.closes.includes(number)).map(mainTicketOf);
     const joined = groups.filter(({ mainTickets }) => mainTickets.some((ticket) => closedMainTickets.includes(ticket)));
     const mainTickets = joined.flatMap((group) => group.mainTickets).sort((a, b) => a.number - b.number);
-    groups = [{ mainTickets, pullRequest }, ...groups.filter((group) => !joined.includes(group))];
+    groups = [{ mainTickets, pullRequests: [...joined.flatMap((group) => group.pullRequests), pullRequest] }, ...groups.filter((group) => !joined.includes(group))];
   }
   return groups;
 }
