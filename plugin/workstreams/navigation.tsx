@@ -49,6 +49,8 @@ export function useDashboardAddress({ subPath, experimental_search: search = "" 
   };
 }
 
+export type ReadAddress = ReturnType<typeof useDashboardAddress>;
+
 // bb ne donne pas la recherche au titre : sur un chantier, c'est la page qui le pose.
 export const HeaderTitle = ({ subPath }: DashboardAddress) => (WORKSTREAM_PATH.test(subPath) ? <HeaderTitleSlot /> : <PageTitle page={subPath} />);
 
