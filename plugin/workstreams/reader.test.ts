@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ArrivalPlace } from "../sitting";
-import { readDashboard, readLaunch, summarizeThread, type DashboardProject, type DashboardThread, type PullRequest, type Step, type ThreadEntry, type Ticket } from "./reader";
+import { readDashboard, readLaunch, summarizeThread, type DashboardProject, type DashboardThread, type DashboardView, type PullRequest, type Step, type ThreadEntry, type Ticket, type Workstream } from "./reader";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   number,
@@ -13,6 +13,8 @@ const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   subTicketCount: 0,
   blockers: [],
   lastCommentByHuman: false,
+  openedAt: number,
+  updatedAt: 1,
   ...facts,
 });
 const pullRequest = (number: number, facts: Partial<PullRequest> = {}): PullRequest => ({
@@ -25,6 +27,7 @@ const pullRequest = (number: number, facts: Partial<PullRequest> = {}): PullRequ
   closes: [],
   lastReview: null,
   discussion: null,
+  updatedAt: 1,
   ...facts,
 });
 const project = (tickets: Ticket[], pullRequests: PullRequest[] = [], facts: Partial<DashboardProject> = {}): DashboardProject => ({
@@ -37,10 +40,12 @@ const project = (tickets: Ticket[], pullRequests: PullRequest[] = [], facts: Par
   ...facts,
 });
 
-/** Les chantiers du dashboard, toutes étapes confondues, avec le nom de leur étape. */
-const workstreams = (...projects: DashboardProject[]) => readDashboard(projects, []).steps.flatMap(({ name, workstreams }) => workstreams.map((workstream) => ({ step: name, ...workstream })));
-/** `référence : étape · nom de l'étape`, pour chaque chantier. */
-const summary = (...projects: DashboardProject[]) => workstreams(...projects).map(({ reference, step, stepName }) => `${reference} : ${step} · ${stepName}`);
+/** Tous les chantiers du dashboard : les commencés, sur téléphone, puis le Backlog. */
+const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
+const workstreams = (...projects: DashboardProject[]) => everyWorkstream(readDashboard(projects, []));
+const references = (workstreams: Workstream[]) => workstreams.map(({ reference }) => reference);
+/** `référence : nom de l'étape`, pour chaque chantier. */
+const summary = (...projects: DashboardProject[]) => workstreams(...projects).map(({ reference, stepName }) => `${reference} : ${stepName}`);
 
 /** Un message de l'humain, ou un appel d'outil de l'agent et sa sortie. */
 const human = (text: string, at = 1): ThreadEntry => ({ kind: "humanMessage", text, at });
@@ -60,7 +65,7 @@ const thread = (entries: ThreadEntry[], facts: Partial<DashboardThread> = {}): D
 });
 /** `référence : nom de l'étape`, pour chaque chantier du projet, avec ces threads. */
 const stepNames = (project: DashboardProject, ...threads: DashboardThread[]) =>
-  readDashboard([project], threads).steps.flatMap(({ workstreams }) => workstreams.map(({ reference, stepName }) => `${reference} : ${stepName}`));
+  everyWorkstream(readDashboard([project], threads)).map(({ reference, stepName }) => `${reference} : ${stepName}`);
 
 /** Une discussion où l'humain a posté un commentaire resté sans réponse. */
 const unanswered = { reviewThreads: [], messages: [{ by: "human" as const, answered: false }] };
@@ -68,16 +73,16 @@ const allAnswered = { reviewThreads: [{ resolved: false, lastMessageBy: "agent" 
 
 describe("l'étape que dit le ticket", () => {
   it.each<[string, Partial<Ticket>, string]>([
-    ["pas trié", { labelStep: "triage" }, "Tri · À trier"],
-    ["où il manque une réponse de l'humain", { labelStep: "clarification" }, "Précision · À préciser"],
-    ["où l'humain vient de répondre", { labelStep: "clarification", lastCommentByHuman: true }, "Tri · À trier"],
-    ["qui demande l'humain", { labelStep: "framing" }, "Cadrage · À cadrer"],
-    ["qui demande l'humain, commenté par lui", { labelStep: "framing", lastCommentByHuman: true }, "Cadrage · À cadrer"],
-    ["prêt pour l'agent", {}, "Développement · Prêt à développer"],
-    ["carte wayfinder, quel que soit son label", { kind: "wayfinderMap", labelStep: "triage", subTicketCount: 3 }, "Cadrage · À cadrer"],
-    ["change spec sans sous-ticket, même prête pour l'agent", { kind: "changeSpec" }, "Cadrage · À cadrer"],
-    ["change spec découpée", { kind: "changeSpec", subTicketCount: 2 }, "Développement · Prêt à développer"],
-    ["lot", { kind: "batch", subTicketCount: 2 }, "Développement · Prêt à développer"],
+    ["pas trié", { labelStep: "triage" }, "À trier"],
+    ["où il manque une réponse de l'humain", { labelStep: "clarification" }, "À préciser"],
+    ["où l'humain vient de répondre", { labelStep: "clarification", lastCommentByHuman: true }, "À trier"],
+    ["qui demande l'humain", { labelStep: "framing" }, "À cadrer"],
+    ["qui demande l'humain, commenté par lui", { labelStep: "framing", lastCommentByHuman: true }, "À cadrer"],
+    ["prêt pour l'agent", {}, "Prêt à développer"],
+    ["carte wayfinder, quel que soit son label", { kind: "wayfinderMap", labelStep: "triage", subTicketCount: 3 }, "À cadrer"],
+    ["change spec sans sous-ticket, même prête pour l'agent", { kind: "changeSpec" }, "À cadrer"],
+    ["change spec découpée", { kind: "changeSpec", subTicketCount: 2 }, "Prêt à développer"],
+    ["lot", { kind: "batch", subTicketCount: 2 }, "Prêt à développer"],
   ])("ticket %s", (_, facts, expected) => {
     expect(summary(project([ticket(1, facts)]))).toEqual([`#1 : ${expected}`]);
   });
@@ -85,34 +90,34 @@ describe("l'étape que dit le ticket", () => {
 
 describe("l'étape que dit la pull request", () => {
   it.each<[string, Partial<PullRequest>, string]>([
-    ["prête, sans review", {}, "Revue · À relire"],
-    ["prête, approuvée et sans conflit", { lastReview: "approved" }, "Fusion · À fusionner"],
-    ["dont l'approbation est révoquée", { lastReview: "dismissed" }, "Revue · À relire"],
-    ["approuvée, avec un commentaire sans réponse", { lastReview: "approved", discussion: unanswered }, "Fusion · À fusionner"],
-    ["en conflit", { conflicting: true }, "Reprise · À reprendre"],
-    ["approuvée mais en conflit", { lastReview: "approved", conflicting: true }, "Reprise · À reprendre"],
-    ["à changer, avec un commentaire sans réponse", { lastReview: "changesRequested", discussion: unanswered }, "Reprise · À reprendre"],
+    ["prête, sans review", {}, "À relire"],
+    ["prête, approuvée et sans conflit", { lastReview: "approved" }, "À fusionner"],
+    ["dont l'approbation est révoquée", { lastReview: "dismissed" }, "À relire"],
+    ["approuvée, avec un commentaire sans réponse", { lastReview: "approved", discussion: unanswered }, "À fusionner"],
+    ["en conflit", { conflicting: true }, "À reprendre"],
+    ["approuvée mais en conflit", { lastReview: "approved", conflicting: true }, "À reprendre"],
+    ["à changer, avec un commentaire sans réponse", { lastReview: "changesRequested", discussion: unanswered }, "À reprendre"],
     [
       "à changer, avec un fil où l'humain a parlé en dernier",
       { lastReview: "changesRequested", discussion: { reviewThreads: [{ resolved: false, lastMessageBy: "human" }], messages: [] } },
-      "Reprise · À reprendre",
+      "À reprendre",
     ],
     [
       "à changer, avec un fil résolu où l'humain a parlé en dernier",
       { lastReview: "changesRequested", discussion: { reviewThreads: [{ resolved: true, lastMessageBy: "human" }], messages: [] } },
-      "Revue · À relire",
+      "À relire",
     ],
     [
       "à changer, avec le commentaire d'un tiers",
       { lastReview: "changesRequested", discussion: { reviewThreads: [{ resolved: false, lastMessageBy: "other" }], messages: [{ by: "other", answered: false }] } },
-      "Revue · À relire",
+      "À relire",
     ],
-    ["à changer, où l'agent a répondu à tout", { lastReview: "changesRequested", discussion: allAnswered }, "Revue · À relire"],
-    ["en brouillon, même sans thread", { draft: true }, "Développement · En développement"],
-    ["en brouillon et en conflit", { draft: true, conflicting: true }, "Développement · En développement"],
-    ["en brouillon et approuvée", { draft: true, lastReview: "approved" }, "Développement · En développement"],
-    ["en brouillon, à changer et sans réponse", { draft: true, lastReview: "changesRequested", discussion: unanswered }, "Reprise · À reprendre"],
-    ["en brouillon, à changer, où l'agent a répondu à tout", { draft: true, lastReview: "changesRequested", discussion: allAnswered }, "Développement · En développement"],
+    ["à changer, où l'agent a répondu à tout", { lastReview: "changesRequested", discussion: allAnswered }, "À relire"],
+    ["en brouillon, même sans thread", { draft: true }, "En développement"],
+    ["en brouillon et en conflit", { draft: true, conflicting: true }, "En développement"],
+    ["en brouillon et approuvée", { draft: true, lastReview: "approved" }, "En développement"],
+    ["en brouillon, à changer et sans réponse", { draft: true, lastReview: "changesRequested", discussion: unanswered }, "À reprendre"],
+    ["en brouillon, à changer, où l'agent a répondu à tout", { draft: true, lastReview: "changesRequested", discussion: allAnswered }, "En développement"],
   ])("pull request %s", (_, facts, expected) => {
     // L'étape du ticket, « À cadrer », ne compte plus.
     expect(summary(project([ticket(1, { labelStep: "framing" })], [pullRequest(9, { closes: [1], ...facts })]))).toEqual([`#1 : ${expected}`]);
@@ -141,7 +146,7 @@ describe("les chantiers", () => {
   it("en donne un à une change spec, même sous une carte wayfinder", () => {
     const tickets = [ticket(1, { kind: "wayfinderMap", subTicketCount: 2 }), ticket(2, { kind: "changeSpec", parent: 1, subTicketCount: 1 }), ticket(3, { parent: 2 })];
 
-    expect(summary(project(tickets))).toEqual(["#2 : Développement · Prêt à développer", "#1 : Cadrage · À cadrer"]);
+    expect(summary(project(tickets))).toEqual(["#2 : Prêt à développer", "#1 : À cadrer"]);
   });
 
   it("rattache la pull request qui ferme un sous-ticket au chantier de son ticket principal", () => {
@@ -216,7 +221,7 @@ describe("ce qui retient un chantier", () => {
   });
 
   it("met à préciser le chantier dont tous les sous-tickets ouverts attendent une réponse", () => {
-    expect(summary(project([batch, unclear(2), unclear(3)]))).toEqual(["#1 : Précision · À préciser"]);
+    expect(summary(project([batch, unclear(2), unclear(3)]))).toEqual(["#1 : À préciser"]);
   });
 
   it("garde l'étape de la pull request, même quand tous les sous-tickets attendent une réponse", () => {
@@ -224,37 +229,37 @@ describe("ce qui retient un chantier", () => {
   });
 
   it("garde une carte wayfinder en cadrage, même quand tous ses sous-tickets attendent une réponse", () => {
-    expect(summary(project([ticket(1, { kind: "wayfinderMap", subTicketCount: 1 }), unclear(2)]))).toEqual(["#1 : Cadrage · À cadrer"]);
+    expect(summary(project([ticket(1, { kind: "wayfinderMap", subTicketCount: 1 }), unclear(2)]))).toEqual(["#1 : À cadrer"]);
   });
 });
 
 describe("les projets", () => {
-  it("range les chantiers de tous les projets par étape, de la plus proche à la plus loin de la fusion", () => {
-    const first = project([ticket(1, { labelStep: "triage" }), ticket(2)], [pullRequest(9, { lastReview: "approved" })]);
-    const second = project([ticket(5)], [], { id: "proj_2" });
-
-    expect(readDashboard([first, second], []).steps.map(({ name, workstreams }) => [name, workstreams.map(({ id }) => id)])).toEqual([
-      ["Fusion", ["proj_1/9"]],
-      ["Développement", ["proj_1/2", "proj_2/5"]],
-      ["Tri", ["proj_1/1"]],
-    ]);
-  });
+  const EMPTY = {
+    awaitingHuman: [],
+    withoutHuman: [],
+    kanban: ["Cadrage", "Prêt", "Développement", "Revue", "Fusion"].map((name) => ({ name, workstreams: [] })),
+    backlog: [],
+    projects: [],
+    unreadable: [],
+    firstReadingPending: false,
+  };
 
   it("ne montre pas un projet sans le framework, même quand sa relecture échoue", () => {
     const without = project([], [], { lastReading: { kind: "withoutFramework" }, failure: "noAnswer" });
 
-    expect(readDashboard([without], [])).toEqual({ steps: [], unreadable: [], firstReadingPending: false });
+    expect(readDashboard([without], [])).toEqual(EMPTY);
   });
 
   it("dit pourquoi un projet ne se lit pas, garde sa dernière lecture avec l'heure, et montre les autres", () => {
     const view = readDashboard([project([ticket(1)], [], { failure: "noAnswer" }), project([ticket(5)], [], { id: "proj_2" })], []);
 
     expect(view.unreadable).toEqual([{ id: "proj_1", name: "projet", failure: "noAnswer", readAt: 1000 }]);
-    expect(view.steps[0]!.workstreams.map(({ id }) => id)).toEqual(["proj_1/1", "proj_2/5"]);
+    expect(everyWorkstream(view).map(({ id }) => id)).toEqual(["proj_1/1", "proj_2/5"]);
+    expect(view.projects).toEqual([{ id: "proj_1", name: "projet" }, { id: "proj_2", name: "projet" }]);
   });
 
   it("dit qu'un projet attend encore sa première lecture", () => {
-    expect(readDashboard([project([], [], { lastReading: null, readAt: null })], [])).toEqual({ steps: [], unreadable: [], firstReadingPending: true });
+    expect(readDashboard([project([], [], { lastReading: null, readAt: null })], [])).toEqual({ ...EMPTY, firstReadingPending: true });
   });
 });
 
@@ -302,7 +307,7 @@ describe("les threads d'un chantier", () => {
 
   describe("sans numéro cité", () => {
     const toFrame = project([ticket(159, { labelStep: "framing" }), ticket(11, { kind: "wayfinderMap" })]);
-    const framed = (number: number) => [159, 11].map((known) => `#${known} : ${known === number ? "En cadrage" : "À cadrer"}`);
+    const framed = (number: number) => (number === 159 ? [159, 11] : [11, 159]).map((known) => `#${known} : ${known === number ? "En cadrage" : "À cadrer"}`);
     const created = shell('$G issue create --parent 11 --title "Voir"; $G issue edit 11', "https://github.com/moi/projet/issues/159\nhttps://github.com/moi/projet/issues/11\n");
 
     it("suivent le ticket que l'agent crée, et non celui que la même commande modifie", () => {
@@ -390,7 +395,7 @@ describe("les threads d'un chantier", () => {
   it("laissent voir ce qui bloque le chantier qu'ils développent", () => {
     const blocked = project([ticket(1, { blockers: [{ reference: "#5", url: "u", open: true }] })]);
 
-    expect(readDashboard([blocked], [thread([human("/implement 1")])]).steps[0]!.workstreams[0]).toMatchObject({ stepName: "En développement", blockedBy: [{ reference: "#5" }] });
+    expect(everyWorkstream(readDashboard([blocked], [thread([human("/implement 1")])]))[0]).toMatchObject({ stepName: "En développement", blockedBy: [{ reference: "#5" }] });
   });
 });
 
@@ -401,7 +406,7 @@ describe("qui doit agir, et l'action", () => {
   const toThread = (label: string, threadId = "thr_1", place = "conversation") => ({ label, target: { kind: "thread", threadId, place } });
   const toGithub = (label: string, path: string) => ({ label, target: { kind: "github", url: `https://github.com/moi/projet/${path}` } });
   const cards = (project: DashboardProject, ...threads: DashboardThread[]) =>
-    readDashboard([project], threads).steps.flatMap(({ workstreams }) => workstreams.map(({ reference, whoActs, detail, action }) => ({ reference, whoActs, detail, action })));
+    everyWorkstream(readDashboard([project], threads)).map(({ reference, whoActs, detail, action }) => ({ reference, whoActs, detail, action }));
   const framing = project([ticket(1, { labelStep: "framing" })]);
   const grilling = (facts: Partial<DashboardThread> = {}) => thread([human("/grill-with-docs 1")], facts);
 
@@ -511,7 +516,7 @@ describe("qui doit agir, et l'action", () => {
 
 describe("le lancement d'une étape", () => {
   const request = (step: Step, number = 1) => ({ projectId: "proj_1", workstreamId: `proj_1/${number}`, step });
-  const actions = (project: DashboardProject) => readDashboard([project], []).steps.flatMap(({ workstreams }) => workstreams.map(({ action }) => action));
+  const actions = (project: DashboardProject) => workstreams(project).map(({ action }) => action);
   const framing = project([ticket(1, { labelStep: "framing" })]);
 
   it.each<[string, DashboardProject, Step, number, string, string, string]>([
@@ -550,5 +555,122 @@ describe("le lancement d'une étape", () => {
   it("ne concerne pas encore les autres étapes", () => {
     expect(actions(project([ticket(1), ticket(2, { labelStep: "triage" })], [pullRequest(9, { conflicting: true })]))).toEqual([null, null, null]);
     expect(readLaunch(project([ticket(1)]), [], request("development"))).toEqual({ kind: "refused", reason: "cette étape ne se lance pas d'ici" });
+  });
+});
+
+describe("l'accueil et le Backlog", () => {
+  const view = (project: DashboardProject, ...threads: DashboardThread[]) => readDashboard([project], threads);
+  const columns = ({ kanban }: DashboardView) => Object.fromEntries(kanban.filter(({ workstreams }) => workstreams.length > 0).map(({ name, workstreams }) => [name, references(workstreams)]));
+  const backlog = ({ backlog }: DashboardView) => references(backlog.flatMap(({ workstreams }) => workstreams));
+  const working = { working: true };
+
+  describe("un chantier est commencé", () => {
+    const toFrame = ticket(1, { labelStep: "framing" });
+
+    it.each<[string, DashboardProject, DashboardThread[]]>([
+      ["s'il a une pull request ouverte", project([ticket(1)], [pullRequest(9, { closes: [1] })]), []],
+      ["si c'est une carte wayfinder", project([ticket(1, { kind: "wayfinderMap" })]), []],
+      ["si c'est une change spec", project([ticket(1, { kind: "changeSpec", subTicketCount: 2 })]), []],
+      ["si un thread s'occupe de son étape", project([ticket(1)]), [thread([human("/implement 1")])]],
+      ["si un tri s'occupe de lui", project([ticket(1, { labelStep: "triage" })]), [thread([human("/triage 1")], working)]],
+      ["si un thread l'a déjà cadré, même archivé depuis", project([ticket(1)]), [thread([human("/grill-with-docs 1")], { archived: true })]],
+      ["si un thread l'a créé en le cadrant, puis est passé à la suite", project([ticket(1)]), [thread([human("/grill-with-docs une idée"), shell("gh issue create", "https://github.com/moi/projet/issues/1"), human("/implement 1", 2)], { archived: true })]],
+    ])("%s", (_, project, threads) => {
+      expect(backlog(view(project, ...threads))).toEqual([]);
+      expect(references(everyWorkstream(view(project, ...threads)))).toEqual(["#1"]);
+    });
+
+    it.each<[string, DashboardProject, DashboardThread[]]>([
+      ["un ticket que rien n'a commencé", project([toFrame]), []],
+      ["un lot", project([ticket(1, { kind: "batch", subTicketCount: 2 })]), []],
+      ["un ticket dont le développement est archivé", project([ticket(1)]), [thread([human("/implement 1")], { archived: true })]],
+      ["un ticket développé par un thread qui a cadré autre chose", project([ticket(1)]), [thread([human("/grill-with-docs une idée"), human("/implement 1", 2)], { archived: true })]],
+      ["un ticket de suite, créé par un thread qui en développe un autre", project([ticket(1)]), [thread([human("/grill-with-docs une idée"), human("/implement 2", 2), shell("gh issue create", "https://github.com/moi/projet/issues/1")], { archived: true })]],
+      ["un ticket seulement trié par un thread qui en a cadré un autre", project([toFrame]), [thread([human("/triage 1 2"), human("/grill-with-docs 2", 2)], { archived: true })]],
+    ])("mais pas %s", (_, project, threads) => {
+      expect(backlog(view(project, ...threads))).toEqual(["#1"]);
+      expect(view(project, ...threads)).toMatchObject({ awaitingHuman: [], withoutHuman: [] });
+    });
+  });
+
+  // Une pull request par étape, et de quoi la mener.
+  const everyStep = project(
+    [ticket(1, { kind: "wayfinderMap" }), ticket(2, { labelStep: "triage" }), ticket(3, { labelStep: "clarification" }), ticket(4, { kind: "changeSpec", subTicketCount: 1, updatedAt: 2 })],
+    [pullRequest(10, { draft: true }), pullRequest(11), pullRequest(12, { conflicting: true }), pullRequest(13, { lastReview: "approved" })],
+  );
+  const alreadyFramed = thread([human("/grill-with-docs 2 3")], { archived: true });
+
+  it("montre sur téléphone ce qui attend l'humain, du plus proche au plus loin de la fusion", () => {
+    expect(references(view(everyStep, alreadyFramed).awaitingHuman)).toEqual(["PR #13", "PR #12", "PR #11", "PR #10", "#4", "#1", "#3", "#2"]);
+  });
+
+  it("met à part sur téléphone ce qui avance sans lui ou patiente", () => {
+    const { awaitingHuman, withoutHuman } = view(everyStep, alreadyFramed, thread([human("/implement 10")], { id: "dev", ...working }));
+
+    // #4 et PR #12 patientent : un développement travaille déjà sur le projet.
+    expect(references(withoutHuman)).toEqual(["PR #12", "PR #10", "#4"]);
+    expect(references(awaitingHuman)).toEqual(["PR #13", "PR #11", "#1", "#3", "#2"]);
+  });
+
+  it("range sur bureau tous les chantiers commencés, les reprises avec les revues, ceux à trier ou à préciser avec les cadrages", () => {
+    const toDevelop = thread([human("/implement 10")], { id: "dev", ...working });
+
+    expect(columns(view(everyStep, alreadyFramed, toDevelop))).toEqual({
+      Cadrage: ["#1", "#2", "#3"],
+      Prêt: ["#4"],
+      Développement: ["PR #10"],
+      Revue: ["PR #11", "PR #12"],
+      Fusion: ["PR #13"],
+    });
+  });
+
+  it("dit sur bureau l'étape que la colonne ne dit pas", () => {
+    const details = view(everyStep, alreadyFramed).kanban.flatMap(({ workstreams }) => workstreams.map(({ reference, detail }) => [reference, detail]));
+
+    expect(Object.fromEntries(details)).toMatchObject({ "#1": "Carte wayfinder", "#2": "À trier", "PR #11": "À relire", "PR #12": "À reprendre", "PR #13": "Approuvée" });
+  });
+
+  describe("à une même étape", () => {
+    const maps = (...updates: number[]) => project(updates.map((updatedAt, index) => ticket(index + 1, { kind: "wayfinderMap", updatedAt })));
+
+    it("fait passer l'humain, puis l'agent, puis l'attente, avant l'ancienneté", () => {
+      const blockers = [{ reference: "#99", url: "u", open: true }];
+      const specs = project([1, 2, 3].map((number) => ticket(number, { kind: "changeSpec", subTicketCount: 1, updatedAt: number, blockers: number === 1 ? blockers : [] })));
+      const threads = [thread([human("/implement 2")], { id: "a", ...working, lastActiveAt: 5 }), thread([human("/implement 3")], { id: "b", lastActiveAt: 9 })];
+
+      expect(columns(view(specs, ...threads))).toEqual({ Prêt: ["#1"], Développement: ["#3", "#2"] });
+      expect(references(view(specs, ...threads).withoutHuman)).toEqual(["#2", "#1"]);
+    });
+
+    it("à égalité, fait passer celui qui n'a pas bougé depuis le plus longtemps", () => {
+      expect(references(view(maps(30, 10, 20)).awaitingHuman)).toEqual(["#2", "#3", "#1"]);
+      expect(columns(view(maps(30, 10, 20)))).toEqual({ Cadrage: ["#2", "#3", "#1"] });
+    });
+
+    it("lit l'ancienneté dans le thread qui mène l'étape, plutôt que sur GitHub", () => {
+      const leading = thread([human("/wayfinder 2")], { lastActiveAt: 40 });
+      const former = thread([human("/implement 3")], { id: "b", lastActiveAt: 50 });
+
+      expect(references(view(maps(30, 10, 20), leading, former).awaitingHuman)).toEqual(["#3", "#1", "#2"]);
+    });
+
+    it("lit l'ancienneté de la pull request plutôt que du ticket", () => {
+      const tickets = [ticket(1, { updatedAt: 1 }), ticket(2, { updatedAt: 2 })];
+      const pullRequests = [pullRequest(8, { closes: [1], updatedAt: 20 }), pullRequest(9, { closes: [2], updatedAt: 10 })];
+
+      expect(references(view(project(tickets, pullRequests)).awaitingHuman)).toEqual(["#2", "#1"]);
+    });
+  });
+
+  it("range le Backlog par étape, du ticket le plus ancien au plus récent, tous projets confondus", () => {
+    const first = project([ticket(1, { openedAt: 30 }), ticket(2, { labelStep: "framing" }), ticket(3, { labelStep: "triage" })]);
+    const second = project([ticket(7, { openedAt: 20, updatedAt: 99 }), ticket(8, { labelStep: "clarification" })], [], { id: "proj_2" });
+
+    expect(readDashboard([first, second], []).backlog.map(({ name, workstreams }) => [name, workstreams.map(({ id }) => id)])).toEqual([
+      ["À trier", ["proj_1/3"]],
+      ["À préciser", ["proj_2/8"]],
+      ["À cadrer", ["proj_1/2"]],
+      ["Prêts à développer", ["proj_2/7", "proj_1/1"]],
+    ]);
   });
 });

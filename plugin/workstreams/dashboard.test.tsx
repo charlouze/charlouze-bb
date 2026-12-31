@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NARROW_WINDOW_QUERY } from "../lib/narrow-window";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { DashboardView, Workstream } from "./reader";
 import type { LaunchResult } from "./rpc-contract";
@@ -10,15 +11,24 @@ import type { LaunchResult } from "./rpc-contract";
 const app = await loadPluginApp(() => import("../app"));
 const panel = app.navPanels[0]!;
 
-beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+// jsdom ne mesure rien : la largeur se simule, et la surimpression du filtre se place sans mesure.
+const setWidth = (device: "phone" | "desktop") =>
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === NARROW_WINDOW_QUERY && device === "phone", addEventListener: () => {}, removeEventListener: () => {} }));
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  setWidth("phone");
+});
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
   id: "proj_1/12",
+  projectId: "proj_1",
   projectName: "rocca-ventura",
   reference: "#12",
   title: "Le boss de l'enjeu",
@@ -31,12 +41,29 @@ const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
   awaitingAnswer: [],
   ...facts,
 });
-const view = (facts: Partial<DashboardView> = {}): DashboardView => ({ steps: [{ name: "Développement", workstreams: [workstream()] }], unreadable: [], firstReadingPending: false, ...facts });
+const view = (facts: Partial<DashboardView> = {}): DashboardView => ({
+  awaitingHuman: [workstream()],
+  withoutHuman: [],
+  kanban: [],
+  backlog: [],
+  projects: [{ id: "proj_1", name: "rocca-ventura" }, { id: "proj_2", name: "charlouze-bb" }],
+  unreadable: [],
+  firstReadingPending: false,
+  ...facts,
+});
 
-/** La page, et le nombre de fois où elle a demandé sa vue. */
-function render(getDashboard: () => DashboardView, launchStep: (request: unknown) => Promise<LaunchResult> = async () => ({ kind: "refused", reason: "" })) {
+/** La page et sa barre de titre, à cette adresse, et le nombre de fois où elle a demandé sa vue. */
+function render(getDashboard: () => DashboardView, subPath = "", search?: string, launchStep: (request: unknown) => Promise<LaunchResult> = async () => ({ kind: "refused", reason: "" })) {
   const rpc = vi.fn(getDashboard);
-  const slot = renderSlot(panel, { subPath: "" }, { rpc: { getDashboard: rpc, launchStep } as never });
+  const { component: Page, headerContent: Buttons, experimental_headerTitle: Title } = panel as Required<typeof panel>;
+  const component = (address: { subPath: string }) => (
+    <>
+      <Title {...address} />
+      <Buttons {...address} />
+      <Page {...address} />
+    </>
+  );
+  const slot = renderSlot({ component }, { subPath, experimental_search: search }, { rpc: { getDashboard: rpc, launchStep } as never });
   return { ...slot, rpc };
 }
 const links = (element: HTMLElement) => within(element).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
@@ -45,68 +72,173 @@ it("s'ouvre par « Chantiers » dans la navigation de bb", () => {
   expect(panel).toMatchObject({ title: "Chantiers", path: "chantiers" });
 });
 
-it("range les chantiers par étape, et mène de chaque carte à GitHub", async () => {
-  const slot = render(() =>
-    view({
-      steps: [
-        { name: "Revue", workstreams: [workstream({ id: "proj_2/9", projectName: "charlouze-bb", reference: "PR #9", title: "Prévenir", stepName: "À relire", url: "https://github.com/moi/bb/pull/9" })] },
-        { name: "Développement", workstreams: [workstream({ detail: "Lot · 7 tickets" }), workstream({ id: "proj_1/13" })] },
-      ],
-    }),
-  );
+describe("l'accueil du téléphone", () => {
+  it("montre ce qui attend l'humain, avec l'étape, et mène au thread ou à GitHub", async () => {
+    const slot = render(() =>
+      view({
+        awaitingHuman: [
+          workstream({ id: "proj_2/9", projectName: "charlouze-bb", reference: "PR #9", title: "Prévenir", stepName: "À fusionner", detail: "Approuvée", url: "u9", action: { label: "Fusionner", target: { kind: "github", url: "u9" } } }),
+          workstream({ stepName: "En cadrage", detail: "Une série de 3 questions t'attend", action: { label: "Répondre", target: { kind: "thread", threadId: "thr_1", place: "currentSeries" } } }),
+        ],
+        kanban: [{ name: "Fusion", workstreams: [] }],
+      }),
+    );
 
-  const review = await slot.findByRole("region", { name: "Revue 1" });
-  expect(within(review).getByRole("listitem").textContent).toBe("charlouze-bbPR #9À toiPrévenirÀ relireGitHub ↗");
-  expect(links(review)).toEqual([["GitHub ↗", "https://github.com/moi/bb/pull/9"]]);
-  const development = slot.getByRole("region", { name: "Développement 2" });
-  expect(within(development).getAllByRole("listitem")).toHaveLength(2);
-  expect(within(development).getByText("Prêt à développer · Lot · 7 tickets")).toBeTruthy();
+    const cards = within(await slot.findByRole("region", { name: "À toi de jouer 2" })).getAllByRole("listitem");
+    expect(cards.map(({ textContent }) => textContent)).toEqual([
+      "charlouze-bbPR #9À fusionnerPrévenirApprouvéeFusionnerGitHub ↗",
+      "rocca-ventura#12En cadrageLe boss de l'enjeuUne série de 3 questions t'attendRépondreGitHub ↗",
+    ]);
+    expect(links(cards[0]!)).toEqual([["Fusionner", "u9"], ["GitHub ↗", "u9"]]);
+    expect(slot.queryByRole("region", { name: /Fusion/ })).toBeNull();
+
+    fireEvent.click(slot.getByRole("button", { name: "Répondre #12" }));
+    expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_1" }]);
+  });
+
+  const agent = workstream({ whoActs: "agent" });
+  const waiting = workstream({ whoActs: "waiting" });
+  it.each<[string, Workstream[], RegExp]>([
+    ["avancent et patientent", [agent, agent, waiting, waiting, waiting], /L'agent travaille sur 2 chantiers3 autres en attente/],
+    ["avancent", [agent], /L'agent travaille sur 1 chantierVoir/],
+    ["patientent", [waiting, waiting], /2 chantiers en attenteVoir/],
+  ])("compte les chantiers qui %s, et mène à « En cours »", async (_, withoutHuman, expected) => {
+    const slot = render(() => view({ withoutHuman: withoutHuman.map((known, index) => ({ ...known, id: `proj_1/${index}` })) }));
+
+    const button = await slot.findByRole("button", { name: "Voir les chantiers en cours" });
+    expect(slot.container.textContent).toMatch(expected);
+    fireEvent.click(button);
+    expect(slot.navigateCalls).toMatchObject([{ method: "toPluginPanel", path: "chantiers", options: { subPath: "en-cours", replace: false } }]);
+  });
+
+  it("dit que rien n'attend l'humain, mais pas avant d'avoir tout lu", async () => {
+    let current = view({ awaitingHuman: [], firstReadingPending: true });
+    const slot = render(() => current);
+    await slot.findByText("Lecture de GitHub…");
+    expect(slot.queryByText(/Rien ne t'attend/)).toBeNull();
+
+    current = view({ awaitingHuman: [] });
+    await act(() => slot.behavior.emitRealtime(DASHBOARD_CHANGED, {}));
+
+    await slot.findByText("Rien ne t'attend pour l'instant.");
+    expect(slot.queryByRole("alert")).toBeNull();
+  });
+
+  it("ne dit pas que rien n'attend l'humain quand aucun projet n'a pu être lu", async () => {
+    const slot = render(() => view({ awaitingHuman: [], projects: [], unreadable: [{ id: "proj_1", name: "rocca-ventura", failure: "noAnswer", readAt: null }] }));
+
+    await slot.findByRole("status");
+    expect(slot.queryByText(/Rien ne t'attend|Aucun projet/)).toBeNull();
+  });
+
+  it("dit qu'aucun projet ne suit le framework", async () => {
+    await render(() => view({ awaitingHuman: [], projects: [] })).findByText("Aucun projet de bb ne suit le framework.");
+  });
+
+  it("dit le ticket qui bloque un chantier, et les sous-tickets où il manque une réponse", async () => {
+    const slot = render(() =>
+      view({ awaitingHuman: [workstream({ blockedBy: [{ reference: "#3", url: "u3" }], awaitingAnswer: [{ reference: "#4", url: "u4" }, { reference: "#5", url: "u5" }] })] }),
+    );
+
+    const card = await slot.findByRole("listitem");
+    expect(card.textContent).toContain("Bloqué par #3");
+    expect(card.textContent).toContain("Il manque ta réponse sur #4, #5");
+    expect(links(card).slice(0, 3)).toEqual([["#3", "u3"], ["#4", "u4"], ["#5", "u5"]]);
+  });
 });
 
-it("dit le ticket qui bloque un chantier, et les sous-tickets où il manque une réponse", async () => {
-  const slot = render(() =>
-    view({
-      steps: [
-        {
-          name: "Développement",
-          workstreams: [workstream({ blockedBy: [{ reference: "#3", url: "u3" }], awaitingAnswer: [{ reference: "#4", url: "u4" }, { reference: "#5", url: "u5" }] })],
-        },
-      ],
-    }),
-  );
+it("montre à part les chantiers en cours, avec leur étape, et ramène à l'accueil par son titre", async () => {
+  const slot = render(() => view({ withoutHuman: [workstream({ whoActs: "agent", stepName: "En développement" })] }), "en-cours");
 
-  const card = await slot.findByRole("listitem");
-  expect(card.textContent).toContain("Bloqué par #3");
-  expect(card.textContent).toContain("Il manque ta réponse sur #4, #5");
-  expect(links(card).slice(0, 3)).toEqual([["#3", "u3"], ["#4", "u4"], ["#5", "u5"]]);
+  expect((await slot.findAllByRole("listitem")).map(({ textContent }) => textContent)).toEqual(["rocca-ventura#12En développementLe boss de l'enjeuGitHub ↗"]);
+  fireEvent.click(slot.getByRole("button", { name: "En cours, revenir à l'accueil" }));
+  expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "" } }]);
 });
 
-it("dit qui doit agir et pourquoi, et mène au thread ou à GitHub", async () => {
+it("montre sur bureau un kanban, colonnes vides comprises, où l'étiquette dit qui doit agir", async () => {
+  setWidth("desktop");
   const slot = render(() =>
     view({
-      steps: [
-        {
-          name: "Cadrage",
-          workstreams: [
-            workstream({ stepName: "En cadrage", detail: "Une série de 3 questions t'attend", action: { label: "Répondre", target: { kind: "thread", threadId: "thr_1", place: "currentSeries" } } }),
-            workstream({ id: "proj_1/13", reference: "#13", stepName: "À fusionner", action: { label: "Voir la CI", target: { kind: "github", url: "u13" } } }),
-            workstream({ id: "proj_1/14", whoActs: "agent" }),
-            workstream({ id: "proj_1/15", whoActs: "waiting" }),
-          ],
-        },
+      withoutHuman: [workstream()],
+      kanban: [
+        { name: "Cadrage", workstreams: [workstream(), workstream({ id: "proj_1/13", whoActs: "agent" }), workstream({ id: "proj_1/14", whoActs: "waiting" })] },
+        { name: "Prêt", workstreams: [] },
       ],
+      backlog: [{ name: "À trier", workstreams: [workstream(), workstream()] }, { name: "À cadrer", workstreams: [workstream()] }],
     }),
   );
 
-  const [first, second, third, fourth] = await slot.findAllByRole("listitem");
-  expect(first!.textContent).toContain("À toi");
-  expect(within(first!).getByText("En cadrage · Une série de 3 questions t'attend")).toBeTruthy();
-  expect(third!.textContent).toContain("Agent");
-  expect(fourth!.textContent).toContain("Attente");
-  expect(links(second!)[0]).toEqual(["Voir la CI", "u13"]);
+  const framing = await slot.findByRole("region", { name: "Cadrage 3" });
+  expect(within(framing).getAllByRole("listitem").map(({ textContent }) => /À toi|Agent|Attente/.exec(textContent)?.[0])).toEqual(["À toi", "Agent", "Attente"]);
+  expect(slot.getByRole("region", { name: "Prêt 0" })).toBeTruthy();
+  expect(slot.queryByText(/À toi de jouer|chantier en attente/)).toBeNull();
 
-  fireEvent.click(within(first!).getByRole("button", { name: "Répondre #12" }));
-  expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_1" }]);
+  fireEvent.click(slot.getByRole("button", { name: "Backlog 3" }));
+  expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "backlog", replace: false } }]);
+});
+
+describe("le Backlog", () => {
+  const backlog = [
+    { name: "À trier", workstreams: [workstream({ reference: "#1", title: "Un", detail: "Lot · 2 tickets" })] },
+    {
+      name: "À préciser",
+      workstreams: [
+        workstream({ reference: "#2", title: "Deux", action: { label: "Répondre", target: { kind: "github", url: "u2" } } }),
+        workstream({ id: "proj_2/3", projectId: "proj_2", projectName: "charlouze-bb", reference: "#3", title: "Trois" }),
+      ],
+    },
+  ];
+  const regions = (slot: ReturnType<typeof render>) => slot.queryAllByRole("region").map((region) => region.getAttribute("aria-label"));
+
+  it("range les chantiers par étape sur bureau, et mène de chacun à son action ou à GitHub", async () => {
+    setWidth("desktop");
+    const slot = render(() => view({ backlog }), "backlog");
+
+    await slot.findByRole("region", { name: "À trier 1" });
+    expect(regions(slot)).toEqual(["À trier 1", "À préciser 2"]);
+    expect(slot.getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual([
+      "rocca-venturaUn#1 · Lot · 2 ticketsGitHub ↗",
+      "rocca-venturaDeux#2Répondre ↗",
+      "charlouze-bbTrois#3GitHub ↗",
+    ]);
+  });
+
+  it("replie ses étapes sur téléphone, sauf la première", async () => {
+    const slot = render(() => view({ backlog }), "backlog");
+
+    expect(await slot.findByText("Un")).toBeTruthy();
+    expect(slot.queryByText("Deux")).toBeNull();
+    fireEvent.click(slot.getByRole("button", { name: /À préciser 2/ }));
+    expect(slot.getByText("Deux")).toBeTruthy();
+  });
+
+  it("rouvre le filtre de l'adresse", async () => {
+    const slot = render(() => view({ backlog }), "backlog", "?projet=proj_2");
+
+    await slot.findByRole("region", { name: "À préciser 1" });
+    expect(regions(slot)).toEqual(["À préciser 1"]);
+    fireEvent.click(slot.getByRole("button", { name: "Filtrer · 1 sur 2" }));
+    expect(slot.getAllByRole("checkbox").map((box) => (box as HTMLInputElement).checked)).toEqual([false, true]);
+  });
+
+  it.each<[string, string | undefined, string, string | undefined]>([
+    ["retire un projet", undefined, "rocca-ventura", "projet=proj_2"],
+    ["retire le dernier", "?projet=proj_2", "charlouze-bb", "projet="],
+    ["les remet tous", "?projet=proj_2", "rocca-ventura", undefined],
+    ["en remet un", "?projet=", "charlouze-bb", "projet=proj_2"],
+  ])("écrit le filtre dans l'adresse, sans étape de plus au retour, quand l'humain %s", async (_, search, toggled, expected) => {
+    const slot = render(() => view({ backlog }), "backlog", search);
+    fireEvent.click(await slot.findByRole("button", { name: /Filtrer/ }));
+    fireEvent.click(slot.getByRole("checkbox", { name: toggled }));
+
+    expect(slot.navigateCalls).toEqual([{ method: "toPluginPanel", path: "chantiers", options: { subPath: "backlog", experimental_search: expected, replace: true } }]);
+  });
+
+  it("distingue un Backlog vide d'un filtre qui ne garde rien", async () => {
+    await render(() => view(), "backlog").findByText("Le Backlog est vide.");
+    cleanup();
+    await render(() => view({ backlog }), "backlog", "?projet=").findByText("Aucun chantier dans les projets choisis.");
+  });
 });
 
 it("dit quel projet ne se lit pas, pourquoi, et de quand date ce qu'elle en montre", async () => {
@@ -125,18 +257,6 @@ it("dit quel projet ne se lit pas, pourquoi, et de quand date ce qu'elle en mont
     "charlouze-bb ne se lit pas : le quota de GitHub est épuisé. Aucune lecture n'a encore réussi.",
   ]);
   expect(slot.getByText("Le boss de l'enjeu")).toBeTruthy();
-});
-
-it("dit ce qu'elle lit encore, puis qu'il n'y a rien", async () => {
-  let current = view({ steps: [], firstReadingPending: true });
-  const slot = render(() => current);
-  await slot.findByText("Lecture de GitHub…");
-  expect(slot.queryByText(/Aucun chantier/)).toBeNull();
-
-  current = view({ steps: [] });
-  await act(() => slot.behavior.emitRealtime(DASHBOARD_CHANGED, {}));
-
-  await slot.findByText("Aucun chantier dans les projets qui suivent le framework.");
 });
 
 it("redemande sa vue chaque minute tant qu'elle est affichée, et dès qu'elle l'est de nouveau", async () => {
@@ -179,12 +299,12 @@ it("garde ce qu'elle montrait quand le serveur ne répond plus, et le dit", asyn
 
 describe("lancer une étape", () => {
   const request = { projectId: "proj_1", workstreamId: "proj_1/12", step: "framing" as const };
-  const toFrame = () => view({ steps: [{ name: "Cadrage", workstreams: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request } } })] }] });
+  const toFrame = () => view({ awaitingHuman: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request } } })] });
 
   it("demande l'étape du chantier, montre que le lancement est en cours, puis ouvre le thread", async () => {
     let answer!: (result: LaunchResult) => void;
     const launchStep = vi.fn(() => new Promise<LaunchResult>((resolve) => (answer = resolve)));
-    const slot = render(toFrame, launchStep);
+    const slot = render(toFrame, "", undefined, launchStep);
 
     fireEvent.click(await slot.findByRole("button", { name: "Cadrer #12" }));
 
@@ -203,7 +323,7 @@ describe("lancer une étape", () => {
     ["ne répond pas", () => Promise.reject(new Error("bb redémarre")), "#12 n'est pas lancé : bb redémarre"],
   ])("dit pourquoi, reste sur la page et rend l'action quand le serveur %s", async (_, launchStep, message) => {
     const error = vi.spyOn(toast, "error").mockReturnValue("");
-    const slot = render(toFrame, launchStep);
+    const slot = render(toFrame, "", undefined, launchStep);
 
     fireEvent.click(await slot.findByRole("button", { name: "Cadrer #12" }));
 

@@ -24,7 +24,7 @@ const PROJECT_QUERY = `query($owner: String!, $name: String!, $withTickets: Bool
     issues(first: 100, after: $ticketsAfter, states: OPEN) @include(if: $withTickets) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title url
+        number title url createdAt updatedAt
         labels(first: 50) { nodes { name } }
         parent { number repository { nameWithOwner } }
         subIssuesSummary { total }
@@ -35,7 +35,7 @@ const PROJECT_QUERY = `query($owner: String!, $name: String!, $withTickets: Bool
     pullRequests(first: 50, after: $pullRequestsAfter, states: OPEN) @include(if: $withPullRequests) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title url isDraft mergeable
+        number title url updatedAt isDraft mergeable
         closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
         reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) { nodes { author { __typename login } state } }
@@ -72,6 +72,8 @@ const issueSchema = z.object({
   subIssuesSummary: z.object({ total: z.number() }),
   blockedBy: nodes(z.object({ number: z.number(), url: z.string(), state: z.string(), repository: inRepository })),
   comments: nodes(messageSchema),
+  createdAt: z.string(),
+  updatedAt: z.string(),
 });
 const pullRequestSchema = z.object({
   number: z.number(),
@@ -83,6 +85,7 @@ const pullRequestSchema = z.object({
   commits: nodes(z.object({ commit: z.object({ statusCheckRollup: z.object({ state: z.string() }).nullable() }) })),
   closingIssuesReferences: nodes(z.object({ number: z.number(), repository: inRepository })),
   reviews: nodes(z.object({ author: authorSchema, state: z.enum(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]) })),
+  updatedAt: z.string(),
 });
 const projectSchema = z.object({
   viewer: z.object({ login: z.string() }),
@@ -193,6 +196,8 @@ function toTicket(issue: z.infer<typeof issueSchema>, repository: string, humanL
       open: blocker.state === "OPEN",
     })),
     lastCommentByHuman: issue.comments.nodes.some((comment) => authorOf(comment, humanLogin) === "human"),
+    openedAt: Date.parse(issue.createdAt),
+    updatedAt: Date.parse(issue.updatedAt),
   };
 }
 
@@ -210,6 +215,7 @@ function toPullRequest(node: z.infer<typeof pullRequestSchema>, repository: stri
     closes: node.closingIssuesReferences.nodes.filter((ticket) => ticket.repository.nameWithOwner === repository).map((ticket) => ticket.number),
     lastReview: lastReview ? LAST_REVIEWS[lastReview.state] : null,
     discussion: null,
+    updatedAt: Date.parse(node.updatedAt),
   };
 }
 

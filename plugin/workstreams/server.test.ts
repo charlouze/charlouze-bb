@@ -17,7 +17,7 @@ afterEach(() => vi.restoreAllMocks());
 const project = (id: string, gitRemoteUrl: string | null, sources = [{ hostId: "h1", path: `/${id}`, isDefault: true }]) => ({ id, name: `projet ${id}`, kind: "standard", gitRemoteUrl, sources });
 const read = (title: string): ProjectReading => ({
   kind: "read",
-  tickets: [{ number: 1, title, url: "u", kind: null, labelStep: "triage", setAside: false, parent: null, subTicketCount: 0, blockers: [], lastCommentByHuman: false }],
+  tickets: [{ number: 1, title, url: "u", kind: null, labelStep: "triage", setAside: false, parent: null, subTicketCount: 0, blockers: [], lastCommentByHuman: false, openedAt: 1, updatedAt: 1 }],
   pullRequests: [],
 });
 
@@ -100,7 +100,8 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
   };
   return { harness, stateFiles, spawned, spawning, launch, calls, timelines, getDashboard, settled, signals, summarizeAll, change };
 }
-const titles = (view: DashboardView) => view.steps.flatMap(({ workstreams }) => workstreams.map(({ title }) => title));
+const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
+const titles = (view: DashboardView) => everyWorkstream(view).map(({ title }) => title);
 const later = (seconds: number) => (now += seconds * 1000);
 
 it("lit chaque projet de GitHub sur sa machine, et laisse les autres projets", async () => {
@@ -130,7 +131,7 @@ it("répond sans attendre GitHub, dit ce qu'il lit encore, et prévient l'app qu
   let answer!: (reading: ProjectReading) => void;
   const { getDashboard, signals } = await load([project("a", "https://github.com/moi/un")], { un: () => new Promise((resolve) => (answer = resolve)) });
 
-  expect(await getDashboard()).toEqual({ steps: [], unreadable: [], firstReadingPending: true });
+  expect(await getDashboard()).toMatchObject({ projects: [], unreadable: [], firstReadingPending: true });
   expect(signals()).toBe(0);
 
   answer(read("Un"));
@@ -183,12 +184,14 @@ it.each<[string, () => ProjectReading, string]>([
 
   answers.un = () => read("Un, relu");
   later(60);
-  expect(await settled(2)).toMatchObject({ unreadable: [], steps: [{ workstreams: [{ title: "Un, relu" }, {}] }] });
+  const reread = await settled(2);
+  expect(titles(reread)).toEqual(["Un, relu", "Deux, relu"]);
+  expect(reread.unreadable).toEqual([]);
 });
 
 describe("les threads", () => {
   const un = project("a", "https://github.com/moi/un");
-  const stepNames = (view: DashboardView) => view.steps.flatMap(({ workstreams }) => workstreams.map(({ stepName }) => stepName));
+  const stepNames = (view: DashboardView) => everyWorkstream(view).map(({ stepName }) => stepName);
 
   it("se résument au démarrage, les non archivés d'abord, sans les enfants ni s'arrêter à un thread illisible", async () => {
     const threads = [thread("vieux", { archivedAt: 5 }), thread("illisible"), thread("enfant", { parentThreadId: "b" }), thread("b")];
@@ -296,7 +299,7 @@ describe("les threads", () => {
       const reading = read("Un");
       return reading.kind === "read" ? { ...reading, tickets: [{ ...reading.tickets[0]!, labelStep: "framing" }] } : reading;
     };
-    const cards = (view: DashboardView) => view.steps.flatMap(({ workstreams }) => workstreams.map(({ whoActs, detail }) => [whoActs, detail]));
+    const cards = (view: DashboardView) => everyWorkstream(view).map(({ whoActs, detail }) => [whoActs, detail]);
 
     it("par une série le disent, et suivent les réponses que l'humain y donne avant de l'envoyer", async () => {
       const { harness, getDashboard, settled, summarizeAll } = await load([un], { un: toFrame }, [thread("t")], { t: [human("/grill-with-docs 1"), agent(QUESTIONS)] });
@@ -342,7 +345,7 @@ describe("le lancement d'une étape", () => {
     const reading = read("Le titre");
     return reading.kind === "read" ? { ...reading, tickets: numbers.map((number) => ({ ...reading.tickets[0]!, number, labelStep })) } : reading;
   };
-  const stepNames = (view: DashboardView) => view.steps.flatMap(({ workstreams }) => workstreams.map(({ stepName }) => stepName));
+  const stepNames = (view: DashboardView) => everyWorkstream(view).map(({ stepName }) => stepName);
 
   it("crée un thread Claude Code dans le dépôt principal, qui ne reçoit que la commande, et compte aussitôt", async () => {
     const { spawned, launch, getDashboard, signals, change } = await load([un], { un: at("framing") });

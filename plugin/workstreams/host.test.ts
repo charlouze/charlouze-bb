@@ -63,6 +63,8 @@ const issue = (number: number, facts: object = {}) => ({
   subIssuesSummary: { total: 0 },
   blockedBy: { nodes: [] },
   comments: { nodes: [] },
+  createdAt: "2026-12-01T10:00:00Z",
+  updatedAt: "2026-12-02T10:00:00Z",
   ...facts,
 });
 const pullRequest = (number: number, facts: object = {}) => ({
@@ -74,6 +76,7 @@ const pullRequest = (number: number, facts: object = {}) => ({
   commits: { nodes: [] },
   closingIssuesReferences: { nodes: [] },
   reviews: { nodes: [] },
+  updatedAt: "2026-12-02T10:00:00Z",
   ...facts,
 });
 const labels = (...names: string[]) => ({ labels: { nodes: names.map((name) => ({ name })) } });
@@ -86,6 +89,15 @@ describe("la lecture d'un projet", () => {
     fakeGh(project({ pullRequests: page(states.map((state, index) => pullRequest(index + 1, ci(state)))) }));
 
     expect((await readTicketsAndPullRequests()).pullRequests.map(({ ciFailing }) => ciFailing)).toEqual([true, true, false, false, false]);
+  });
+
+  it("dit quand un ticket a été ouvert, et quand lui ou une pull request a bougé pour la dernière fois", async () => {
+    fakeGh(project({ issues: page([issue(1)]), pullRequests: page([pullRequest(9, { updatedAt: "2026-12-03T10:00:00Z" })]) }));
+
+    const { tickets, pullRequests } = await readTicketsAndPullRequests();
+
+    expect(tickets).toMatchObject([{ openedAt: Date.UTC(2026, 11, 1, 10), updatedAt: Date.UTC(2026, 11, 2, 10) }]);
+    expect(pullRequests).toMatchObject([{ updatedAt: Date.UTC(2026, 11, 3, 10) }]);
   });
 
   it("traduit une vraie réponse de GitHub dans les mots du glossaire", async () => {
@@ -117,6 +129,7 @@ describe("la lecture d'un projet", () => {
       closes: [160, 161],
       lastReview: null,
       discussion: null,
+      updatedAt: Date.UTC(2026, 11, 31, 21, 30, 18),
     });
   });
 

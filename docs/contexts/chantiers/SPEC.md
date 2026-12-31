@@ -20,6 +20,8 @@ Une pull request ouverte appartient au chantier des tickets qu'elle ferme. Si ce
 
 Un chantier quitte le dashboard quand son ticket principal est fermé ou, s'il n'a pas de ticket, quand sa pull request est fermée. Si la pull request est fermée mais que le ticket reste ouvert, le chantier revient à l'étape indiquée par le ticket.
 
+Un chantier est commencé dans l'un de ces cas : il a une pull request ouverte ; son ticket principal est une carte wayfinder ou une change spec ; un thread s'occupe de son étape ; un thread l'a déjà cadré, même si ce thread est archivé depuis. Les chantiers qui ne sont pas commencés forment le Backlog.
+
 ## Étapes
 
 L'étape d'un chantier se lit sur GitHub. Certaines étapes ont un second nom, utilisé quand un thread s'en occupe :
@@ -95,6 +97,20 @@ Si le chantier a changé d'étape entre-temps, ou si bb refuse le lancement, auc
 ## Dashboard
 
 Le dashboard réunit les chantiers de tous les projets. Chaque vue et chaque chantier ont une adresse, que l'humain peut garder ou partager.
+
+### Accueil
+
+Sur téléphone, l'accueil ne montre que les chantiers commencés où c'est à l'humain d'agir, du plus proche au plus loin de la fusion. Les autres chantiers commencés sont dans une vue à part.
+
+Sur bureau, l'accueil montre tous les chantiers commencés, rangés par étape. Les reprises y sont rangées avec les revues, et les chantiers à trier ou à préciser avec les cadrages.
+
+À une même étape, les chantiers où c'est à l'humain d'agir passent en premier, puis ceux de l'agent, puis ceux en attente. À égalité, celui qui n'a pas bougé depuis le plus longtemps passe devant.
+
+### Backlog
+
+Le Backlog range ses chantiers par étape, du ticket le plus ancien au plus récent.
+
+L'humain peut filtrer le Backlog par projet. Le filtre ne change pas l'accueil, et reste en place quand l'humain ouvre un chantier puis revient.
 
 ### Fraîcheur
 

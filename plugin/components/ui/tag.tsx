@@ -8,6 +8,6 @@ const TONES = {
   neutral: "bg-secondary text-muted-foreground",
 };
 
-export function Tag({ tone, children }: { tone: keyof typeof TONES; children: ReactNode }) {
-  return <span className={cn("rounded-full px-2 py-px text-xs font-medium", TONES[tone])}>{children}</span>;
+export function Tag({ tone, className, children }: { tone: keyof typeof TONES; className?: string; children: ReactNode }) {
+  return <span className={cn("rounded-full px-2 py-px text-xs font-medium", TONES[tone], className)}>{children}</span>;
 }

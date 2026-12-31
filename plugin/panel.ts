@@ -1,7 +1,8 @@
 // Le seul module de l'app qui parle aux API expérimentales du panneau de bb : il ouvre un onglet du plugin sur une cible, dit si
 // le panneau couvre le thread et le ferme. Si ces API changent, la parade vit ici seule.
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 import { experimental_useAppPanel, experimental_useFixedTabTarget, experimental_usePanelTabs, type JsonValue } from "@get-bb/plugin-sdk/app";
+import { NARROW_WINDOW_QUERY, useNarrowWindow } from "./lib/narrow-window";
 
 const TAB_VIEW_IDS = ["questions", "decisions", "terms", "adrs"] as const;
 /** Une vue de l'onglet Grilling. */
@@ -49,21 +50,11 @@ export function useTabTarget<Target extends JsonValue>(tab: PluginTab<Target>, s
   }, [state?.sequence]);
 }
 
-/** Sous ce seuil, celui de max-md, le panneau couvre le thread. */
-export const OVER_THREAD_QUERY = "(width < 48rem)";
-const overThreadQuery = () => window.matchMedia(OVER_THREAD_QUERY);
+/** Sous ce seuil, le panneau couvre le thread. */
+export const OVER_THREAD_QUERY = NARROW_WINDOW_QUERY;
 
-/** Si le panneau couvre le thread, sur téléphone ; à jour quand la largeur franchit le seuil. */
-export function usePanelOverThread(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      const query = overThreadQuery();
-      query.addEventListener("change", onChange);
-      return () => query.removeEventListener("change", onChange);
-    },
-    () => overThreadQuery().matches,
-  );
-}
+/** Si le panneau couvre le thread, sur téléphone. */
+export const usePanelOverThread = useNarrowWindow;
 
 /** Rend de nouveau le composant qui l'appelle quand un onglet du panneau apparaît ou disparaît. */
 export const useFollowPanelTabs = () => void experimental_usePanelTabs();

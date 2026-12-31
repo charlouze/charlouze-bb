@@ -33,6 +33,11 @@ La page du plugin qui montre les chantiers de tous les projets et lance leurs é
 _Avoid_: kanban, accueil, qui n'en sont que des vues
 _Code_: `dashboard`, « Chantiers » dans l'interface
 
+**Backlog** :
+Les chantiers ouverts pas encore commencés.
+_Avoid_: file
+_Code_: `backlog`, « Backlog » dans l'interface
+
 ## Borrowed
 
 **Série en cours** (appartient à [Séances](../seances/GLOSSARY.md)) :
