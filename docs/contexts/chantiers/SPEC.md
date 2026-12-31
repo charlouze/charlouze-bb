@@ -66,11 +66,11 @@ Un thread s'occupe de l'étape d'un chantier s'il lui est rattaché, s'il n'est 
 
 C'est à l'humain d'agir si un thread qui s'occupe de l'étape du chantier attend une réponse de sa part, même si un autre thread travaille. Sinon, c'est à l'agent d'agir si un thread du chantier travaille et n'attend pas de réponse de l'humain. Sauf si un thread qui s'occupe de son étape, ou qui travaille, attend une réponse de l'humain, le chantier est en attente s'il est bloqué, ou si aucun thread ne s'occupe de son étape et qu'un autre développement du projet empêche de la lancer. Dans tous les autres cas, c'est à l'humain d'agir.
 
-Un thread attend une réponse de l'humain s'il a une série en cours, une revue guidée dont la review n'est pas postée, ou une question que l'agent a posée avec l'outil de bb. Une série en cours ne compte plus une fois le grilling signalé comme fini.
+Un thread attend une réponse de l'humain s'il a une série en cours, une revue guidée dont la review n'est pas postée, ou une question que l'agent a posée avec l'outil de bb. D'un thread enfant, seule une question posée avec l'outil de bb compte. Une série en cours ne compte plus une fois le grilling signalé comme fini.
 
 ## Aller où l'humain doit agir
 
-Si un thread s'occupe de l'étape, l'action du chantier ouvre ce thread. S'il y en a plusieurs, elle ouvre celui qui attend une réponse de l'humain, sinon celui qui travaille, sinon le dernier actif.
+Si un thread s'occupe de l'étape, l'action du chantier ouvre ce thread, ou son thread enfant si c'est lui qui a posé une question. S'il y en a plusieurs, elle ouvre celui qui attend une réponse de l'humain, sinon celui qui travaille, sinon le dernier actif.
 
 L'humain arrive sur la conversation si l'agent y a posé une question avec l'outil de bb, sinon sur la série en cours ou sur la revue guidée dont la review n'est pas postée, sinon sur la conversation.
 
@@ -119,6 +119,10 @@ Sur bureau, l'accueil montre tous les chantiers commencés, rangés par étape. 
 Le Backlog range ses chantiers par étape, du ticket le plus ancien au plus récent.
 
 L'humain peut filtrer le Backlog par projet. Le filtre ne change pas l'accueil, et reste en place quand l'humain ouvre un chantier puis revient.
+
+### Page d'un chantier
+
+La page d'un chantier montre son étape, son action, ses tickets, ses threads, même archivés, et ses liens vers GitHub. Les tickets où il manque une réponse de l'humain passent en premier.
 
 ### Fraîcheur
 

@@ -343,3 +343,32 @@ describe("un projet illisible", () => {
     shortened.mockRestore();
   });
 });
+
+describe("la lecture des sous-tickets fermés d'un chantier", () => {
+  const readClosedSubTickets = (...mainTickets: number[]) =>
+    experimental_createHostEntryHarness(hostEntry).experimental_call("readClosedSubTickets", { repository: { owner: "charlouze", name: "charlouze-bb" }, mainTickets });
+  const subIssue = (number: number, facts: object = {}) => ({ number, title: `Ticket ${number}`, url: `u${number}`, state: "CLOSED", ...labels(), repository: { nameWithOwner: "charlouze/charlouze-bb" }, ...facts });
+  const subIssues = (...nodes: object[]) => ({ data: { repository: { nameWithOwner: "charlouze/charlouze-bb", issue: { subIssues: { nodes } } } } });
+
+  it("rend ceux de chaque ticket principal, sans les ouverts ni ceux d'un autre dépôt", async () => {
+    const calls = fakeGh(
+      subIssues(subIssue(160), subIssue(161, { state: "OPEN" }), subIssue(5, { repository: { nameWithOwner: "charlouze/charlouze-skills" } })),
+      subIssues(subIssue(20, labels("change-spec"))),
+    );
+
+    expect(await readClosedSubTickets(159, 11)).toEqual({
+      kind: "read",
+      tickets: [
+        { number: 160, title: "Ticket 160", url: "u160", kind: null },
+        { number: 20, title: "Ticket 20", url: "u20", kind: "changeSpec" },
+      ],
+    });
+    expect(calls().map(({ variables }) => variables)).toEqual([159, 11].map((number) => ["owner=charlouze", "name=charlouze-bb", `number=${number}`]));
+  });
+
+  it("dit pourquoi elle échoue", async () => {
+    fakeGh(`console.error("error connecting to api.github.com"); process.exitCode = 1;`);
+
+    expect(await readClosedSubTickets(159)).toEqual({ kind: "failed", failure: "noAnswer" });
+  });
+});

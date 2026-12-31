@@ -252,7 +252,10 @@ export default async function plugin(bb: BbPluginApi) {
   };
   const workstreams = serveWorkstreams(
     bb,
-    (repository, hostId) => host.call("readProject", repository, { hostId }),
+    {
+      readProject: (repository, hostId) => host.call("readProject", repository, { hostId }),
+      readClosedSubTickets: (repository, mainTickets, hostId) => host.call("readClosedSubTickets", { repository, mainTickets }, { hostId }),
+    },
     // Codex replie ses tours terminés, et avec eux les commandes de l'agent.
     (threadId) => readTimeline(bb, threadId, { includeNestedRows: "true" }),
     (threadId) => readThreadExpectation(bb, threadId),

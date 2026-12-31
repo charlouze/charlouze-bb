@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ArrivalPlace } from "../sitting";
-import { readDashboard, readLaunch, summarizeThread, type DashboardProject, type DashboardThread, type DashboardView, type PullRequest, type Step, type ThreadEntry, type Ticket, type Workstream } from "./reader";
+import { mainTicketsWithSubTickets, readDashboard, readLaunch, readWorkstreamPage, summarizeThread, type ClosedSubTickets, type DashboardProject, type DashboardThread, type DashboardView, type PullRequest, type Step, type ThreadEntry, type Ticket, type Workstream } from "./reader";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   number,
@@ -53,6 +53,7 @@ const shell = (command: string, output: string): ThreadEntry => ({ kind: "shellC
 /** Un thread de premier niveau du projet, arrêté, résumé d'après ce qui s'y est passé. */
 const thread = (entries: ThreadEntry[], facts: Partial<DashboardThread> = {}): DashboardThread => ({
   id: "thr_1",
+  title: "Un thread",
   projectId: "proj_1",
   parentId: null,
   archived: false,
@@ -429,10 +430,20 @@ describe("qui doit agir, et l'action", () => {
     expect(cards(project([ticket(1, { kind: "wayfinderMap" })]), thread([human("/wayfinder 1")], series(3)))).toMatchObject([{ detail: "Une série de 3 questions t'attend · carte wayfinder" }]);
   });
 
-  it("compte la question que pose un thread enfant, et ouvre son parent", () => {
-    const child = thread([], { id: "enfant", parentId: "thr_1", working: true, hasPendingInteraction: true, summary: null });
+  it("ouvre le thread enfant qui pose une question, à tout niveau, sauf si son parent en pose une aussi", () => {
+    const child = (id: string, parentId: string, facts: Partial<DashboardThread> = {}) => thread([], { id, parentId, working: true, summary: null, ...facts });
+    const asking = { hasPendingInteraction: true };
+    const parent = grilling(series(2));
 
-    expect(cards(framing, grilling(), child)).toMatchObject([{ whoActs: "human", action: toThread("Répondre") }]);
+    expect(cards(framing, parent, child("enfant", "thr_1", asking))).toMatchObject([{ whoActs: "human", detail: "L'agent attend ta réponse", action: toThread("Répondre", "enfant") }]);
+    expect(cards(framing, parent, child("enfant", "thr_1"), child("petit-enfant", "enfant", asking))).toMatchObject([{ action: toThread("Répondre", "petit-enfant") }]);
+    expect(cards(framing, child("enfant", "thr_1", asking), { ...parent, ...asking })).toMatchObject([{ action: toThread("Répondre") }]);
+  });
+
+  it("ne compte d'un thread enfant que sa question, et non sa série", () => {
+    const child = thread([], { id: "enfant", parentId: "thr_1", ...series(2) });
+
+    expect(cards(framing, grilling(), child)).toMatchObject([{ detail: "Le thread s'est arrêté", action: toThread("Ouvrir le thread") }]);
   });
 
   it("laisse à l'humain la question d'un tri qui travaille, même quand le chantier est bloqué", () => {
@@ -852,5 +863,122 @@ describe("l'accueil et le Backlog", () => {
       ["À cadrer", ["proj_1/2"]],
       ["Prêts à développer", ["proj_2/7", "proj_1/1"]],
     ]);
+  });
+});
+
+describe("la page d'un chantier", () => {
+  const noneClosed: ClosedSubTickets = { tickets: [], failure: null };
+  const page = (project: DashboardProject, number: number, { threads = [], closed = noneClosed }: { threads?: DashboardThread[]; closed?: ClosedSubTickets } = {}) => {
+    const reading = readWorkstreamPage(project, threads, number, closed);
+    if (reading.kind !== "read") throw new Error(`pas de page : ${reading.kind}`);
+    return reading.page;
+  };
+  const closedSubTicket = (number: number, facts = {}) => ({ number, title: `Ticket ${number}`, url: `u${number}`, kind: null, ...facts });
+  const changeSpec = ticket(1, { kind: "changeSpec", subTicketCount: 6 });
+
+  it.each<[string, DashboardProject, number, object]>([
+    [
+      "avec sous-tickets et pull request",
+      project([changeSpec, ticket(2, { parent: 1 })], [pullRequest(9, { closes: [1], draft: true })]),
+      1,
+      {
+        workstream: { reference: "#1", stepName: "En développement", detail: null },
+        kindName: "Change spec",
+        links: [
+          { name: "La change spec", detail: "#1", label: "Lire", url: "https://github.com/moi/projet/issues/1" },
+          { name: "La pull request", detail: "#9 · brouillon", label: "Voir", url: "https://github.com/moi/projet/pull/9" },
+        ],
+      },
+    ],
+    ["d'un ticket seul", project([ticket(1)]), 1, { kindName: "Ticket", tickets: [], threads: [], links: [{ name: "Le ticket", detail: "#1" }] }],
+    ["d'une pull request sans ticket", project([], [pullRequest(9)]), 9, { workstream: { reference: "PR #9" }, kindName: "Pull request", tickets: [], links: [{ name: "La pull request", detail: "#9 · prête" }] }],
+    [
+      "de deux tickets que réunit une pull request",
+      project([ticket(1), ticket(2)], [pullRequest(9, { closes: [1, 2] })]),
+      1,
+      { kindName: "Tickets", tickets: [{ reference: "#1", state: "inPullRequest" }, { reference: "#2" }], links: [{ name: "Le ticket", detail: "#1 · Ticket 1" }, { name: "Le ticket", detail: "#2 · Ticket 2" }, { name: "La pull request" }] },
+    ],
+  ])("se lit pour un chantier %s", (_, project, number, expected) => {
+    expect(page(project, number)).toMatchObject(expected);
+  });
+
+  it("met d'abord les tickets où il manque une réponse, et les fermés en dernier", () => {
+    const tickets = [
+      changeSpec,
+      ticket(2, { parent: 1, blockers: [{ reference: "#3", url: "u3", open: true }, { reference: "#8", url: "u8", open: false }] }),
+      ticket(3, { parent: 1 }),
+      ticket(4, { parent: 1 }),
+      ticket(5, { parent: 1, labelStep: "clarification" }),
+      ticket(6, { parent: 1, labelStep: "clarification", lastCommentByHuman: true }),
+    ];
+    const { tickets: shown } = page(project(tickets, [pullRequest(9, { closes: [1, 4], draft: true })]), 1, { closed: { tickets: [closedSubTicket(7)], failure: null } });
+
+    expect(shown.map(({ reference, state, detail }) => [reference, state, detail])).toEqual([
+      ["#5", "awaitingAnswer", "il manque ta réponse"],
+      ["#3", "open", null],
+      ["#6", "open", null],
+      ["#2", "open", "après #3"],
+      ["#4", "inPullRequest", "dans la pull request"],
+      ["#7", "closed", "fermé"],
+    ]);
+  });
+
+  it("laisse une change spec fermée hors des tickets de sa carte wayfinder, comme une ouverte", () => {
+    const map = project([ticket(1, { kind: "wayfinderMap", subTicketCount: 3 }), ticket(2, { kind: "changeSpec", parent: 1 })]);
+
+    expect(page(map, 1, { closed: { tickets: [closedSubTicket(3, { kind: "changeSpec" }), closedSubTicket(4)], failure: null } }).tickets.map(({ reference }) => reference)).toEqual(["#4"]);
+  });
+
+  it("garde les tickets ouverts, et dit que les fermés manquent encore ou ne se lisent pas", () => {
+    const read = project([changeSpec, ticket(2, { parent: 1 })]);
+
+    expect(page(read, 1, { closed: { tickets: null, failure: null } })).toMatchObject({ tickets: [{ reference: "#2" }], closedSubTicketsPending: true, closedSubTicketsFailure: null });
+    expect(page(read, 1, { closed: { tickets: null, failure: "noAnswer" } })).toMatchObject({ tickets: [{ reference: "#2" }], closedSubTicketsPending: false, closedSubTicketsFailure: "noAnswer" });
+  });
+
+  it("montre ses threads, archivés compris, du dernier actif au plus ancien, et ce que fait chacun", () => {
+    const threads = [
+      thread([human("/grill-with-docs 1")], { id: "archivé", archived: true, lastActiveAt: 9 }),
+      thread([human("/implement 2")], { id: "arrêté", lastActiveAt: 2 }),
+      thread([human("/implement-spec 1")], { id: "travaille", title: "Développement", working: true, lastActiveAt: 3 }),
+      thread([human("/to-spec 1")], { id: "attend", lastActiveAt: 4, sittingExpectation: { currentSeries: { unansweredCount: 2 }, guidedReview: null } }),
+      thread([human("/implement 7")], { id: "sur un ticket fermé", archived: true, lastActiveAt: 1 }),
+      thread([human("/implement 8")], { id: "d'un autre chantier" }),
+      thread([], { id: "enfant", parentId: "travaille" }),
+    ];
+
+    const { threads: shown } = page(project([changeSpec, ticket(2, { parent: 1 }), ticket(8)]), 1, { threads, closed: { tickets: [closedSubTicket(7)], failure: null } });
+
+    expect(shown.map(({ id, state, place }) => [id, state, place])).toEqual([
+      ["archivé", "archived", "conversation"],
+      ["attend", "awaitingHuman", "currentSeries"],
+      ["travaille", "working", "conversation"],
+      ["arrêté", "stopped", "conversation"],
+      ["sur un ticket fermé", "archived", "conversation"],
+    ]);
+    expect(shown[2]).toMatchObject({ title: "Développement", lastActiveAt: 3 });
+  });
+
+  it("se retrouve par chacun de ses tickets et par sa pull request, pour qu'une adresse gardée serve encore", () => {
+    const joined = project([ticket(1), ticket(2), ticket(3, { parent: 2 })], [pullRequest(9, { closes: [1, 2] })]);
+
+    expect([1, 2, 3, 9].map((number) => page(joined, number).workstream.id)).toEqual(Array(4).fill("proj_1/1"));
+  });
+
+  it("dit que le chantier n'est plus au dashboard, mais pas avant d'avoir lu son projet", () => {
+    const read = (project: DashboardProject) => readWorkstreamPage(project, [], 4, noneClosed);
+
+    expect(read(project([ticket(1)]))).toEqual({ kind: "gone" });
+    expect(read(project([], [], { lastReading: { kind: "withoutFramework" } }))).toEqual({ kind: "gone" });
+    expect(read(project([], [], { lastReading: null }))).toEqual({ kind: "unread", failure: null });
+    expect(read(project([], [], { lastReading: null, failure: "noAnswer" }))).toEqual({ kind: "unread", failure: "noAnswer" });
+  });
+
+  it("dit de quels tickets lire les sous-tickets fermés : ceux qui en ont", () => {
+    const read = project([changeSpec, ticket(2), ticket(3, { kind: "batch", subTicketCount: 1 })], [pullRequest(9, { closes: [1, 2, 3] })]);
+
+    expect(mainTicketsWithSubTickets(read, 1)).toEqual([1, 3]);
+    expect(mainTicketsWithSubTickets(project([ticket(1)]), 1)).toEqual([]);
+    expect(mainTicketsWithSubTickets(read, 4)).toEqual([]);
   });
 });

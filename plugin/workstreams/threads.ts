@@ -123,8 +123,9 @@ export function followThreads(
     list: async () => {
       const threads = await bb.sdk.threads.list();
       asking = new Set(threads.filter(({ hasPendingInteraction }) => hasPendingInteraction).map(({ id }) => id));
-      return threads.map(({ id, projectId, parentThreadId, archivedAt, status, hasPendingInteraction, latestAttentionAt }) => ({
+      return threads.map(({ id, title, titleFallback, projectId, parentThreadId, archivedAt, status, hasPendingInteraction, latestAttentionAt }) => ({
         id,
+        title: title ?? titleFallback ?? "Thread sans nom",
         projectId,
         parentId: parentThreadId,
         archived: archivedAt !== null,

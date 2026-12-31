@@ -81,6 +81,22 @@ export const projectReadingSchema = z.discriminatedUnion("kind", [
 export type ProjectReading = z.infer<typeof projectReadingSchema>;
 export type SuccessfulReading = Exclude<ProjectReading, { kind: "failed" }>;
 
+/** Un sous-ticket fermé d'un ticket principal : la lecture du projet ne rend que les tickets ouverts. */
+const closedSubTicketSchema = ticketSchema.pick({ number: true, title: true, url: true, kind: true });
+/** Ce que rend la lecture du détail d'un chantier. */
+export const closedSubTicketsReadingSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("read"), tickets: z.array(closedSubTicketSchema) }),
+  z.object({ kind: z.literal("failed"), failure: projectFailureSchema }),
+]);
+export type ClosedSubTicketsReading = z.infer<typeof closedSubTicketsReadingSchema>;
+/** Ce que l'on sait des sous-tickets fermés d'un chantier. */
+export interface ClosedSubTickets {
+  /** Ceux de la dernière lecture réussie, ou `null` avant elle. */
+  tickets: z.infer<typeof closedSubTicketSchema>[] | null;
+  /** Pourquoi la dernière tentative a échoué, ou `null` si elle a réussi ou n'est pas finie. */
+  failure: ProjectFailure | null;
+}
+
 /** Un projet de bb dont le dépôt est sur GitHub. */
 export interface DashboardProject {
   id: string;
@@ -110,6 +126,7 @@ export interface ThreadSummary {
 }
 export interface DashboardThread {
   id: string;
+  title: string;
   projectId: string;
   parentId: string | null;
   archived: boolean;
@@ -199,6 +216,47 @@ export interface DashboardView {
   firstReadingPending: boolean;
 }
 
+/** Un ticket, sur la page de son chantier. */
+export interface PageTicket extends TicketLink {
+  title: string;
+  state: "awaitingAnswer" | "inPullRequest" | "open" | "closed";
+  detail: string | null;
+}
+/** Un thread, sur la page de son chantier. */
+export interface PageThread {
+  id: string;
+  title: string;
+  state: "awaitingHuman" | "working" | "stopped" | "archived";
+  lastActiveAt: number;
+  /** Où l'ouvrir. */
+  place: ArrivalPlace;
+}
+/** Un ticket principal ou une pull request, sur la page de son chantier. `label` : ce que l'humain va y faire. */
+export interface PageLink {
+  name: string;
+  detail: string;
+  label: string;
+  url: string;
+}
+export interface WorkstreamPage {
+  /** Son `detail` ne répète pas le genre du ticket principal, que dit `kindName`. */
+  workstream: Workstream;
+  kindName: string;
+  /** Ses sous-tickets, et ses tickets principaux s'il en a plusieurs : ceux où il manque une réponse de l'humain d'abord, les fermés à la fin. */
+  tickets: PageTicket[];
+  /** Si les sous-tickets fermés n'ont pas encore été lus. */
+  closedSubTicketsPending: boolean;
+  closedSubTicketsFailure: ProjectFailure | null;
+  /** Ses threads, archivés compris, du dernier actif au plus ancien. */
+  threads: PageThread[];
+  links: PageLink[];
+}
+export type WorkstreamPageReading =
+  | { kind: "read"; page: WorkstreamPage }
+  /** Son projet n'a encore jamais été lu ; `failure` dit pourquoi, ou `null` si la lecture n'est pas finie. */
+  | { kind: "unread"; failure: ProjectFailure | null }
+  | { kind: "gone" };
+
 /** Les étapes, de la plus proche à la plus loin de la fusion. */
 const STEPS: { step: Step; name: string; withoutThread: string; withThread?: string }[] = [
   { step: "merge", name: "Fusion", withoutThread: "À fusionner" },
@@ -231,6 +289,7 @@ const EXCLUSIVE_STEPS: Step[] = ["development", "rework"];
 const LAUNCHED_FROM_TICKET: Step[] = ["framing", "development"];
 const stepOf = (step: Step) => STEPS.find((known) => known.step === step)!;
 const KIND_NAMES = { changeSpec: "Change spec", batch: "Lot", wayfinderMap: "Carte wayfinder" };
+const MAIN_TICKET_NAMES = { changeSpec: "La change spec", batch: "Le lot", wayfinderMap: "La carte wayfinder" };
 
 export function readDashboard(projects: DashboardProject[], threads: DashboardThread[]): DashboardView {
   const topThreads = readTopThreads(threads);
@@ -273,6 +332,46 @@ export function readLaunch(project: DashboardProject, threads: DashboardThread[]
   return workstream.launchPermission;
 }
 
+/** La page du chantier auquel appartient ce ticket ou cette pull request : l'adresse d'un ticket sert encore quand une pull request le réunit à un autre. */
+export function readWorkstreamPage(project: DashboardProject, threads: DashboardThread[], number: number, closed: ClosedSubTickets): WorkstreamPageReading {
+  if (project.lastReading === null) return { kind: "unread", failure: project.failure };
+  const topThreads = readTopThreads(threads);
+  const workstream = findWorkstream(project, topThreads, number);
+  if (workstream === undefined) return { kind: "gone" };
+  const { mainTickets, subTickets, pullRequests, reason, numbers } = workstream.contents;
+  // Une change spec n'est jamais le sous-ticket d'un chantier, fermée non plus.
+  const closedSubTickets = (closed.tickets ?? []).filter(({ kind }) => kind !== "changeSpec");
+  const inPullRequest = ({ number }: Ticket) => pullRequests.some(({ closes }) => closes.includes(number));
+  /** Ce qui attend l'humain, puis ce qui reste à faire, ce qui est bloqué, et ce qui est déjà dans la pull request. */
+  const rank = (ticket: Ticket) => (awaitsAnswer(ticket) ? 0 : inPullRequest(ticket) ? 3 : openBlockers(ticket).length === 0 ? 1 : 2);
+  const attached = topThreads.filter((thread) => attachedNumbers(project, thread).some((known) => numbers.includes(known) || closedSubTickets.some(({ number }) => number === known)));
+  const joined = mainTickets.length > 1;
+  // Réunis par une pull request, les tickets principaux se lisent comme les autres : il peut y manquer une réponse.
+  const openTickets = joined ? [...mainTickets, ...subTickets] : subTickets;
+  return {
+    kind: "read",
+    page: {
+      workstream: { ...toWorkstream(workstream), detail: reason },
+      kindName: kindName(mainTickets),
+      tickets: [
+        ...openTickets.sort((a, b) => rank(a) - rank(b)).map((ticket) => toPageTicket(ticket, inPullRequest(ticket))),
+        ...closedSubTickets.map(({ number, title, url }): PageTicket => ({ reference: `#${number}`, title, url, state: "closed", detail: "fermé" })),
+      ],
+      closedSubTicketsPending: closed.tickets === null && closed.failure === null,
+      closedSubTicketsFailure: closed.failure,
+      threads: attached.sort((a, b) => b.lastActiveAt - a.lastActiveAt).map(toPageThread),
+      links: [
+        ...mainTickets.map(({ number, title, url, kind }) => ({ name: kind === null ? "Le ticket" : MAIN_TICKET_NAMES[kind], detail: joined ? `#${number} · ${title}` : `#${number}`, label: "Lire", url })),
+        ...pullRequests.map(({ number, draft, url }) => ({ name: "La pull request", detail: `#${number} · ${draft ? "brouillon" : "prête"}`, label: "Voir", url })),
+      ],
+    },
+  };
+}
+
+/** Les tickets principaux de ce chantier qui ont des sous-tickets : ceux dont les fermés sont à lire pour sa page. */
+export const mainTicketsWithSubTickets = (project: DashboardProject, number: number): number[] =>
+  (findWorkstream(project, [], number)?.contents.mainTickets ?? []).filter(({ subTicketCount }) => subTicketCount > 0).map(({ number }) => number);
+
 /** Si la discussion de cette pull request est à lire : elle coûte une requête de plus, et ne compte qu'après une demande de changements. */
 export const needsDiscussion = ({ lastReview }: Pick<PullRequest, "lastReview">) => lastReview === "changesRequested";
 
@@ -307,15 +406,52 @@ interface PlacedWorkstream extends Workstream {
   /** L'ouverture de son ticket ; sans ticket, il est commencé, et elle ne sert pas. */
   openedAt: number;
   lastMovedAt: number;
+  contents: WorkstreamContents;
+}
+/** Ce que réunit un chantier, pour sa page. */
+interface WorkstreamContents {
+  mainTickets: Ticket[];
+  subTickets: Ticket[];
+  pullRequests: PullRequest[];
+  /** Les numéros de tous ceux-là. */
+  numbers: number[];
+  /** Pourquoi c'est à l'humain, ou pourquoi il est en attente. */
+  reason: string | null;
 }
 
-const toWorkstream = ({ step, launchPermission, underway, started, openedAt, lastMovedAt, ...workstream }: PlacedWorkstream): Workstream => workstream;
+const toWorkstream = ({ step, launchPermission, underway, started, openedAt, lastMovedAt, contents, ...workstream }: PlacedWorkstream): Workstream => workstream;
 /** L'humain, puis l'agent, puis l'attente ; à égalité, celui qui n'a pas bougé depuis le plus longtemps. */
 const byTurn = (a: PlacedWorkstream, b: PlacedWorkstream) => TURNS.indexOf(a.whoActs) - TURNS.indexOf(b.whoActs) || a.lastMovedAt - b.lastMovedAt;
 /** Le détail d'un chantier dans une colonne : il dit aussi son étape quand le nom de la colonne ne la dit pas, ou quand il n'y a rien d'autre à dire. */
 const columnDetail = ({ step, stepName, detail }: PlacedWorkstream, columnStep: Step) => (detail === null ? stepName : step === columnStep ? detail : `${stepName} · ${detail}`);
 
-function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[]): PlacedWorkstream[] {
+const findWorkstream = (project: DashboardProject, topThreads: TopThread[], number: number) => readWorkstreams(project, topThreads).find(({ contents }) => contents.numbers.includes(number));
+
+function toPageTicket(ticket: Ticket, inPullRequest: boolean): PageTicket {
+  const { number, title, url } = ticket;
+  const known = { reference: `#${number}`, title, url };
+  if (awaitsAnswer(ticket)) return { ...known, state: "awaitingAnswer", detail: "il manque ta réponse" };
+  if (inPullRequest) return { ...known, state: "inPullRequest", detail: "dans la pull request" };
+  const blockers = openBlockers(ticket).map(({ reference }) => reference);
+  return { ...known, state: "open", detail: blockers.length === 0 ? null : `après ${blockers.join(", ")}` };
+}
+const openBlockers = ({ blockers }: Ticket) => blockers.filter(({ open }) => open);
+
+function kindName(mainTickets: Ticket[]): string {
+  const [mainTicket] = mainTickets;
+  if (mainTicket === undefined) return "Pull request";
+  if (mainTickets.length > 1) return "Tickets";
+  return mainTicket.kind === null ? "Ticket" : KIND_NAMES[mainTicket.kind];
+}
+
+function toPageThread(thread: TopThread): PageThread {
+  const { id, title, archived, working, lastActiveAt } = thread;
+  const expectation = archived ? null : expectationOf(thread);
+  const state = archived ? "archived" : expectation !== null ? "awaitingHuman" : working ? "working" : "stopped";
+  return { id, title, state, lastActiveAt, place: expectation?.place ?? "conversation" };
+}
+
+function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): PlacedWorkstream[] {
   const { id, name, lastReading } = project;
   if (lastReading?.kind !== "read") return [];
   const { tickets, pullRequests } = lastReading;
@@ -351,6 +487,11 @@ function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[
     // Une pull request en brouillon est en développement, même sans thread.
     const underway = attending !== null || (step === "development" && pullRequest !== undefined);
     const { withoutThread, withThread = withoutThread } = stepOf(step);
+    const reason = joinDetails(
+      awaiting?.reason ?? (step === "merge" ? mergeReason(pullRequest!) : stopped ? "Le thread s'est arrêté" : null),
+      subTicketsClosed ? SUB_TICKETS_CLOSED : null,
+      otherWork,
+    );
     return {
       id: workstreamId,
       projectId: id,
@@ -358,12 +499,7 @@ function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[
       reference,
       title: subject.title,
       whoActs: whoActsOn(threads, attending, awaiting !== undefined, blockedBy.length > 0 || (attending === null && otherWork !== null)),
-      detail: joinDetails(
-        awaiting?.reason ?? (step === "merge" ? mergeReason(pullRequest!) : stopped ? "Le thread s'est arrêté" : null),
-        subTicketsClosed ? SUB_TICKETS_CLOSED : null,
-        otherWork,
-        mainTickets.length === 1 ? kindDetail(mainTicket!) : null,
-      ),
+      detail: joinDetails(reason, mainTickets.length === 1 ? kindDetail(mainTicket!) : null),
       action:
         actionOf(step, attending, pullRequest, [...mainTickets, ...subTickets].find(awaitsAnswer)) ??
         (subTicketsClosed ? { label: "Voir le ticket", target: { kind: "github", url: mainTicket!.url } } : launchAction),
@@ -379,6 +515,7 @@ function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[
       url: (pullRequest ?? mainTicket!).url,
       blockedBy,
       awaitingAnswer: awaitingAnswer.map(({ number, url }) => ({ reference: `#${number}`, url })),
+      contents: { mainTickets, subTickets, pullRequests, numbers, reason },
     };
   });
   // Un chantier à trier que personne ne trie à part l'est avec tous ceux du projet.
@@ -387,7 +524,7 @@ function readWorkstreams(project: DashboardProject, topThreads: DashboardThread[
 }
 
 /** Les cartes de la section « À trier » : celle d'un projet reste tant qu'un thread le trie, même vide. `toTriage` : les chantiers de la section, dans l'ordre. */
-function readProjectTriages(projects: DashboardProject[], topThreads: DashboardThread[], workstreams: PlacedWorkstream[], toTriage: PlacedWorkstream[]): ProjectTriage[] {
+function readProjectTriages(projects: DashboardProject[], topThreads: TopThread[], workstreams: PlacedWorkstream[], toTriage: PlacedWorkstream[]): ProjectTriage[] {
   const rank = ({ projectId }: ProjectTriage) => toTriage.findIndex((workstream) => workstream.projectId === projectId);
   return projects
     .filter(({ lastReading }) => lastReading !== null)
@@ -410,7 +547,7 @@ function readProjectTriages(projects: DashboardProject[], topThreads: DashboardT
 /** Le tri d'un projet entier. `workstreams` : tous ses chantiers, commencés compris, car le tri les prend aussi. */
 function readProjectTriage(
   project: DashboardProject,
-  topThreads: DashboardThread[],
+  topThreads: TopThread[],
   workstreams: PlacedWorkstream[],
 ): Pick<ProjectTriage, "working" | "whoActs" | "action"> & Pick<LaunchDecision, "launchPermission"> {
   const thread = leadingThread(topThreads.filter((thread) => thread.working && triagesProject(project, thread)));
@@ -431,13 +568,18 @@ function topThreadFinder(threads: DashboardThread[]) {
   };
 }
 
-/** Les threads de premier niveau : chacun travaille, ou pose une question, si lui ou l'un de ses enfants le fait. Archivé, il ne travaille plus. */
-function readTopThreads(threads: DashboardThread[]): DashboardThread[] {
+/** Un thread de premier niveau, qui travaille si lui ou l'un de ses enfants travaille. Son `hasPendingInteraction`, lui, ne dit rien de ses enfants : lire `askingThreadId`. */
+interface TopThread extends DashboardThread {
+  /** Celui qui pose une question à l'humain, lui-même ou l'un de ses enfants, ou `null`. */
+  askingThreadId: string | null;
+}
+/** Les threads de premier niveau. Archivé, un thread ne travaille plus. */
+function readTopThreads(threads: DashboardThread[]): TopThread[] {
   const topThreadOf = topThreadFinder(threads);
-  const topOf = (which: (thread: DashboardThread) => boolean) => new Set(threads.filter(which).map(topThreadOf));
-  const working = topOf((thread) => thread.working);
-  const asking = topOf((thread) => thread.hasPendingInteraction);
-  return threads.filter((thread) => topThreadOf(thread) === thread).map((thread) => ({ ...thread, working: working.has(thread) && !thread.archived, hasPendingInteraction: asking.has(thread) }));
+  const working = new Set(threads.filter((thread) => thread.working).map(topThreadOf));
+  const asking = threads.filter((thread) => thread.hasPendingInteraction);
+  const askingIn = (topThread: DashboardThread) => (topThread.hasPendingInteraction ? topThread : asking.find((thread) => topThreadOf(thread) === topThread));
+  return threads.filter((thread) => topThreadOf(thread) === thread).map((thread) => ({ ...thread, working: working.has(thread) && !thread.archived, askingThreadId: askingIn(thread)?.id ?? null }));
 }
 
 /** Si la dernière commande de ce thread est un tri sans numéro, qui concerne tout ce projet. */
@@ -483,29 +625,29 @@ function attendsTo(step: Step, thread: DashboardThread, threads: DashboardThread
   return thread.working || !threads.some((other) => other !== thread && other.summary!.commands.some((command) => command.at > last.at && command.step !== step));
 }
 
-/** Ce que ce thread attend de l'humain, le libellé de l'action qui y mène, et où elle fait arriver ; `null` s'il n'attend rien. */
-function expectationOf({ hasPendingInteraction, sittingExpectation }: DashboardThread): { reason: string; label: string; place: ArrivalPlace } | null {
-  if (hasPendingInteraction) return { reason: "L'agent attend ta réponse", label: "Répondre", place: "conversation" };
+/** Ce que ce thread attend de l'humain, le libellé de l'action qui y mène, et où elle fait arriver, dans quel thread ; `null` s'il n'attend rien. */
+function expectationOf({ id, askingThreadId, sittingExpectation }: TopThread): { reason: string; label: string; threadId: string; place: ArrivalPlace } | null {
+  if (askingThreadId !== null) return { reason: "L'agent attend ta réponse", label: "Répondre", threadId: askingThreadId, place: "conversation" };
   const { currentSeries = null, guidedReview = null } = sittingExpectation ?? {};
   if (currentSeries !== null) {
     const { unansweredCount } = currentSeries;
-    return { reason: unansweredCount === 0 ? "Une série attend ton envoi" : `Une série de ${counted(unansweredCount, "question", "questions")} t'attend`, label: "Répondre", place: "currentSeries" };
+    return { reason: unansweredCount === 0 ? "Une série attend ton envoi" : `Une série de ${counted(unansweredCount, "question", "questions")} t'attend`, label: "Répondre", threadId: id, place: "currentSeries" };
   }
   if (guidedReview === null || guidedReview.reviewPosted) return null;
   const { unjudgedCount } = guidedReview;
   // Sans rien à juger, l'agent peut être en train de poster la review : la dire à poster la ferait poster deux fois.
-  return { reason: unjudgedCount === 0 ? "Revue en cours · review pas encore postée" : `Revue prête · ${counted(unjudgedCount, "élément", "éléments")} à juger`, label: "Relire", place: "guidedReview" };
+  return { reason: unjudgedCount === 0 ? "Revue en cours · review pas encore postée" : `Revue prête · ${counted(unjudgedCount, "élément", "éléments")} à juger`, label: "Relire", threadId: id, place: "guidedReview" };
 }
 
 /** Celui de ces threads qu'ouvre l'action : celui qui attend l'humain, sinon celui qui travaille, sinon le dernier actif. */
-function leadingThread(threads: DashboardThread[]): DashboardThread | null {
-  const byPriority = (a: DashboardThread, b: DashboardThread) =>
+function leadingThread(threads: TopThread[]): TopThread | null {
+  const byPriority = (a: TopThread, b: TopThread) =>
     Number(expectationOf(b) !== null) - Number(expectationOf(a) !== null) || Number(b.working) - Number(a.working) || b.lastActiveAt - a.lastActiveAt;
   return [...threads].sort(byPriority)[0] ?? null;
 }
 
 /** Le développement ou la reprise que mène un thread de ce projet, qui empêche d'en lancer un autre, tel que l'humain le lit ; `null` sans lui. */
-function readExclusiveWork(project: DashboardProject, topThreads: DashboardThread[]): string | null {
+function readExclusiveWork(project: DashboardProject, topThreads: TopThread[]): string | null {
   const thread = topThreads.find((thread) => {
     const step = thread.summary?.commands.at(-1)?.step;
     return thread.working && step !== undefined && EXCLUSIVE_STEPS.includes(step) && (thread.projectId === project.id || attachedNumbers(project, thread).length > 0);
@@ -516,8 +658,8 @@ function readExclusiveWork(project: DashboardProject, topThreads: DashboardThrea
   return `${[name, ...(numbers.length === 0 ? [] : ["de", numbers.join(", ")])].join(" ")} en cours sur le projet`;
 }
 
-/** `attending` : le thread qui s'occupe de l'étape. `awaiting` : un thread du chantier attend une réponse. `held` : il est bloqué, ou un autre développement empêche de lancer son étape. */
-function whoActsOn(threads: DashboardThread[], attending: DashboardThread | null, awaiting: boolean, held: boolean): WhoActs {
+/** `attending` : le thread qui s'occupe de l'étape. `awaiting` : ce thread, ou un autre qui travaille, attend une réponse. `held` : il est bloqué, ou un autre développement empêche de lancer son étape. */
+function whoActsOn(threads: TopThread[], attending: TopThread | null, awaiting: boolean, held: boolean): WhoActs {
   if (attending !== null && expectationOf(attending) !== null) return "human";
   if (threads.some((thread) => thread.working && expectationOf(thread) === null)) return "agent";
   // Une réponse attendue passe avant un blocage : l'attente la cacherait.
@@ -528,16 +670,16 @@ const mergeReason = ({ ciFailing }: PullRequest) => (ciFailing ? "Approuvée, ma
 const SUB_TICKETS_CLOSED = "Tous ses sous-tickets sont fermés";
 
 /** `unanswered` : le premier ticket du chantier où il manque une réponse de l'humain. */
-function actionOf(step: Step, attending: DashboardThread | null, pullRequest: PullRequest | undefined, unanswered: Ticket | undefined): Action | null {
+function actionOf(step: Step, attending: TopThread | null, pullRequest: PullRequest | undefined, unanswered: Ticket | undefined): Action | null {
   if (step === "clarification") return { label: "Répondre", target: { kind: "github", url: unanswered!.url } };
   if (step === "merge") return { label: pullRequest!.ciFailing ? "Voir la CI" : "Fusionner", target: { kind: "github", url: pullRequest!.url } };
   return attending === null ? null : openingOf(attending);
 }
 
-/** L'action qui ouvre ce thread, là où il attend l'humain. */
-function openingOf(thread: DashboardThread): Action {
-  const { label, place } = expectationOf(thread) ?? { label: "Ouvrir le thread", place: "conversation" };
-  return { label, target: { kind: "thread", threadId: thread.id, place } };
+/** L'action qui ouvre ce thread, ou son enfant qui pose une question, là où il attend l'humain. */
+function openingOf(thread: TopThread): Action {
+  const { label, threadId, place } = expectationOf(thread) ?? { label: "Ouvrir le thread", threadId: thread.id, place: "conversation" };
+  return { label, target: { kind: "thread", threadId, place } };
 }
 
 /** Le lancement d'une étape : le libellé de l'action, et le message du thread, qui n'est que la commande. */

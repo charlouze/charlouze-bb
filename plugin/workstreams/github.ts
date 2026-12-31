@@ -7,6 +7,7 @@ import type { Repository } from "./host-contract";
 import {
   needsDiscussion,
   type Author,
+  type ClosedSubTicketsReading,
   type ProjectFailure,
   type ProjectReading,
   type PullRequest,
@@ -51,6 +52,16 @@ const DISCUSSION_QUERY = `query($owner: String!, $name: String!, $number: Int!) 
       reviewThreads(last: 100) { nodes { isResolved comments(last: 20) { nodes { author { __typename login } body state } } } }
       reviews(last: 100) { nodes { author { __typename login } body url state } }
       comments(last: 100) { nodes { author { __typename login } body url } }
+    }
+  }
+}`;
+
+// GitHub n'accepte pas plus de 100 sous-tickets par ticket. shortcut: sans les sous-tickets fermés d'un sous-ticket ; à lire si un projet en imbrique.
+const CLOSED_SUB_TICKETS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    issue(number: $number) {
+      subIssues(first: 100) { nodes { number title url state labels(first: 50) { nodes { name } } repository { nameWithOwner } } }
     }
   }
 }`;
@@ -106,6 +117,11 @@ const discussionSchema = z.object({
     }),
   }),
 });
+const closedSubTicketsSchema = z.object({
+  repository: inRepository.extend({
+    issue: z.object({ subIssues: nodes(issueSchema.pick({ number: true, title: true, url: true, labels: true }).extend({ state: z.string(), repository: inRepository })) }),
+  }),
+});
 /** Ce que `gh` écrit quand GitHub refuse : des erreurs GraphQL, ou un message seul. */
 const refusalSchema = z.object({ message: z.string().default(""), errors: z.array(z.object({ type: z.string().default(""), message: z.string().default("") })).default([]) });
 
@@ -118,9 +134,14 @@ class ReadError extends Error {
 }
 
 /** Les tickets et les pull requests ouverts de ce dépôt, tous ou aucun : un échec, d'où qu'il vienne, se dit. */
-export async function readProject(repository: Repository, signal: AbortSignal): Promise<ProjectReading> {
+export const readProject = (repository: Repository, signal: AbortSignal): Promise<ProjectReading> => orFailure(readPages(repository, signal));
+
+/** Les sous-tickets fermés de ces tickets, tous ou aucun, avec le même échec. */
+export const readClosedSubTickets = (repository: Repository, mainTickets: number[], signal: AbortSignal): Promise<ClosedSubTicketsReading> => orFailure(readClosedSubIssues(repository, mainTickets, signal));
+
+async function orFailure<Reading>(reading: Promise<Reading>): Promise<Reading | { kind: "failed"; failure: ProjectFailure }> {
   try {
-    return await readPages(repository, signal);
+    return await reading;
   } catch (cause) {
     if (cause instanceof ReadError) return { kind: "failed", failure: cause.failure };
     throw cause;
@@ -154,6 +175,16 @@ async function readPages({ owner, name }: Repository, signal: AbortSignal): Prom
     pullRequestsAfter = nextPage(opened);
   }
   return { kind: "read", tickets, pullRequests };
+}
+
+async function readClosedSubIssues({ owner, name }: Repository, mainTickets: number[], signal: AbortSignal): Promise<ClosedSubTicketsReading> {
+  const tickets: Extract<ClosedSubTicketsReading, { kind: "read" }>["tickets"] = [];
+  for (const mainTicket of mainTickets) {
+    const { nameWithOwner, issue } = (await query(closedSubTicketsSchema, CLOSED_SUB_TICKETS_QUERY, signal, ["-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${mainTicket}`])).repository;
+    const closed = issue.subIssues.nodes.filter(({ state, repository }) => state === "CLOSED" && repository.nameWithOwner === nameWithOwner);
+    tickets.push(...closed.map(({ number, title, url, labels }) => ({ number, title, url, kind: readLabels(labels.nodes.map(({ name }) => name)).kind })));
+  }
+  return { kind: "read", tickets };
 }
 
 const nextPage = (page: { pageInfo: { hasNextPage: boolean; endCursor: string | null } } | undefined) => (page?.pageInfo.hasNextPage ? (page.pageInfo.endCursor ?? undefined) : undefined);
