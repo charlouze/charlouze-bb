@@ -1,7 +1,7 @@
 // Le seul endroit qui connaît le framework tel qu'il s'écrit : sur GitHub, ses labels, la section de ses consignes, et la façon dont
 // l'agent signe ses messages et y répond ; dans un thread, ses commandes et les tickets qu'il crée. Un label ou une commande
 // renommés ne se changent qu'ici.
-import type { GithubNumber, Step, Ticket } from "./reader";
+import type { GithubNumber, Step, Ticket } from "./model";
 
 const INSTRUCTIONS_SECTION = /^## charlouze-skills\s*$/m;
 const SET_ASIDE_LABEL = "wontfix";

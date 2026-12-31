@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ArrivalPlace } from "../sitting";
-import { mainTicketsWithSubTickets, readDashboard, readLaunch, readWorkstreamPage, summarizeThread, type ClosedSubTickets, type DashboardProject, type DashboardThread, type DashboardView, type PullRequest, type Step, type ThreadEntry, type Ticket, type Workstream } from "./reader";
+import type { ClosedSubTickets, DashboardProject, DashboardThread, PullRequest, Step, ThreadEntry, Ticket } from "./model";
+import { mainTicketsWithSubTickets, readDashboard, readLaunch, readWorkstreamPage, summarizeThread, type DashboardView, type Workstream } from "./reader";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   number,

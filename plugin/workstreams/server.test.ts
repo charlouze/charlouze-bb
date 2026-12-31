@@ -2,7 +2,8 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "../server";
 import { DASHBOARD_CHANGED } from "./channel";
-import type { ClosedSubTicketsReading, DashboardView, ProjectReading, Step, WorkstreamPageReading } from "./reader";
+import type { ClosedSubTicketsReading, ProjectReading, Step } from "./model";
+import type { DashboardView, WorkstreamPageReading } from "./reader";
 import type { LaunchResult } from "./rpc-contract";
 
 const QUESTIONS = [1, 2].map((number) => `❓ **Q${number}** - **Titre** : Corps ?\n\n➡️ Oui.`).join("\n\n---\n\n");

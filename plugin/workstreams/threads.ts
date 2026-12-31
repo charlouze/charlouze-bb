@@ -4,7 +4,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
 import { AGENT_WORKING } from "../lib/thread-status";
 import type { SittingExpectation } from "../sitting";
-import { summarizeThread, type DashboardThread, type ThreadEntry, type ThreadSummary } from "./reader";
+import type { DashboardThread, ThreadEntry, ThreadSummary } from "./model";
+import { summarizeThread } from "./reader";
 
 /** Une ligne du timeline de bb, réduite à ce qui sert au résumé. */
 export interface TimelineRow {

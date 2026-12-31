@@ -1,5 +1,5 @@
 // Pourquoi un projet ne se lit pas, tel que l'humain le lit. Sans dépendance à l'exécution : l'app l'importe sans charger le lecteur.
-import type { ProjectFailure } from "./reader";
+import type { ProjectFailure } from "./model";
 
 export const PROJECT_FAILURES: Record<ProjectFailure, string> = {
   ghMissing: "gh n'est pas installé sur la machine du projet",

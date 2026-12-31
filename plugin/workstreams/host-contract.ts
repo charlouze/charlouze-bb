@@ -1,7 +1,7 @@
 // Ce que le serveur demande à l'entrée hôte pour le dashboard. L'entrée hôte s'exécute sur la machine du projet.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { closedSubTicketsReadingSchema, projectReadingSchema } from "./reader";
+import { closedSubTicketsReadingSchema, projectReadingSchema } from "./model";
 
 const repositorySchema = z.object({ owner: z.string().min(1), name: z.string().min(1) }).strict();
 /** Un dépôt de GitHub. */

@@ -1,7 +1,8 @@
 // Ce que l'app du dashboard demande au serveur.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { launchRequestSchema, type DashboardView, type WorkstreamPageReading } from "./reader";
+import { launchRequestSchema } from "./model";
+import type { DashboardView, WorkstreamPageReading } from "./reader";
 
 const launchResultSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("launched"), threadId: z.string() }),

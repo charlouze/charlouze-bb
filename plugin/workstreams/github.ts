@@ -4,15 +4,8 @@ import { z } from "zod";
 import { runGh } from "../lib/gh";
 import { answeredUrl, followsFramework, isAgentText, readLabels } from "./framework";
 import type { Repository } from "./host-contract";
-import {
-  needsDiscussion,
-  type Author,
-  type ClosedSubTicketsReading,
-  type ProjectFailure,
-  type ProjectReading,
-  type PullRequest,
-  type Ticket,
-} from "./reader";
+import type { Author, ClosedSubTicketsReading, ProjectFailure, ProjectReading, PullRequest, Ticket } from "./model";
+import { needsDiscussion } from "./reader";
 
 // Les sous-tickets et les fils de tout coûteraient 133 points de quota par lecture ; le parent et le compte des sous-tickets, 5.
 // shortcut: 50 blocages, 50 tickets fermés et 50 reviews au plus par élément ; à paginer si un projet en a plus.

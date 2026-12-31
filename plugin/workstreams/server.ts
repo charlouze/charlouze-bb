@@ -6,17 +6,13 @@ import { errorMessage } from "../lib/error-message";
 import type { SittingExpectation } from "../sitting";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { Repository } from "./host-contract";
+import type { ClosedSubTickets, ClosedSubTicketsReading, DashboardProject, LaunchRequest, ProjectReading } from "./model";
 import {
   concernsProject,
   mainTicketsWithSubTickets,
   readDashboard,
   readLaunch,
   readWorkstreamPage,
-  type ClosedSubTickets,
-  type ClosedSubTicketsReading,
-  type DashboardProject,
-  type LaunchRequest,
-  type ProjectReading,
 } from "./reader";
 import type { LaunchResult, workstreamsRpcContract } from "./rpc-contract";
 import { followThreads, type FollowedThreads, type TimelineRow } from "./threads";
