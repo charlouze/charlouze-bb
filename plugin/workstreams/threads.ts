@@ -21,8 +21,8 @@ export interface TimelineRow {
   children?: TimelineRow[] | null;
 }
 
-/** Le temps qu'on laisse à bb pour mettre en attente la relance d'un thread dont il vient de signaler l'échec : il peut y mettre 5 secondes. */
-const RETRY_DELAY_MS = 10_000;
+/** Le temps qu'on laisse à bb pour mettre en attente la relance d'un thread dont il vient de signaler l'échec, il peut y mettre 5 secondes, ou pour faire reprendre celui à qui il vient d'envoyer le message qui le relance. */
+const RESUMPTION_DELAY_MS = 10_000;
 
 /** Tous les threads en une seule page : deux pages lues à la suite pourraient en sauter un. */
 const ALL_THREADS = { limit: Number.MAX_SAFE_INTEGER };
@@ -58,8 +58,10 @@ export function followThreads(
   let asking = new Set<string>();
   /** Les threads dont l'arrêt reste à dire, à la prochaine liste qui les montre arrêtés. */
   const awaitingStop = new Set<string>();
-  /** Les threads dont bb vient de signaler l'échec, et qu'il peut encore relancer. */
-  const failing = new Map<string, NodeJS.Timeout>();
+  /** Les threads qu'un message en attente doit relancer, d'après la dernière liste. */
+  const toBeRetried = new Set<string>();
+  /** Les threads que bb peut encore relancer sans qu'aucun message en attente ne le montre : il vient de signaler leur échec, ou d'envoyer ce message. */
+  const resumeTimers = new Map<string, NodeJS.Timeout>();
   /** Par thread, la fin de sa dernière lecture demandée, et celle qui attend encore son tour. */
   const readings = new Map<string, Promise<void>>();
   const waiting = new Map<string, Promise<void>>();
@@ -97,19 +99,25 @@ export function followThreads(
     return JSON.stringify(known.get(id)) !== before;
   };
 
-  const waitForRetry = (threadId: string) => {
-    clearTimeout(failing.get(threadId));
+  const waitForResumption = (threadId: string) => {
+    clearTimeout(resumeTimers.get(threadId));
     const end = () => {
-      failing.delete(threadId);
+      resumeTimers.delete(threadId);
       onChange();
     };
-    failing.set(threadId, setTimeout(end, RETRY_DELAY_MS));
+    resumeTimers.set(threadId, setTimeout(end, RESUMPTION_DELAY_MS));
   };
-  bb.onDispose(() => failing.forEach((timer) => clearTimeout(timer)));
+  /** Il a repris : son prochain arrêt ne laisse plus rien à attendre. */
+  const resumed = (threadId: string) => {
+    toBeRetried.delete(threadId);
+    clearTimeout(resumeTimers.get(threadId));
+    resumeTimers.delete(threadId);
+  };
+  bb.onDispose(() => resumeTimers.forEach((timer) => clearTimeout(timer)));
 
   const list = async (): Promise<DashboardThread[]> => {
     const [threads, queuedMessages] = await Promise.all([bb.sdk.threads.list(ALL_THREADS), bb.sdk.threads.queue.list()]);
-    const retries = queuedMessages.filter((entry) => isRetry(entry) && bbWillSend(entry));
+    const retries = queuedMessages.filter((entry) => retriesThread(entry) && bbWillSend(entry));
     const retried = new Set(retries.map(({ threadId }) => threadId));
     const usageLimitRetries = new Map(retries.filter(isUsageLimitRetry).map(({ threadId, sendAt }) => [threadId, sendAt]));
     asking = new Set(threads.filter(({ hasPendingInteraction }) => hasPendingInteraction).map(({ id }) => id));
@@ -131,14 +139,17 @@ export function followThreads(
       ...known.get(id),
     }));
     for (const { id, working, failureReported } of listed) {
+      if (working) resumed(id);
+      else if (retried.has(id)) toBeRetried.add(id);
       // Partie entre les deux lectures de bb, une relance laisse un instant croire que le thread n'attend plus rien.
       if (working || retried.has(id)) awaitingStop.add(id);
       else if (awaitingStop.delete(id)) {
-        if (failureReported) waitForRetry(id);
+        // bb retire son message un instant avant qu'il ne reprenne.
+        if (toBeRetried.delete(id) || failureReported) waitForResumption(id);
         onStop(id, listed);
       }
     }
-    return listed.map((thread) => ({ ...thread, mayBeRetried: retried.has(thread.id) || failing.has(thread.id) }));
+    return listed.map((thread) => ({ ...thread, mayBeRetried: retried.has(thread.id) || resumeTimers.has(thread.id) }));
   };
 
   bb.background.service("thread-summaries", {
@@ -158,6 +169,7 @@ export function followThreads(
     if ((await refreshChanged(thread)) || asking.has(thread.id)) onChange();
   });
   bb.events.on("interaction.pending", onChange);
+  bb.events.on("thread.active", ({ thread }) => resumed(thread.id));
   for (const event of ["thread.created", "thread.active", "thread.archived", "thread.unarchived", "experimental_thread.parentChanged"] as const) {
     bb.events.on(event, async ({ thread }) => {
       await refreshChanged(thread);
@@ -176,8 +188,11 @@ export function followThreads(
     });
   }
   for (const event of ["message.queued", "message.dispatched", "message.cancelled"] as const) {
-    bb.events.on(event, ({ entry }) => {
-      if (isRetry(entry)) onChange();
+    bb.events.on(event, async ({ entry }) => {
+      if (!retriesThread(entry)) return;
+      // Sans attendre qu'une page la demande : cette liste retient que bb va relancer ce thread, ou que son message est parti.
+      await list();
+      onChange();
     });
   }
   bb.events.on("thread.deleted", ({ thread }) => {
@@ -208,8 +223,8 @@ export function followThreads(
 /** En attente d'une place dans bb, un thread partira seul : il compte comme un thread qui travaille. */
 const isWorking = (status: ThreadStatus) => status === "pending" || AGENT_WORKING.includes(status);
 
-/** Si ce message en attente est la relance d'un tour échoué, pour une limite d'usage, une panne du fournisseur ou un redémarrage de bb. */
-const isRetry = ({ payload }: QueuedMessage) => payload.kind === "retry";
+/** Si ce message en attente relancera son thread arrêté : la relance d'un tour échoué, pour une limite d'usage, une panne du fournisseur ou un redémarrage de bb, ou ce que bb lui dit de lui-même, comme l'arrêt d'un enfant à son parent. */
+const retriesThread = ({ payload, systemNotice }: QueuedMessage) => payload.kind === "retry" || systemNotice !== null;
 /** Si ce message en attente est la relance d'un thread arrêté par une limite d'usage. bb ne le dit que par cette raison, qu'écrit son plugin provider-retry. */
 const isUsageLimitRetry = ({ payload }: QueuedMessage) => payload.kind === "retry" && payload.reason === "Rate limited";
 /** Si bb enverra seul ce message : ni doublé par un message plus récent, ni abandonné après trop d'échecs. */

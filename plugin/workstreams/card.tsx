@@ -7,7 +7,7 @@ import { Tag } from "@/components/ui/tag";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { useOpenThread } from "../thread-arrival";
-import type { Action, LaunchTarget, TicketLink, WhoActs, Workstream } from "./reader";
+import type { Action, LaunchTarget, TicketLink, WhoActs, WithdrawTarget, Workstream } from "./reader";
 import type { workstreamsRpcContract } from "./rpc-contract";
 
 export const WHO_ACTS: Record<WhoActs, { name: string; tone: "attention" | "inProgress" | "neutral" }> = {
@@ -99,6 +99,7 @@ export function WorkstreamSummary({ workstream, tag, heading, children }: { work
       </div>
       {children}
       <UsageLimit retryAt={usageLimitRetryAt} />
+      <LaunchQueueRank workstream={workstream} />
       {detail !== null && <p className="text-muted-foreground">{detail}</p>}
       <HoldingTickets workstream={workstream} />
       <div className="relative mt-auto flex flex-wrap gap-2">
@@ -124,6 +125,10 @@ function formatRetryAt(retryAt: number): string {
 /** Qu'un thread attend une limite d'usage, et l'heure où bb le relancera ; rien s'il n'attend pas. */
 export const UsageLimit = ({ retryAt }: { retryAt: number | null }) =>
   retryAt !== null && <p className="text-muted-foreground">Limite d'usage atteinte · bb relance {formatRetryAt(retryAt)}</p>;
+
+/** Le rang d'un chantier en file, et ce qui l'empêche de partir, sauf si c'est le ticket qui le bloque, déjà dit à part ; rien s'il n'est pas en file. */
+export const LaunchQueueRank = ({ workstream: { queued, blockedBy } }: { workstream: Workstream }) =>
+  queued !== null && <p className="text-muted-foreground">{[`En file au rang ${queued.rank}`, ...(queued.reason === null || blockedBy.length > 0 ? [] : [queued.reason])].join(" · ")}</p>;
 
 /** Les tickets qui bloquent un chantier, et ceux où il manque une réponse de l'humain. */
 export const HoldingTickets = ({ workstream: { blockedBy, awaitingAnswer } }: { workstream: Workstream }) => (
@@ -161,6 +166,7 @@ export function ActionButton({ action: { label, target }, reference, variant }: 
       </Button>
     );
   if (target.kind === "launch") return <LaunchButton target={target} label={label} reference={reference} variant={variant} />;
+  if (target.kind === "withdraw") return <WithdrawButton target={target} label={label} reference={reference} variant={variant} />;
   return (
     <Button variant={variant} size="sm" aria-label={accessibleName} onClick={() => openThread(target.threadId, target.place)}>
       {label}
@@ -168,8 +174,14 @@ export function ActionButton({ action: { label, target }, reference, variant }: 
   );
 }
 
-/** Lance l'étape, puis ouvre son thread. Un refus se dit hors de la carte, qui peut changer de place ou disparaître avec lui. */
-function LaunchButton({ target: { request, inactive }, label, reference, variant }: { target: LaunchTarget; label: string; reference: string; variant: "default" | "outline" }) {
+interface RequestButtonProps<Target> {
+  target: Target;
+  label: string;
+  reference: string;
+  variant: "default" | "outline";
+}
+/** Lance l'étape, puis ouvre son thread ; mise en file, elle n'en a pas encore, et l'humain reste où il est. Un refus se dit hors de la carte, qui peut changer de place ou disparaître avec lui. */
+function LaunchButton({ target: { request }, label, reference, variant }: RequestButtonProps<LaunchTarget>) {
   const rpc = useRpc<typeof workstreamsRpcContract>();
   const openThread = useOpenThread();
   const [launching, setLaunching] = useState(false);
@@ -179,6 +191,7 @@ function LaunchButton({ target: { request, inactive }, label, reference, variant
     try {
       const result = await rpc.call("launchStep", request);
       if (result.kind === "launched") openThread(result.threadId, "conversation");
+      else if (result.kind === "queued") toast.success(`${reference} est en file`);
       else refuse(result.reason);
     } catch (cause) {
       refuse(errorMessage(cause));
@@ -188,8 +201,18 @@ function LaunchButton({ target: { request, inactive }, label, reference, variant
   };
   const shownLabel = launching ? "Lancement…" : label;
   return (
-    <Button variant={variant} size="sm" aria-label={`${shownLabel} ${reference}`} disabled={launching || inactive} onClick={() => void launch()}>
+    <Button variant={variant} size="sm" aria-label={`${shownLabel} ${reference}`} disabled={launching} onClick={() => void launch()}>
       {shownLabel}
+    </Button>
+  );
+}
+
+function WithdrawButton({ target: { withdrawal }, label, reference, variant }: RequestButtonProps<WithdrawTarget>) {
+  const rpc = useRpc<typeof workstreamsRpcContract>();
+  const withdraw = () => rpc.call("withdrawLaunch", withdrawal).catch((cause: unknown) => toast.error(`${reference} n'est pas retiré de la file : ${errorMessage(cause)}`));
+  return (
+    <Button variant={variant} size="sm" aria-label={`${label} ${reference}`} onClick={() => void withdraw()}>
+      {label}
     </Button>
   );
 }

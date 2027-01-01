@@ -38,6 +38,11 @@ Les chantiers ouverts pas encore commencés.
 _Avoid_: file
 _Code_: `backlog`, « Backlog » dans l'interface
 
+**File** :
+Les chantiers d'un projet dont l'humain a lancé le développement ou la reprise, et qui attendent la fin de celui en cours, dans l'ordre où ils partiront.
+_Avoid_: queue, backlog
+_Code_: `launchQueue`, « En file » dans l'interface
+
 **Échec** :
 Une étape dont le thread s'est arrêté sans être allé au bout.
 _Avoid_: arrêté, qui se dit aussi d'un thread qui a fini

@@ -5,10 +5,23 @@ import { counted } from "../lib/counted";
 import type { ArrivalPlace } from "../sitting";
 import { PROJECT_FAILURES } from "./failures";
 import { LAUNCHED_COMMANDS, launchLabel, launchMessage, readCreations, readGivenCommand, readStepCommand, withoutGivenCommands } from "./framework";
-import type { ClosedSubTickets, DashboardProject, DashboardThread, GithubNumber, LaunchRequest, ProjectFailure, PullRequest, Step, ThreadEntry, ThreadSummary, Ticket, TicketOrPullRequest } from "./model";
+import type { ClosedSubTickets, DashboardProject, DashboardThread, GithubNumber, LaunchRequest, ProjectFailure, PullRequest, QueuedLaunch, Step, ThreadEntry, ThreadSummary, Ticket, TicketOrPullRequest, Withdrawal, WorkstreamLaunchRequest } from "./model";
 
-/** Ce qui part dans le thread à créer, et son nom ; ou pourquoi rien ne part, tel que l'humain le lit. */
-export type LaunchPermission = { kind: "allowed"; message: string; threadTitle: string } | { kind: "refused"; reason: string };
+/** Ce qui part dans le thread à créer, et son nom. */
+export interface AllowedLaunch {
+  kind: "allowed";
+  message: string;
+  threadTitle: string;
+}
+/** Ce qui part ; ou que le chantier doit entrer en file ; ou pourquoi rien ne part, tel que l'humain le lit. */
+export type LaunchPermission = AllowedLaunch | { kind: "mustQueue" } | { kind: "refused"; reason: string };
+/** Ce que le serveur a à faire de la file d'un projet. */
+export interface LaunchQueueReading {
+  /** Les demandes à en sortir. */
+  leaving: WorkstreamLaunchRequest[];
+  /** Celle qui part maintenant, et ce qu'elle lance ; `null` si rien ne part. */
+  next: { request: WorkstreamLaunchRequest; launch: AllowedLaunch } | null;
+}
 
 export interface TicketLink {
   reference: string;
@@ -16,16 +29,19 @@ export interface TicketLink {
 }
 /** Qui doit agir sur un chantier : l'humain, l'agent, ou personne tant qu'il est en attente. */
 export type WhoActs = "human" | "agent" | "waiting";
-/** Où mène l'action d'un chantier, ou ce qu'elle lance. */
+/** Où mène l'action d'un chantier, ce qu'elle lance, ou ce qu'elle retire de la file. */
 export interface Action {
   label: string;
-  target: { kind: "thread"; threadId: string; place: ArrivalPlace } | { kind: "github"; url: string } | LaunchTarget;
+  target: { kind: "thread"; threadId: string; place: ArrivalPlace } | { kind: "github"; url: string } | LaunchTarget | WithdrawTarget;
 }
-/** `inactive` : un autre développement ou une autre reprise du projet empêche ce lancement, et le détail du chantier le dit. */
+/** Le serveur dira si l'étape part ou entre en file. */
 export interface LaunchTarget {
   kind: "launch";
   request: LaunchRequest;
-  inactive: boolean;
+}
+export interface WithdrawTarget {
+  kind: "withdraw";
+  withdrawal: Withdrawal;
 }
 export interface Workstream {
   /** L'identifiant bb de son projet, puis son numéro. */
@@ -42,9 +58,11 @@ export interface Workstream {
   detail: string | null;
   /** L'heure où bb relancera celui de ses threads qui attend une limite d'usage, la plus proche s'il y en a plusieurs ; `null` si aucun n'attend. */
   usageLimitRetryAt: number | null;
-  /** `null` quand son étape ne se lance pas d'ici ; un lancement que retient un autre développement reste, inactif. */
+  /** Son rang dans la file du projet, à partir de 1, ce qui l'empêcherait de partir même à son tour, et de quoi l'en retirer ; `null` s'il n'est pas en file. */
+  queued: { rank: number; reason: string | null; action: Action } | null;
+  /** `null` quand son étape ne se lance pas d'ici. */
   action: Action | null;
-  /** À côté de l'action, quand un thread s'est arrêté : de quoi relancer l'étape ou, si l'action lance la commande suivante, ouvrir ce thread. `null` sinon. */
+  /** À côté de l'action, quand un thread s'est arrêté : de quoi relancer l'étape, retirer le chantier de la file ou, si l'action lance la commande suivante, ouvrir ce thread. `null` sinon. */
   secondAction: Action | null;
   /** Le nom de son étape. */
   stepName: string;
@@ -62,9 +80,17 @@ export interface ThreadWithoutStartedWorkstream extends Pick<Workstream, "projec
 }
 /** Ce que montre une carte de l'accueil ; seul un thread sans chantier commencé a un `threadId`. */
 export type DashboardCard = Workstream | ThreadWithoutStartedWorkstream;
+/** La file d'un projet, dans l'ordre des départs. */
+export interface ProjectLaunchQueue {
+  projectId: string;
+  projectName: string;
+  workstreams: Workstream[];
+}
 export interface KanbanColumn {
   name: string;
   cards: DashboardCard[];
+  /** Dans la colonne des développements seulement : les files se montrent sous ses cartes. */
+  withLaunchQueues?: true;
 }
 export interface WorkstreamGroup {
   name: string;
@@ -95,6 +121,10 @@ export interface DashboardView {
   withoutHuman: DashboardCard[];
   /** L'accueil du bureau : tous les chantiers commencés et les threads sans chantier commencé, dans leurs colonnes, vides comprises. */
   kanban: KanbanColumn[];
+  /** Les files qui ne sont pas vides. Leurs chantiers n'ont pas de carte à l'accueil, sauf si leur tour d'agir est à l'humain ou à l'agent ; ils restent au Backlog s'ils n'ont pas commencé. */
+  launchQueues: ProjectLaunchQueue[];
+  /** Combien de chantiers en file n'ont pas de carte à l'accueil. */
+  onlyInQueueCount: number;
   /** Les chantiers pas commencés, par étape ; sans les étapes qui n'en ont pas. */
   backlog: BacklogGroup[];
   /** Les chantiers finis depuis 15 jours au plus, du dernier fini au plus ancien. */
@@ -168,10 +198,10 @@ const STEPS: { step: Step; name: string; withoutThread: string; withThread?: str
   { step: "triage", name: "Tri", withoutThread: "À trier" },
 ];
 /** Les colonnes du kanban ; la première étape de chacune est celle que dit son nom. `underway` : si l'étape doit y être en cours, ou non. */
-const COLUMNS: { name: string; steps: Step[]; underway?: boolean }[] = [
+const COLUMNS: { name: string; steps: Step[]; underway?: boolean; withLaunchQueues?: true }[] = [
   { name: "Cadrage", steps: ["framing", "clarification", "triage"] },
   { name: "Prêt", steps: ["development"], underway: false },
-  { name: "Développement", steps: ["development"], underway: true },
+  { name: "Développement", steps: ["development"], underway: true, withLaunchQueues: true },
   { name: "Revue", steps: ["review", "rework"] },
   { name: "Fusion", steps: ["merge"] },
 ];
@@ -200,8 +230,10 @@ export function readDashboard(projects: DashboardProject[], threads: DashboardTh
   const shown = projects.filter(({ lastReading }) => lastReading?.kind !== "withoutFramework");
   const workstreams = shown.flatMap((project) => readWorkstreams(project, topThreads));
   const started = workstreams.filter((workstream) => workstream.started);
+  const launchQueues = readLaunchQueues(shown, workstreams);
+  const isOnlyInQueue = ({ queued, whoActs }: PlacedWorkstream) => queued !== null && whoActs === "waiting";
   // Un thread dont le seul chantier est au Backlog se montre lui-même : sinon, rien à l'accueil ne dirait qu'il attend l'humain.
-  const placedCards = [...started, ...readThreadsWithoutStartedWorkstream(shown, topThreads, started)].sort(byTurn);
+  const placedCards = [...started.filter((workstream) => !isOnlyInQueue(workstream)), ...readThreadsWithoutStartedWorkstream(shown, topThreads, started)].sort(byTurn);
   const byStep = STEPS.flatMap(({ step }) => placedCards.filter((placed) => placed.step === step));
   const notStarted = workstreams.filter((workstream) => !workstream.started).sort((a, b) => a.openedAt - b.openedAt);
   const backlogOf = (step: Step) => notStarted.filter((workstream) => workstream.step === step);
@@ -209,12 +241,15 @@ export function readDashboard(projects: DashboardProject[], threads: DashboardTh
   return {
     awaitingHuman: byStep.filter(({ whoActs }) => whoActs === "human").map(toCard),
     withoutHuman: byStep.filter(({ whoActs }) => whoActs !== "human").map(toCard),
-    kanban: COLUMNS.map(({ name, steps, underway }) => ({
+    kanban: COLUMNS.map(({ name, steps, underway, withLaunchQueues }) => ({
       name,
       cards: placedCards
         .filter((placed) => steps.includes(placed.step) && (underway === undefined || placed.underway === underway))
         .map((placed) => ({ ...toCard(placed), detail: columnDetail(placed, steps[0]!) })),
+      ...(withLaunchQueues && { withLaunchQueues }),
     })),
+    launchQueues,
+    onlyInQueueCount: workstreams.filter((workstream) => workstream.queued !== null && !placedCards.includes(workstream)).length,
     backlog: BACKLOG_SECTIONS.map(({ name, step }) => ({ name, workstreams: backlogOf(step).map(toWorkstream), ...(step === "triage" && { projectTriages }) })).filter(
       ({ workstreams, projectTriages = [] }) => workstreams.length + projectTriages.length > 0,
     ),
@@ -244,7 +279,23 @@ export function readLaunch(project: DashboardProject, threads: DashboardThread[]
   const workstream = workstreams.find(({ id }) => id === workstreamId);
   if (workstream === undefined) return { kind: "refused", reason: "ce chantier n'est plus au dashboard" };
   if (workstream.step !== step) return { kind: "refused", reason: `le chantier a changé d'étape, il est maintenant « ${workstream.stepName} »` };
-  return workstream.launchPermission;
+  const { launchPermission } = workstream;
+  // La place est libre, mais un autre chantier de la file est prêt à la prendre.
+  const isOvertaking = EXCLUSIVE_STEPS.includes(step) && workstreams.some((other) => other !== workstream && other.queuedLaunch !== null && other.launchPermission.kind === "allowed");
+  return launchPermission.kind === "allowed" && isOvertaking ? { kind: "mustQueue" } : launchPermission;
+}
+
+/** Ce qui sort de la file de ce projet, et ce qui en part : rien tant que le projet ne se lit pas ou que sa lecture est dépassée. */
+export function readLaunchQueue(project: DashboardProject, threads: DashboardThread[]): LaunchQueueReading {
+  if (project.lastReading === null) return { leaving: [], next: null };
+  const topThreads = readTopThreads(threads, [project]);
+  const queued = inQueueOrder(readWorkstreams(project, topThreads), project.queuedLaunches);
+  const staying = queued.map(({ queuedLaunch }) => queuedLaunch);
+  const first = project.outdated ? undefined : queued.find(({ launchPermission }) => launchPermission.kind === "allowed");
+  return {
+    leaving: project.queuedLaunches.filter((known) => !staying.includes(known)).map(({ request }) => request),
+    next: first?.launchPermission.kind === "allowed" ? { request: first.queuedLaunch!.request, launch: first.launchPermission } : null,
+  };
 }
 
 /** La page du chantier auquel appartient ce ticket ou cette pull request, même fini : l'adresse d'un ticket sert encore quand une pull request le réunit à un autre. */
@@ -347,12 +398,12 @@ export function summarizeThread(entries: ThreadEntry[], { working }: Pick<Dashbo
   return summary;
 }
 
-/** Si ce thread, ou celui dont il est l'enfant, est rattaché à un ticket ou à une pull request de ce projet, ou trie le projet. */
+/** Si ce thread, ou celui dont il est l'enfant, est rattaché à un ticket ou à une pull request de ce projet, trie le projet, ou y mène un développement ou une reprise. */
 export function concernsProject(project: Pick<DashboardProject, "id" | "repositoryName">, threadId: string, threads: DashboardThread[]): boolean {
   const thread = threads.find(({ id }) => id === threadId);
   if (thread === undefined) return false;
   const topThread = topThreadFinder(threads)(thread);
-  return triagesProject(project, topThread) || attachedNumbers(project, topThread).length > 0;
+  return triagesProject(project, topThread) || attachedNumbers(project, topThread).length > 0 || leadsExclusiveWork(project, topThread);
 }
 
 /** Ce qui dit où ranger une carte sur l'accueil. */
@@ -366,6 +417,8 @@ interface PlacedThreadWithoutStartedWorkstream extends ThreadWithoutStartedWorks
 /** Un chantier, et ce qui dit où le ranger dans chaque vue. */
 interface PlacedWorkstream extends Workstream, Placement {
   launchPermission: LaunchPermission;
+  /** Sa demande en file, ou `null`. */
+  queuedLaunch: QueuedLaunch | null;
   /** Si le thread qui s'occupe de son étape s'est arrêté pour de bon sans rien attendre de l'humain. */
   stopped: boolean;
   started: boolean;
@@ -385,7 +438,7 @@ interface WorkstreamContents {
   reason: string | null;
 }
 
-const toWorkstream = ({ step, launchPermission, stopped, underway, started, openedAt, lastMovedAt, contents, ...workstream }: PlacedWorkstream): Workstream => workstream;
+const toWorkstream = ({ step, launchPermission, queuedLaunch, stopped, underway, started, openedAt, lastMovedAt, contents, ...workstream }: PlacedWorkstream): Workstream => workstream;
 const toThreadWithoutStartedWorkstream = ({ step, underway, lastMovedAt, ...thread }: PlacedThreadWithoutStartedWorkstream): ThreadWithoutStartedWorkstream => thread;
 const toCard = (placed: PlacedCard): DashboardCard => ("threadId" in placed ? toThreadWithoutStartedWorkstream(placed) : toWorkstream(placed));
 /** L'humain, puis l'agent, puis l'attente ; à égalité, celui qui n'a pas bougé depuis le plus longtemps. */
@@ -459,11 +512,15 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
     const subject = mainTickets.length === 1 ? mainTicket! : pullRequest!;
     const workstreamId = `${id}/${(mainTicket ?? pullRequest!).number}`;
     const reference = mainTicket ? mainTickets.map(({ number }) => `#${number}`).join(", ") : `PR #${pullRequest!.number}`;
-    const { otherWork, launchAction, launchPermission } = decideLaunch(project, launch ?? { refusal: obstacle ?? "cette étape ne se lance pas d'ici" }, {
+    const queuedLaunch = attendingThreads.some(({ activity }) => activity === "working") ? null : queuedLaunchOf(project, step, [...mainTickets, ...pullRequests]);
+    const decision = decideLaunch(project, launch ?? { refusal: obstacle ?? "cette étape ne se lance pas d'ici" }, {
       request: { projectId: id, workstreamId, step },
       subject: `${reference} ${subject.title}`,
       otherWork: EXCLUSIVE_STEPS.includes(step) ? exclusiveWork : null,
     });
+    const { otherWork, launchPermission } = decision;
+    const queued = queuedLaunch && toQueued(queuedLaunch, decision);
+    const launchAction = queued === null ? decision.launchAction : queued.action;
     // Un tri qui travaille ne mène pas l'étape, mais sa question attend l'humain elle aussi.
     const awaiting = [attending, ...threads.filter(({ activity }) => activity === "working")].flatMap((thread) => (thread && expectationOf(thread)) ?? [])[0];
     // Une pull request en brouillon est en développement, même sans thread.
@@ -482,10 +539,12 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
       projectName: name,
       reference,
       title: subject.title,
-      whoActs: whoActsOn(threads, attending, awaiting !== undefined, blockedBy.length > 0 || (attending === null && otherWork !== null)),
+      whoActs: whoActsOn(threads, attending, awaiting !== undefined, queuedLaunch !== null || blockedBy.length > 0),
       brokenOff: brokenOff ? stepNoun : null,
       detail: joinDetails(reason, mainTickets.length === 1 && !brokenOff ? kindDetail(mainTicket!) : null),
       usageLimitRetryAt: earliestRetryAt(threads),
+      queued,
+      queuedLaunch,
       action:
         (launchesNextCommand ? launchAction : actionOf(step, attending, pullRequest, [...mainTickets, ...subTickets].find(awaitsAnswer))) ??
         (subTicketsClosed ? { label: "Voir le ticket", target: { kind: "github", url: mainTicket!.url } } : launchAction),
@@ -508,11 +567,35 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
   });
   // Un chantier à trier que personne ne trie à part l'est avec tous ceux du projet.
   const { action } = readProjectTriage(project, topThreads, workstreams);
+  const launchQueue = inQueueOrder(workstreams, project.queuedLaunches);
   return workstreams.map((workstream) => {
+    if (workstream.queued !== null) return { ...workstream, queued: { ...workstream.queued, rank: launchQueue.indexOf(workstream) + 1 } };
     if (workstream.step !== "triage") return workstream;
     if (workstream.action === null) return { ...workstream, action };
     return workstream.stopped && workstream.secondAction === null && action?.target.kind === "launch" ? { ...workstream, secondAction: action } : workstream;
   });
+}
+
+/** La demande en file, pour cette étape, du chantier qui réunit ces tickets principaux et ces pull requests, ou `null` : une pull request peut réunir un chantier en file à un autre, et il se retrouve par son numéro. */
+const queuedLaunchOf = ({ id, queuedLaunches }: DashboardProject, step: Step, grouped: { number: number }[]): QueuedLaunch | null =>
+  queuedLaunches.find(({ request }) => request.step === step && grouped.some(({ number }) => request.workstreamId === `${id}/${number}`)) ?? null;
+
+/** Ce que montre de la file un chantier qui y est. Son rang se compte une fois tous les chantiers lus. */
+const toQueued = ({ request: { projectId, workstreamId }, refusal }: QueuedLaunch, { launchPermission, otherWork }: LaunchDecision): NonNullable<Workstream["queued"]> => ({
+  rank: 0,
+  reason: launchPermission.kind === "refused" ? launchPermission.reason : otherWork === null ? refusal : null,
+  action: { label: "Retirer", target: { kind: "withdraw", withdrawal: { projectId, workstreamId } } },
+});
+
+/** Ceux de ces chantiers qui sont en file, dans l'ordre des départs : les reprises d'abord, puis, à égalité, l'ordre des lancements. */
+function inQueueOrder(workstreams: PlacedWorkstream[], queuedLaunches: QueuedLaunch[]): PlacedWorkstream[] {
+  return queuedLaunches.flatMap((known) => workstreams.find(({ queuedLaunch }) => queuedLaunch === known) ?? []).sort((a, b) => Number(b.step === "rework") - Number(a.step === "rework"));
+}
+
+function readLaunchQueues(projects: DashboardProject[], workstreams: PlacedWorkstream[]): ProjectLaunchQueue[] {
+  return projects
+    .map(({ id, name, queuedLaunches }) => ({ projectId: id, projectName: name, workstreams: inQueueOrder(workstreams, queuedLaunches).map(toWorkstream) }))
+    .filter(({ workstreams }) => workstreams.length > 0);
 }
 
 type Closed<Found> = Found & { closedAt: number };
@@ -569,6 +652,7 @@ function readFinishedWorkstreams(project: DashboardProject, topThreads: TopThrea
         whoActs: "waiting",
         brokenOff: null,
         usageLimitRetryAt: null,
+        queued: null,
         detail: mainTicket?.kind ? KIND_NAMES[mainTicket.kind] : null,
         action: null,
         secondAction: null,
@@ -843,24 +927,28 @@ function leadingThread(threads: TopThread[]): TopThread | null {
   return [...threads].sort(byPriority)[0] ?? null;
 }
 
+/** Si ce thread mène ou a mené en dernier un développement ou une reprise de ce projet. */
+function leadsExclusiveWork(project: Pick<DashboardProject, "id" | "repositoryName">, thread: CommandedThread): boolean {
+  const step = thread.summary?.commands.at(-1)?.step;
+  return step !== undefined && EXCLUSIVE_STEPS.includes(step) && (thread.projectId === project.id || attachedNumbers(project, thread).length > 0);
+}
+
 /** Le développement ou la reprise que mène un thread de ce projet, qui empêche d'en lancer un autre, tel que l'humain le lit ; `null` sans lui. */
 function readExclusiveWork(project: DashboardProject, topThreads: TopThread[]): string | null {
-  const thread = topThreads.find((thread) => {
-    const step = thread.summary?.commands.at(-1)?.step;
-    return thread.activity === "working" && step !== undefined && EXCLUSIVE_STEPS.includes(step) && (thread.projectId === project.id || attachedNumbers(project, thread).length > 0);
-  });
+  // Arrêté, celui que bb peut encore relancer seul ne libère la place qu'en apparence.
+  const thread = topThreads.find((thread) => thread.activity !== "stopped" && leadsExclusiveWork(project, thread));
   if (thread === undefined) return null;
   const name = lastCommand(thread).step === "rework" ? "Reprise" : "Développement";
   const numbers = [...new Set(attachedNumbers(project, thread))].map((number) => `#${number}`);
   return `${[name, ...(numbers.length === 0 ? [] : ["de", numbers.join(", ")])].join(" ")} en cours sur le projet`;
 }
 
-/** `attending` : le thread qui s'occupe de l'étape. `awaiting` : ce thread, ou un autre qui travaille, attend une réponse. `held` : il est bloqué, ou un autre développement empêche de lancer son étape. */
+/** `attending` : le thread qui s'occupe de l'étape. `awaiting` : ce thread, ou un autre qui travaille, attend une réponse. `held` : il est en file ou bloqué. */
 function whoActsOn(threads: TopThread[], attending: TopThread | null, awaiting: boolean, held: boolean): WhoActs {
   if (attending !== null && expectationOf(attending) !== null) return "human";
-  if (threads.some((thread) => thread.activity === "working" && expectationOf(thread) === null)) return "agent";
-  // Une réponse attendue passe avant un blocage : l'attente la cacherait.
-  return held && !awaiting ? "waiting" : "human";
+  if (threads.some((thread) => thread.activity === "working" && thread.usageLimitRetryAt === null && expectationOf(thread) === null)) return "agent";
+  // Une réponse attendue passe avant le reste : l'attente la cacherait.
+  return (held || earliestRetryAt(threads) !== null) && !awaiting ? "waiting" : "human";
 }
 
 const mergeReason = ({ ciFailing }: PullRequest) => (ciFailing ? "Approuvée, mais la CI échoue" : "Approuvée");
@@ -910,9 +998,9 @@ function defaultCommandOf(step: Step, mainTickets: Ticket[], pullRequest: PullRe
   return `${kind === "changeSpec" ? LAUNCHED_COMMANDS.slicing : LAUNCHED_COMMANDS.grilling} ${number}`;
 }
 
-/** Si une étape se lance : ce qu'en montre le dashboard et ce que le serveur en permet, pour qu'ils ne se contredisent jamais. */
+/** Si une étape se lance : ce qu'en montre le dashboard et ce que le serveur en permet, décidés ensemble ; seule la file peut encore faire attendre ce qui est permis. */
 interface LaunchDecision {
-  /** L'action qui la lance, inactive quand un autre travail la retient ; `null` si elle ne se lance pas. */
+  /** L'action qui la lance, ou la met en file quand un autre travail la retient ; `null` si elle ne se lance pas. */
   launchAction: Action | null;
   launchPermission: LaunchPermission;
   /** Le développement ou la reprise du projet qui la retient, ou `null`. */
@@ -928,9 +1016,9 @@ function decideLaunch(
   // Un projet qui ne se lit plus garde ses chantiers, mais rien ne s'y lance.
   if (failure !== null) return { launchAction: null, launchPermission: { kind: "refused", reason: unreadableReason(failure) }, otherWork };
   return {
-    launchAction: { label: launch.label, target: { kind: "launch", request, inactive: otherWork !== null } },
+    launchAction: { label: otherWork === null ? launch.label : "Mettre en file", target: { kind: "launch", request } },
     launchPermission:
-      otherWork === null ? { kind: "allowed", message: launchMessage(launch.command), threadTitle: `${stepOf(request.step).name} · ${subject}` } : { kind: "refused", reason: lowerFirst(otherWork) },
+      otherWork === null ? { kind: "allowed", message: launchMessage(launch.command), threadTitle: `${stepOf(request.step).name} · ${subject}` } : { kind: "mustQueue" },
     otherWork,
   };
 }

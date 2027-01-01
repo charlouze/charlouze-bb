@@ -5,8 +5,8 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NARROW_WINDOW_QUERY } from "../lib/narrow-window";
 import { DASHBOARD_CHANGED } from "./channel";
+import type { LaunchResult } from "./model";
 import type { DashboardView, ProjectTriage, ThreadWithoutStartedWorkstream, Workstream, WorkstreamPage, WorkstreamPageReading } from "./reader";
-import type { LaunchResult } from "./rpc-contract";
 
 const app = await loadPluginApp(() => import("../app"));
 const panel = app.navPanels[0]!;
@@ -36,6 +36,7 @@ const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
   brokenOff: null,
   detail: null,
   usageLimitRetryAt: null,
+  queued: null,
   action: null,
   secondAction: null,
   stepName: "Prêt à développer",
@@ -48,6 +49,8 @@ const view = (facts: Partial<DashboardView> = {}): DashboardView => ({
   awaitingHuman: [workstream()],
   withoutHuman: [],
   kanban: [],
+  launchQueues: [],
+  onlyInQueueCount: 0,
   backlog: [],
   finishedWorkstreams: { workstreams: [], pending: false, unreadable: [] },
   projects: [{ id: "proj_1", name: "rocca-ventura" }, { id: "proj_2", name: "charlouze-bb" }],
@@ -57,7 +60,7 @@ const view = (facts: Partial<DashboardView> = {}): DashboardView => ({
 });
 
 /** La page et sa barre de titre, à cette adresse, et le nombre de fois où elle a demandé sa vue. */
-function render(getDashboard: () => DashboardView, subPath = "", search?: string, launchStep: (request: unknown) => Promise<LaunchResult> = async () => ({ kind: "refused", reason: "" }), getWorkstreamPage: (request: unknown) => WorkstreamPageReading = () => ({ kind: "gone" })) {
+function render(getDashboard: () => DashboardView, subPath = "", search?: string, launchStep: (request: unknown) => Promise<LaunchResult> = async () => ({ kind: "refused", reason: "" }), getWorkstreamPage: (request: unknown) => WorkstreamPageReading = () => ({ kind: "gone" }), withdrawLaunch: (request: unknown) => Promise<null> = async () => null) {
   const rpc = vi.fn(getDashboard);
   const { component: Page, headerContent: Buttons, experimental_headerTitle: Title } = panel as Required<typeof panel>;
   const component = (address: { subPath: string }) => (
@@ -67,7 +70,7 @@ function render(getDashboard: () => DashboardView, subPath = "", search?: string
       <Page {...address} />
     </>
   );
-  const slot = renderSlot({ component }, { subPath, experimental_search: search }, { rpc: { getDashboard: rpc, launchStep, getWorkstreamPage } as never });
+  const slot = renderSlot({ component }, { subPath, experimental_search: search }, { rpc: { getDashboard: rpc, launchStep, getWorkstreamPage, withdrawLaunch } as never });
   return { ...slot, rpc };
 }
 const links = (element: HTMLElement) => within(element).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
@@ -328,7 +331,7 @@ describe("le Backlog", () => {
       working: false,
       usageLimitRetryAt: null,
       whoActs: "human",
-      action: { label: "Trier les 2", target: { kind: "launch", request: { projectId: "proj_1", step: "triage" }, inactive: false } },
+      action: { label: "Trier les 2", target: { kind: "launch", request: { projectId: "proj_1", step: "triage" } } },
       ...facts,
     });
     const toTriage = (...projectTriages: ProjectTriage[]) => () =>
@@ -518,7 +521,7 @@ describe("un échec", () => {
 
 describe("lancer une étape", () => {
   const request = { projectId: "proj_1", workstreamId: "proj_1/12", step: "framing" as const };
-  const toFrame = () => view({ awaitingHuman: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request, inactive: false } } })] });
+  const toFrame = () => view({ awaitingHuman: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request } } })] });
 
   it("demande l'étape du chantier, montre que le lancement est en cours, puis ouvre le thread", async () => {
     let answer!: (result: LaunchResult) => void;
@@ -537,23 +540,24 @@ describe("lancer une étape", () => {
     expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_neuf" }]);
   });
 
-  it("montre une action inactive, sans rien demander au serveur, quand un autre développement l'empêche", async () => {
-    const launchStep = vi.fn();
-    const action = { label: "Développer", target: { kind: "launch" as const, request, inactive: true } };
-    const slot = render(() => view({ backlog: [{ name: "Prêts à développer", workstreams: [workstream({ whoActs: "waiting", detail: "Développement de #2 en cours sur le projet", action })] }] }), "backlog", undefined, launchStep);
+  it("met en file, le dit, et reste sur le dashboard", async () => {
+    const success = vi.spyOn(toast, "success").mockReturnValue("");
+    const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "queued" }));
+    const action = { label: "Mettre en file", target: { kind: "launch" as const, request } };
+    const slot = render(() => view({ backlog: [{ name: "Prêts à développer", workstreams: [workstream({ detail: "Développement de #2 en cours sur le projet", action })] }] }), "backlog", undefined, launchStep);
 
-    const button = await slot.findByRole("button", { name: "Développer #12" });
-    expect(button.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(button);
-    expect(launchStep).not.toHaveBeenCalled();
-    expect(slot.getByText("#12 · Développement de #2 en cours sur le projet")).toBeTruthy();
+    fireEvent.click(await slot.findByRole("button", { name: "Mettre en file #12" }));
+
+    await waitFor(() => expect(success).toHaveBeenCalledWith("#12 est en file"));
+    expect(launchStep.mock.calls).toEqual([[request]]);
+    expect(slot.navigateCalls).toEqual([]);
   });
 
   it("propose de relancer à côté d'ouvrir le thread arrêté, et mène au nouveau thread", async () => {
     const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "launched", threadId: "thr_neuf" }));
     const stopped = workstream({
       action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } },
-      secondAction: { label: "Relancer", target: { kind: "launch", request, inactive: false } },
+      secondAction: { label: "Relancer", target: { kind: "launch", request } },
     });
     const slot = render(() => view({ awaitingHuman: [stopped] }), "", undefined, launchStep);
 
@@ -569,7 +573,7 @@ describe("lancer une étape", () => {
   it("met la commande suivante devant l'ouverture du thread arrêté, et mène à l'un comme à l'autre", async () => {
     const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "launched", threadId: "thr_neuf" }));
     const stopped = workstream({
-      action: { label: "Découper", target: { kind: "launch", request, inactive: false } },
+      action: { label: "Découper", target: { kind: "launch", request } },
       secondAction: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } },
     });
     const slot = render(() => view({ awaitingHuman: [stopped] }), "", undefined, launchStep);
@@ -596,6 +600,69 @@ describe("lancer une étape", () => {
     await waitFor(() => expect(error).toHaveBeenCalledWith(message));
     expect((await slot.findByRole("button", { name: "Cadrer #12" })).hasAttribute("disabled")).toBe(false);
     expect(slot.navigateCalls).toEqual([]);
+  });
+});
+
+describe("la file", () => {
+  const queued = (number: number, rank: number, reason: string | null = null) => {
+    const action = { label: "Retirer", target: { kind: "withdraw" as const, withdrawal: { projectId: "proj_1", workstreamId: `proj_1/${number}` } } };
+    return workstream({ id: `proj_1/${number}`, reference: `#${number}`, title: `Chantier ${number}`, whoActs: "waiting", queued: { rank, reason, action }, action });
+  };
+  const launchQueues = [{ projectId: "proj_1", projectName: "rocca-ventura", workstreams: [queued(538, 1, "il est bloqué par #3"), queued(310, 2)] }];
+  const rowsOf = (section: HTMLElement) => within(section).getAllByRole("listitem").map(({ textContent }) => textContent);
+
+  it("se lit sur bureau sous les développements : le rang, et pourquoi un chantier ne part pas", async () => {
+    setWidth("desktop");
+    const slot = render(() => view({ launchQueues, kanban: [{ name: "Prêt", cards: [] }, { name: "Développement", cards: [workstream()], withLaunchQueues: true }] }));
+
+    const column = await slot.findByRole("region", { name: "Développement 1" });
+    expect(rowsOf(within(column).getByRole("region", { name: "En file 2" }))).toEqual(["1Chantier 538#538 · il est bloqué par #3Retirer", "2Chantier 310#310Retirer"]);
+    expect(slot.getAllByRole("region", { name: /En file/ })).toHaveLength(1);
+
+    fireEvent.click(slot.getByRole("button", { name: "Chantier 310" }));
+    expect(slot.navigateCalls).toMatchObject([{ method: "toPluginPanel" }]);
+  });
+
+  it("se compte dans le bandeau du téléphone, et se lit dans « En cours », même seule", async () => {
+    const home = render(() => view({ onlyInQueueCount: 2, withoutHuman: [workstream({ id: "proj_1/1", whoActs: "agent" })] }));
+    expect((await home.findByRole("button", { name: "Voir les chantiers en cours" })).parentElement!.textContent).toBe("L'agent travaille sur 1 chantier2 autres en fileVoir");
+    cleanup();
+
+    const awaiting = render(() => view({ onlyInQueueCount: 1 }));
+    expect((await awaiting.findByRole("button", { name: "Voir les chantiers en cours" })).parentElement!.textContent).toBe("1 chantier en fileVoir");
+    cleanup();
+
+    const underway = render(() => view({ launchQueues }), "en-cours");
+    expect(rowsOf(await underway.findByRole("region", { name: "En file 2" }))).toHaveLength(2);
+    expect(underway.queryByText(/Aucun chantier n'avance/)).toBeNull();
+  });
+
+  it("laisse retirer un chantier, et dit pourquoi si le serveur ne répond pas", async () => {
+    const error = vi.spyOn(toast, "error").mockReturnValue("");
+    const withdrawLaunch = vi.fn<(request: unknown) => Promise<null>>(async () => null);
+    const slot = render(() => view({ launchQueues }), "en-cours", undefined, undefined, undefined, withdrawLaunch);
+
+    fireEvent.click(await slot.findByRole("button", { name: "Retirer #310" }));
+    await waitFor(() => expect(withdrawLaunch.mock.calls).toEqual([[{ projectId: "proj_1", workstreamId: "proj_1/310" }]]));
+    expect(error).not.toHaveBeenCalled();
+
+    withdrawLaunch.mockRejectedValueOnce(new Error("bb redémarre"));
+    fireEvent.click(slot.getByRole("button", { name: "Retirer #538" }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith("#538 n'est pas retiré de la file : bb redémarre"));
+  });
+
+  it("se dit aussi au Backlog, avec le rang, la raison et de quoi en sortir", async () => {
+    const slot = render(() => view({ backlog: [{ name: "Prêts à développer", workstreams: [queued(310, 2, "bb a refusé de créer le thread (machine éteinte)")] }] }), "backlog");
+
+    await slot.findByText("En file au rang 2 · bb a refusé de créer le thread (machine éteinte)");
+    expect(slot.getByRole("button", { name: "Retirer #310" })).toBeTruthy();
+  });
+
+  it("ne répète pas sur une carte le ticket qui la bloque", async () => {
+    const slot = render(() => view({ awaitingHuman: [{ ...queued(538, 1, "il est bloqué par #3"), blockedBy: [{ reference: "#3", url: "u3" }] }] }));
+
+    await slot.findByText("En file au rang 1");
+    expect(slot.queryByText(/il est bloqué/)).toBeNull();
   });
 });
 

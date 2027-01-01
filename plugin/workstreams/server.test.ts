@@ -3,9 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import plugin from "../server";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { RemoteReading } from "./host-contract";
-import type { ClosedSubTicketsReading, NumbersReading, ProjectReading, Step, TicketOrPullRequest } from "./model";
+import type { ClosedSubTicketsReading, LaunchResult, NumbersReading, ProjectReading, Step, Ticket, TicketOrPullRequest } from "./model";
 import type { DashboardView, WorkstreamPageReading } from "./reader";
-import type { LaunchResult } from "./rpc-contract";
 
 const QUESTIONS = [1, 2].map((number) => `❓ **Q${number}** - **Titre** : Corps ?\n\n➡️ Oui.`).join("\n\n---\n\n");
 
@@ -17,11 +16,21 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 const project = (id: string, gitRemoteUrl: string | null, sources = [{ hostId: "h1", path: `/${id}`, isDefault: true }]) => ({ id, name: `projet ${id}`, kind: "standard", gitRemoteUrl, sources });
-const read = (title: string): ProjectReading => ({
+const read = (title: string): Extract<ProjectReading, { kind: "read" }> => ({
   kind: "read",
   tickets: [{ number: 1, title, url: "u", kind: null, labelStep: "triage", setAside: false, parent: null, subTicketCount: 0, blockers: [], lastCommentByHuman: false, openedAt: 1, updatedAt: 1 }],
   pullRequests: [],
 });
+
+/** Une lecture où ces tickets sont à cette étape, chacun avec ses `facts`. */
+const readTickets = (labelStep: Ticket["labelStep"], numbers = [1], facts: Record<number, object> = {}): ProjectReading => {
+  const { tickets, ...reading } = read("Le titre");
+  return { ...reading, tickets: numbers.map((number) => ({ ...tickets[0]!, number, labelStep, ...facts[number] })) };
+};
+/** Le temps que finisse ce qu'un événement ou un lancement a déclenché, quand rien ne doit en sortir. */
+const nothingMore = async () => {
+  for (let turn = 0; turn < 5; turn++) await new Promise((resolve) => setImmediate(resolve));
+};
 
 type ThreadFacts = NonNullable<Parameters<typeof makeThreadResponse>[0]>;
 const thread = (id: string, facts: ThreadFacts = {}) => makeThreadResponse({ id, projectId: "a", ...facts });
@@ -106,6 +115,7 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
   await plugin(bb);
   const getDashboard = async () => (await harness.callRpc("getDashboard", {})) as DashboardView;
   const launch = async (step: Step, workstreamId = "a/1") => (await harness.callRpc("launchStep", { projectId: workstreamId.split("/")[0]!, workstreamId, step })) as LaunchResult;
+  const withdraw = (workstreamId: string) => harness.callRpc("withdrawLaunch", { projectId: workstreamId.split("/")[0]!, workstreamId });
   const getPage = async (number: number, projectId = "a") => (await harness.callRpc("getWorkstreamPage", { projectId, number })) as WorkstreamPageReading;
   const signals = () => harness.realtimeSignals.filter(({ channel }) => channel === DASHBOARD_CHANGED).length;
   /** La vue une fois finies les lectures que sa demande lance. */
@@ -123,7 +133,7 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
     threads[index] = { ...threads[index]!, ...facts };
     await harness.emitThreadEvent(event, { thread: threads[index], sequence: 1, lastAssistantText: null, error: null } as never);
   };
-  return { harness, threads, queue, numbers, rows, stateFiles, remotes, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
+  return { harness, threads, queue, numbers, rows, stateFiles, remotes, spawned, spawning, launch, withdraw, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
 }
 const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
 const titles = (view: DashboardView) => everyWorkstream(view).map(({ title }) => title);
@@ -366,7 +376,7 @@ describe("les threads", () => {
     expect(stepNames(await getDashboard())).toEqual(["En cadrage"]);
   });
 
-  it.each(["thread.idle", "thread.failed"] as const)("rattachés à un projet, le font relire sur GitHub quand eux ou un enfant s'arrêtent (%s), même lu il y a peu", async (event) => {
+  it.each(["thread.idle", "thread.failed"] as const)("rattachés à un projet, le font relire aussitôt sur GitHub quand eux ou un enfant s'arrêtent (%s), même lu il y a peu", async (event) => {
     const deux = project("b", "https://github.com/moi/deux");
     const threads = [thread("t", { status: "active" }), thread("enfant", { parentThreadId: "t", status: "active" }), thread("sans", { status: "active" })];
     const { calls, getDashboard, settled, summarizeAll, change } = await load([un, deux], { un: () => read("Un"), deux: () => read("Deux") }, threads, { t: [human("/implement 1")], sans: [human("Bonjour")] });
@@ -378,11 +388,11 @@ describe("les threads", () => {
     await getDashboard();
     expect(calls).toEqual([]);
 
+    // Page fermée comprise : aucune vue n'est demandée d'ici là.
     await change(event, "enfant", { status: "idle" });
-    expect(calls).toEqual([]);
-    await settled();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
     await change(event, "t", { status: "idle" });
-    await settled();
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
     expect(calls).toEqual(["readProject moi/un sur h1", "readProject moi/un sur h1"]);
   });
 
@@ -434,7 +444,7 @@ describe("les threads", () => {
   });
 
   describe("dont l'étape peut avoir échoué", () => {
-    const ready = (pullRequests: object[] = []) => ({ ...read("Un"), tickets: [{ ...(read("Un") as { tickets: object[] }).tickets[0]!, labelStep: "development" }], pullRequests }) as ProjectReading;
+    const ready = (pullRequests: object[] = []) => ({ ...readTickets("development"), pullRequests }) as ProjectReading;
     const readyPullRequest = { number: 9, title: "PR", url: "u9", draft: false, conflicting: false, ciFailing: false, closes: [1], lastReview: null, discussion: null, updatedAt: 1 };
     /** Un développement au travail, déjà affiché. `reading` : ce que GitHub répond ensuite. */
     const developing = async (reading: () => ProjectReading | Promise<ProjectReading>) => {
@@ -464,9 +474,10 @@ describe("les threads", () => {
 
     it("le disent une fois GitHub relu, avec la fin de leur message, et pas tant que la relecture échoue", async () => {
       let reading: ProjectReading = { kind: "failed", failure: "noAnswer" };
-      const { settled, change } = await developing(() => reading);
+      const { settled, getDashboard, change } = await developing(() => reading);
       await change("thread.idle", "t", { status: "idle" });
-      expect(shown(await settled())).toEqual([["En développement", null]]);
+      await vi.waitFor(async () => expect((await getDashboard()).unreadable).toHaveLength(1));
+      expect(shown(await getDashboard())).toEqual([["En développement", null]]);
 
       reading = ready();
       later(60);
@@ -478,9 +489,11 @@ describe("les threads", () => {
     it("laissent à bb le temps de dire s'il les relance, puis préviennent l'app", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       onTestFinished(() => void vi.useRealTimers());
-      const { settled, getDashboard, change, signals } = await developing(() => ready());
+      const { calls, getDashboard, change, signals } = await developing(() => ready());
       await change("thread.failed", "t", { status: "error" });
-      expect(shown(await settled())).toEqual([["En développement", null]]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(2);
+      expect(shown(await getDashboard())).toEqual([["En développement", null]]);
       const before = signals();
 
       await vi.advanceTimersByTimeAsync(10_000);
@@ -554,7 +567,7 @@ describe("les threads", () => {
       queue.push(retry());
       await harness.emitThreadEvent("message.queued", { entry: queue[0]! });
       expect(signals()).toBe(before + 1);
-      expect(waits(await getDashboard())).toEqual([["agent", 9_000_000]]);
+      expect(waits(await getDashboard())).toEqual([["waiting", 9_000_000]]);
 
       queue.pop();
       await harness.emitThreadEvent("message.dispatched", { entry: retry() });
@@ -573,7 +586,7 @@ describe("les threads", () => {
     it("ne l'attendent plus quand l'humain annule la relance", async () => {
       const { harness, queue, getDashboard, settled, signals } = await implementing();
       queue.push(retry());
-      expect(waits(await settled())).toEqual([["agent", 9_000_000]]);
+      expect(waits(await settled())).toEqual([["waiting", 9_000_000]]);
       const before = signals();
 
       queue.pop();
@@ -598,10 +611,7 @@ describe("les threads", () => {
 
   describe("qui attendent l'humain", () => {
     /** Un ticket à cadrer, dont s'occupe un thread de cadrage même arrêté. */
-    const toFrame = (): ProjectReading => {
-      const reading = read("Un");
-      return reading.kind === "read" ? { ...reading, tickets: [{ ...reading.tickets[0]!, labelStep: "framing" }] } : reading;
-    };
+    const toFrame = () => readTickets("framing");
     const cards = (view: DashboardView) => everyWorkstream(view).map(({ whoActs, detail }) => [whoActs, detail]);
 
     it("par une série le disent, et suivent les réponses que l'humain y donne avant de l'envoyer", async () => {
@@ -644,10 +654,7 @@ describe("le lancement d'une étape", () => {
     { hostId: "h1", path: "/a", isDefault: false },
     { hostId: "h2", path: "/a", isDefault: true },
   ]);
-  const at = (labelStep: "framing" | "triage" | "development", numbers = [1]) => (): ProjectReading => {
-    const reading = read("Le titre");
-    return reading.kind === "read" ? { ...reading, tickets: numbers.map((number) => ({ ...reading.tickets[0]!, number, labelStep })) } : reading;
-  };
+  const at = (...of: Parameters<typeof readTickets>) => () => readTickets(...of);
   const stepNames = (view: DashboardView) => everyWorkstream(view).map(({ stepName }) => stepName);
 
   it("crée un thread Claude Code dans le dépôt principal, qui ne reçoit que la commande, et compte aussitôt", async () => {
@@ -702,14 +709,15 @@ describe("le lancement d'une étape", () => {
     expect(spawned).toMatchObject([{ prompt: "/mattpocock-skills:to-spec 1, sans toucher au serveur" }]);
   });
 
-  it("ne mène qu'un développement à la fois par projet, même demandés ensemble, et dit pourquoi au second", async () => {
-    const { spawned, launch, change } = await load([un, project("b", "https://github.com/moi/deux")], { un: at("development", [1, 2]), deux: at("development") });
+  it("ne mène qu'un développement à la fois par projet, même demandés ensemble, et met le second en file", async () => {
+    const { spawned, launch, withdraw, change } = await load([un, project("b", "https://github.com/moi/deux")], { un: at("development", [1, 2]), deux: at("development") });
 
     const results = await Promise.all([launch("development", "a/1"), launch("development", "a/2"), launch("development", "b/1")]);
 
-    expect(results.map((result) => (result.kind === "refused" ? result.reason : result.kind))).toEqual(["launched", "développement de #1 en cours sur le projet", "launched"]);
+    expect(results.map(({ kind }) => kind)).toEqual(["launched", "queued", "launched"]);
     expect(spawned).toHaveLength(2);
 
+    await withdraw("a/2");
     // Arrêté, il n'empêche plus rien, et se relance dans un nouveau thread.
     const own = (spawned as { projectId: string }[]).findIndex(({ projectId }) => projectId === "a") + 1;
     await change("thread.failed", `lancé-${own}`, { status: "idle" });
@@ -721,7 +729,7 @@ describe("le lancement d'une étape", () => {
     const { spawned, launch } = await load([un], { un: at("development", [1, 2]) }, [thread("t", { status: "pending" })], { t: [human("/implement 1")] });
 
     expect(await launch("development", "a/1")).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
-    expect(await launch("development", "a/2")).toEqual({ kind: "refused", reason: "développement de #1 en cours sur le projet" });
+    expect(await launch("development", "a/2")).toEqual({ kind: "queued" });
     expect(spawned).toEqual([]);
   });
 
@@ -809,10 +817,328 @@ describe("le lancement d'une étape", () => {
   });
 });
 
+describe("la file", () => {
+  const un = project("a", "https://github.com/moi/un");
+  const deux = project("b", "https://github.com/moi/deux");
+  const ready = (numbers = [1, 2, 3], facts?: Record<number, object>) => readTickets("development", numbers, facts);
+  const prompts = (spawned: object[]) => (spawned as { prompt: string }[]).map(({ prompt }) => prompt.split("\n")[0]!.replace("/mattpocock-skills:", ""));
+  const queue = ({ launchQueues }: DashboardView) => launchQueues.flatMap(({ workstreams }) => workstreams.map(({ reference, queued }) => [queued?.rank, reference, queued?.reason]));
+  /** Un développement de #1 au travail, #2 puis #3 en file, et plus aucune page ouverte. */
+  const loadQueue = async () => {
+    const answers = { un: () => ready() };
+    const loaded = await load([un, deux], { un: () => answers.un(), deux: () => ready() });
+    expect(await loaded.launch("development", "a/1")).toMatchObject({ kind: "launched" });
+    expect(await loaded.launch("development", "a/2")).toEqual({ kind: "queued" });
+    expect(await loaded.launch("development", "a/3")).toEqual({ kind: "queued" });
+    loaded.calls.length = 0;
+    return { ...loaded, answers };
+  };
+  const fakeTimers = () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+  };
+
+  it("avance page fermée, à chaque arrêt, après avoir relu GitHub", async () => {
+    const { calls, spawned, change, getDashboard } = await loadQueue();
+    expect(queue(await getDashboard())).toEqual([[1, "#2", null], [2, "#3", null]]);
+    // Le second projet, que cette vue a fait lire.
+    await vi.waitFor(() => expect(calls.splice(0)).toHaveLength(1));
+
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 2"]));
+    expect(calls).toEqual(["readProject moi/un sur h1"]);
+    expect(queue(await getDashboard())).toEqual([[1, "#3", null]]);
+
+    await change("thread.idle", "lancé-2", { status: "idle" });
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 2", "implement 3"]));
+    expect(queue(await getDashboard())).toEqual([]);
+  });
+
+  it("avance aussi à l'arrêt d'un développement sans numéro, qui occupait la place", async () => {
+    const { spawned, launch, change } = await load([un], { un: () => ready() }, [thread("t", { status: "active" })], { t: [human("/implement ce plan")] });
+    expect(await launch("development", "a/1")).toEqual({ kind: "queued" });
+
+    await change("thread.idle", "t", { status: "idle" });
+
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1"]));
+  });
+
+  it("avance à toute lecture réussie du projet : un blocage levé fait partir le chantier", async () => {
+    const { answers, spawned, change, getDashboard } = await loadQueue();
+    const blocked = { blockers: [{ reference: "#9", url: "u9", open: true }] };
+    answers.un = () => ready([1, 2, 3], { 2: blocked, 3: blocked });
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.waitFor(async () => expect(queue(await getDashboard())).toEqual([[1, "#2", "il est bloqué par #9"], [2, "#3", "il est bloqué par #9"]]));
+
+    answers.un = () => ready([1, 2, 3], { 2: blocked });
+    later(31);
+    await getDashboard();
+
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 3"]));
+    expect(queue(await getDashboard())).toEqual([[1, "#2", "il est bloqué par #9"]]);
+  });
+
+  it("perd le chantier fini entre-temps, et fait partir le suivant", async () => {
+    const { answers, spawned, change, getDashboard } = await loadQueue();
+    answers.un = () => ready([1, 3]);
+
+    await change("thread.idle", "lancé-1", { status: "idle" });
+
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 3"]));
+    expect(queue(await getDashboard())).toEqual([]);
+  });
+
+  it("garde le rang du chantier que bb refuse, dit pourquoi, et réessaie à la lecture suivante", async () => {
+    const { spawned, spawning, change, getDashboard } = await loadQueue();
+    spawning.before = async () => {
+      throw new Error("machine éteinte");
+    };
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.waitFor(async () => expect(queue(await getDashboard())).toEqual([[1, "#2", "bb a refusé de créer le thread (machine éteinte)"], [2, "#3", null]]));
+    expect(spawned).toHaveLength(1);
+
+    spawning.before = async () => {};
+    later(31);
+    await getDashboard();
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 2"]));
+  });
+
+  it("garde tout quand le projet ne se lit pas, dit pourquoi, et repart quand il se relit", async () => {
+    const { answers, spawned, change, getDashboard } = await loadQueue();
+    answers.un = () => ({ kind: "failed", failure: "noAnswer" }) as never;
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    const reason = "son projet ne se lit pas : GitHub ne répond pas";
+    await vi.waitFor(async () => expect(queue(await getDashboard())).toEqual([[1, "#2", reason], [2, "#3", reason]]));
+    expect(spawned).toHaveLength(1);
+
+    answers.un = () => ready();
+    later(31);
+    await getDashboard();
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 2"]));
+  });
+
+  it("ne garde qu'une fois le chantier mis deux fois en file, et l'oublie quand l'humain l'en retire", async () => {
+    const { spawned, launch, withdraw, change, getDashboard, signals } = await loadQueue();
+    expect(await launch("development", "a/2")).toEqual({ kind: "queued" });
+    expect(queue(await getDashboard())).toEqual([[1, "#2", null], [2, "#3", null]]);
+    const before = signals();
+
+    await withdraw("a/2");
+
+    expect(signals()).toBeGreaterThan(before);
+    expect(queue(await getDashboard())).toEqual([[1, "#3", null]]);
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 3"]));
+  });
+
+  it("ne lance pas le chantier que l'humain retire pendant la relecture de GitHub", async () => {
+    const { answers, spawned, withdraw, change, getDashboard } = await loadQueue();
+    let answer!: (reading: ProjectReading) => void;
+    answers.un = () => new Promise<ProjectReading>((resolve) => (answer = resolve)) as never;
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.waitFor(() => expect(answer).toBeDefined());
+
+    await withdraw("a/2");
+    answer(ready());
+
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 3"]));
+    expect(queue(await getDashboard())).toEqual([]);
+  });
+
+  it("oublie le chantier que l'humain lance lui-même entre-temps, même si ce thread s'arrête en route", async () => {
+    const { threads, rows, change, getDashboard } = await loadQueue();
+    threads.push(thread("main", { status: "active" }));
+    rows.main = [human("/implement 2")];
+    await change("thread.active", "main");
+    await nothingMore();
+
+    await change("thread.idle", "main", { status: "idle" });
+    await nothingMore();
+
+    expect(queue(await getDashboard())).toEqual([[1, "#3", null]]);
+  });
+
+  it("ne laisse pas une nouvelle demande passer devant elle quand la place vient de se libérer", async () => {
+    const { threads, spawned, launch, withdraw } = await loadQueue();
+    await withdraw("a/3");
+    // Arrêté, mais bb ne l'a pas encore dit.
+    threads[0] = { ...threads[0]!, status: "idle" };
+
+    expect(await launch("development", "a/3")).toEqual({ kind: "queued" });
+
+    expect(prompts(spawned)).toEqual(["implement 1", "implement 2"]);
+  });
+
+  it("réessaie d'elle-même, page fermée, après une lecture ratée puis un refus de bb", async () => {
+    fakeTimers();
+    const { answers, spawned, spawning, change } = await loadQueue();
+    answers.un = () => ({ kind: "failed", failure: "noAnswer" }) as never;
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(spawned).toHaveLength(1);
+
+    answers.un = () => ready();
+    let refusals = 0;
+    spawning.before = async () => {
+      refusals++;
+      throw new Error("machine éteinte");
+    };
+    later(300);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(refusals).toBe(1);
+
+    spawning.before = async () => {};
+    later(300);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(prompts(spawned)).toEqual(["implement 1", "implement 2"]);
+  });
+
+  it("n'empêche rien dans un autre projet, et ne part pas à l'arrêt d'un thread d'ailleurs", async () => {
+    const { spawned, launch, change, getDashboard } = await loadQueue();
+    expect(await launch("development", "b/1")).toMatchObject({ kind: "launched" });
+
+    await change("thread.idle", "lancé-2", { status: "idle" });
+    await nothingMore();
+
+    expect(spawned).toHaveLength(2);
+    expect(queue(await getDashboard())).toHaveLength(2);
+  });
+
+  it("recalcule au départ la commande, que donne un thread arrêté depuis la mise en file", async () => {
+    const { threads, rows, spawned, summarizeAll, change } = await loadQueue();
+    threads.push(thread("revu", { status: "idle" }));
+    rows.revu = [human("/grill-with-docs 2"), agent("La suite :\n\n/mattpocock-skills:implement 2, sans toucher au serveur")];
+    await summarizeAll();
+
+    await change("thread.idle", "lancé-1", { status: "idle" });
+
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 2, sans toucher au serveur"]));
+  });
+
+  describe("quand une limite d'usage arrête le développement", () => {
+    const retry = () => makeQueueEntry({ threadId: "lancé-1", payload: { kind: "retry", attempt: 1, reason: "Rate limited", retryOfTurnRequestId: "req" } as never, sendAt: 9_000_000, state: "scheduled", waitingOn: { kind: "time" } as never });
+
+    it("ne fait rien partir, ni avant que bb ne programme sa relance, ni tant qu'elle attend", async () => {
+      fakeTimers();
+      const { harness, queue: messages, spawned, change, getDashboard } = await loadQueue();
+      await change("thread.failed", "lancé-1", { status: "error" });
+      later(31);
+      await getDashboard();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(spawned).toHaveLength(1);
+
+      messages.push(retry());
+      await harness.emitThreadEvent("message.queued", { entry: messages[0]! });
+      await vi.advanceTimersByTimeAsync(60_000);
+      later(31);
+      await getDashboard();
+      await nothingMore();
+      expect(spawned).toHaveLength(1);
+    });
+
+    it("fait partir le suivant, page fermée, si bb ne le relance pas, ou si l'humain annule sa relance", async () => {
+      fakeTimers();
+      const { harness, queue: messages, spawned, change } = await loadQueue();
+      await change("thread.failed", "lancé-1", { status: "error" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(prompts(spawned)).toEqual(["implement 1", "implement 2"]);
+
+      messages.push({ ...retry(), threadId: "lancé-2" });
+      await change("thread.failed", "lancé-2", { status: "error" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(spawned).toHaveLength(2);
+      const entry = messages.pop()!;
+      await harness.emitThreadEvent("message.cancelled", { entry });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(prompts(spawned)).toEqual(["implement 1", "implement 2", "implement 3"]);
+    });
+  });
+
+  describe("quand un enfant du développement s'arrête", () => {
+    /** Le message par lequel bb réveille, 2 secondes plus tard, un parent dont un enfant s'est arrêté. */
+    const wakeUp = () => makeQueueEntry({ threadId: "lancé-1", systemNotice: { kind: "child-completed", subject: null }, sendAt: 9_000_000, state: "scheduled", waitingOn: { kind: "time" } as never });
+    /** L'enfant de `lancé-1`, lui-même arrêté, s'arrête à son tour, et bb met en attente le réveil du parent ; GitHub est relu depuis. */
+    const loadWokenUp = async () => {
+      const loaded = await loadQueue();
+      loaded.threads.push(thread("enfant", { parentThreadId: "lancé-1", status: "active" }));
+      await loaded.change("thread.idle", "lancé-1", { status: "idle" });
+      await vi.waitFor(() => expect(loaded.calls).not.toEqual([]));
+      await nothingMore();
+      loaded.calls.length = 0;
+      loaded.queue.push(wakeUp());
+      await loaded.change("thread.idle", "enfant", { status: "idle" });
+      await vi.waitFor(() => expect(loaded.calls).not.toEqual([]));
+      await nothingMore();
+      expect(loaded.spawned).toHaveLength(1);
+      /** bb retire ce message un instant avant que le parent ne reprenne. */
+      const send = async () => {
+        await loaded.harness.emitThreadEvent("message.dispatched", { entry: loaded.queue.pop()! });
+        await nothingMore();
+      };
+      return { ...loaded, send };
+    };
+
+    it("ne fait rien partir tant que le parent, que bb va réveiller, n'a pas fini, même s'il ne reprend qu'après la lecture de GitHub", async () => {
+      const { send, spawned, change, getDashboard } = await loadWokenUp();
+      expect(everyWorkstream(await getDashboard()).map(({ detail }) => detail)).toContain("Le thread s'est arrêté, bb peut encore le relancer");
+
+      await send();
+      later(31);
+      await getDashboard();
+      await nothingMore();
+      expect(spawned).toHaveLength(1);
+
+      await change("thread.active", "lancé-1", { status: "active" });
+      await nothingMore();
+      expect(spawned).toHaveLength(1);
+
+      // Aussitôt, sans attendre la fin du délai qu'on lui laissait pour reprendre.
+      await change("thread.idle", "lancé-1", { status: "idle" });
+      await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 2"]));
+    });
+
+    it("fait partir le suivant, page fermée, si le parent ne reprend pas 10 secondes après l'envoi du message", async () => {
+      fakeTimers();
+      const { send, spawned } = await loadWokenUp();
+
+      await send();
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(spawned).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(prompts(spawned)).toEqual(["implement 1", "implement 2"]);
+    });
+  });
+
+  it("avance quand le développement en cours est archivé ou supprimé, sans que bb dise son arrêt", async () => {
+    const { harness, threads, spawned, change } = await loadQueue();
+    await change("thread.archived", "lancé-1", { archivedAt: 9 });
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 2"]));
+
+    const [deleted] = threads.splice(threads.findIndex(({ id }) => id === "lancé-2"), 1);
+    await harness.emitThreadEvent("thread.deleted", { thread: deleted! } as never);
+    await vi.waitFor(() => expect(prompts(spawned)).toEqual(["implement 1", "implement 2", "implement 3"]));
+  });
+
+  it("ne lance plus rien une fois le plugin arrêté", async () => {
+    const { harness, answers, spawned, change } = await loadQueue();
+    let answer!: (reading: ProjectReading) => void;
+    answers.un = () => new Promise<ProjectReading>((resolve) => (answer = resolve)) as never;
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.waitFor(() => expect(answer).toBeDefined());
+
+    await harness.dispose();
+    answer(ready());
+    await nothingMore();
+
+    expect(spawned).toHaveLength(1);
+  });
+});
+
 describe("la page d'un chantier", () => {
   const un = project("a", "https://github.com/moi/un");
   const batch = (): ProjectReading => {
-    const [ticket] = (read("Le lot") as Extract<ProjectReading, { kind: "read" }>).tickets;
+    const [ticket] = read("Le lot").tickets;
     return { kind: "read", tickets: [{ ...ticket!, kind: "batch", labelStep: "development", subTicketCount: 2 }], pullRequests: [] };
   };
   const closed = (...numbers: number[]): ClosedSubTicketsReading => ({ kind: "read", tickets: numbers.map((number) => ({ number, title: `Ticket ${number}`, url: "u", kind: null })) });

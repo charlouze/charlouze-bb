@@ -1,5 +1,5 @@
-// Ce que le lecteur des chantiers reçoit : les projets lus sur GitHub, les threads résumés et les demandes de lancement, dans les mots du
-// glossaire. Sans aucune règle : le lecteur, `framework.ts` et les adaptateurs partagent ces formes sans passer par lui.
+// Ce que le lecteur des chantiers reçoit, les projets lus sur GitHub, les threads résumés et les demandes de lancement, et ce que deviennent
+// ces demandes, dans les mots du glossaire. Sans aucune règle : le lecteur, `framework.ts` et les adaptateurs partagent ces formes sans passer par lui.
 import { z } from "zod";
 import { ghFailureSchema } from "../lib/gh-failure";
 import type { SittingExpectation } from "../sitting";
@@ -8,12 +8,29 @@ import type { SittingExpectation } from "../sitting";
 const stepSchema = z.enum(["triage", "clarification", "framing", "development", "review", "rework", "merge"]);
 export type Step = z.infer<typeof stepSchema>;
 
+const workstreamLaunchRequestSchema = z.object({ projectId: z.string().min(1), workstreamId: z.string().min(1), step: stepSchema }).strict();
+export type WorkstreamLaunchRequest = z.infer<typeof workstreamLaunchRequestSchema>;
 /** Ce que l'app demande de lancer : un chantier, et l'étape que l'humain y voyait ; ou le tri de tout un projet. */
-export const launchRequestSchema = z.union([
-  z.object({ projectId: z.string().min(1), workstreamId: z.string().min(1), step: stepSchema }).strict(),
-  z.object({ projectId: z.string().min(1), step: z.literal("triage") }).strict(),
-]);
+export const launchRequestSchema = z.union([workstreamLaunchRequestSchema, z.object({ projectId: z.string().min(1), step: z.literal("triage") }).strict()]);
 export type LaunchRequest = z.infer<typeof launchRequestSchema>;
+/** Ce que devient cette demande. */
+export const launchResultSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("launched"), threadId: z.string() }),
+  /** Aucun thread n'est créé encore : le chantier est dans la file de son projet. */
+  z.object({ kind: z.literal("queued") }),
+  /** Aucun thread n'est créé ; la raison est telle que l'humain la lit. */
+  z.object({ kind: z.literal("refused"), reason: z.string() }),
+]);
+export type LaunchResult = z.infer<typeof launchResultSchema>;
+/** Ce que l'app demande de retirer de la file. */
+export const withdrawalSchema = workstreamLaunchRequestSchema.omit({ step: true });
+export type Withdrawal = z.infer<typeof withdrawalSchema>;
+/** Un développement ou une reprise en file. */
+export interface QueuedLaunch {
+  request: WorkstreamLaunchRequest;
+  /** Pourquoi bb a refusé son dernier départ, tel que l'humain le lit, ou `null`. */
+  refusal: string | null;
+}
 
 const ticketSchema = z.object({
   number: z.number(),
@@ -126,6 +143,8 @@ export interface DashboardProject {
   closed: ClosedNumbers;
   /** Si un thread rattaché s'est arrêté depuis le début de sa dernière lecture réussie, qui ne dit peut-être pas ce qu'il vient de faire. */
   outdated: boolean;
+  /** Ce qui est dans sa file, dans l'ordre des lancements ; celui des départs, celui de la file, est une règle du lecteur. */
+  queuedLaunches: QueuedLaunch[];
 }
 
 /** Le numéro d'un ticket ou d'une pull request que cite ou crée un thread. */
@@ -168,7 +187,7 @@ export interface DashboardThread {
   usageLimitRetryAt: number | null;
   /** Si bb signale son échec. */
   failureReported: boolean;
-  /** Si bb doit encore le relancer seul, ou vient de signaler son échec sans avoir encore dit s'il le fera : il est trop tôt pour le dire échoué. */
+  /** Si bb doit encore le relancer seul, pour lui dire l'arrêt d'un enfant par exemple, ou vient de signaler son échec sans avoir encore dit s'il le fera : il est trop tôt pour le dire arrêté. */
   mayBeRetried: boolean;
   lastActiveAt: number;
   /** `null` tant qu'il n'est pas résumé, et pour un thread enfant, dont seul l'état compte. */

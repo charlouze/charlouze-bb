@@ -1,22 +1,24 @@
 // Le serveur du dashboard : il dit quels projets de bb lire, garde en mémoire la dernière lecture de chacun, et décide quand GitHub se
-// relit ; `threads.ts` suit les threads. Il ne tient aucune règle des chantiers, que le lecteur porte, lancements compris, et ne
+// relit, page fermée comprise ; `threads.ts` suit les threads, et `launch-queue.ts` tient les files. Lire un projet peut donc lancer
+// une étape que l'humain y a mise en file. Il ne tient aucune règle des chantiers, que le lecteur porte, lancements compris, et ne
 // stocke rien : un redémarrage relit tout.
 import type { BbPluginApi, PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
 import type { SittingExpectation } from "../sitting";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { RemoteReading, Repository } from "./host-contract";
-import type { ClosedNumbers, ClosedSubTickets, ClosedSubTicketsReading, DashboardProject, DashboardThread, LaunchRequest, NumbersReading, ProjectReading } from "./model";
+import { keepLaunchQueues, type UpToDateProject } from "./launch-queue";
+import type { ClosedNumbers, ClosedSubTickets, ClosedSubTicketsReading, DashboardProject, DashboardThread, NumbersReading, ProjectReading } from "./model";
 import {
   closedNumbersToRead,
   concernsProject,
   mainTicketsWithSubTickets,
   openNumbers,
   readDashboard,
-  readLaunch,
   readWorkstreamPage,
+  type AllowedLaunch,
 } from "./reader";
-import type { LaunchResult, workstreamsRpcContract } from "./rpc-contract";
+import type { workstreamsRpcContract } from "./rpc-contract";
 import { followThreads, type FollowedThreads, type TimelineRow } from "./threads";
 
 /** Une lecture plus récente sert à tous les écrans. */
@@ -77,24 +79,50 @@ export function serveWorkstreams(
   const readings = new Map<string, CachedProject>();
   /** Par projet et tickets principaux. */
   const closedSubTickets = new Map<string, CachedClosedSubTickets>();
-  const signal = () => bb.realtime.publish(DASHBOARD_CHANGED, {});
+  /** Le plugin arrêté, une lecture peut encore finir : bb refuse alors tout appel. */
+  let disposed = false;
+  const signal = () => {
+    if (!disposed) bb.realtime.publish(DASHBOARD_CHANGED, {});
+  };
   /** Cette lecture de GitHub ; si elle rejette, un échec sans raison connue, que `warning` annonce dans le journal. */
   const orUnknownFailure = <Reading>(reading: Promise<Reading>, warning: string) =>
     reading.catch((cause: unknown) => {
       bb.log.warn(`${warning} : ${errorMessage(cause)}`);
       return { kind: "failed" as const, failure: "unknown" as const };
     });
-  /** Par projet, la fin de son dernier lancement demandé. */
-  const launches = new Map<string, Promise<unknown>>();
+  const warnUnfinished = (cause: unknown) => {
+    if (!disposed) bb.log.warn(`Passage sur un projet interrompu : ${errorMessage(cause)}`);
+  };
   const { list: listThreads, allSummarized, threadLaunched, sittingChanged } = followThreads(bb, readTimeline, readSittingExpectation, {
-    onChange: signal,
-    // GitHub ne se relit qu'à la prochaine demande : page fermée, rien ne part.
+    onChange: () => {
+      signal();
+      void recheckLaunchQueues().catch(warnUnfinished);
+    },
     onStop: (threadId, threads) => {
       for (const [id, reading] of readings) if (concernsProject({ id, repositoryName: reading.repositoryName }, threadId, threads)) Object.assign(reading, { toReread: true, outdated: true });
+      void rereadAfterStop(threadId, threads).catch(warnUnfinished);
     },
   });
 
-  const read = async (current: CachedProject, projectName: string, repository: Repository, hostId: string) => {
+  /** Relit les projets que concerne ce thread, même jamais lus encore : un projet lu fait avancer sa file. */
+  const rereadAfterStop = async (threadId: string, threads: DashboardThread[]) => {
+    await Promise.all(
+      (await bb.sdk.projects.list()).map(async (known) => {
+        await refreshRemote(known);
+        const project = followProject(known);
+        if (project !== null && concernsProject(project.state(), threadId, threads)) void project.upToDate();
+      }),
+    );
+  };
+
+  /** Un thread a pu prendre un chantier en file, ou libérer la place sans que bb dise son arrêt : archivé, supprimé, ou que bb ne relancera pas. */
+  const recheckLaunchQueues = async () => {
+    if (![...readings.keys()].some((id) => launchQueues.of(id).length > 0)) return;
+    const [projects, threads] = await Promise.all([bb.sdk.projects.list(), listThreads()]);
+    for (const project of projects.flatMap((known) => followProject(known) ?? [])) launchQueues.threadsChanged(project.state(), threads);
+  };
+
+  const read = async (current: CachedProject, { id: projectId, name: projectName }: Pick<BbProject, "id" | "name">, repository: Repository, hostId: string) => {
     current.toReread = false;
     const reading = await orUnknownFailure(readProject(repository, hostId), `Projet ${projectName} illisible`);
     current.inProgress = null;
@@ -110,6 +138,8 @@ export function serveWorkstreams(
       current.closed.failure = null;
       current.askedNumbers.clear();
     }
+    // Après un échec aussi : rien ne part, mais la file saura réessayer.
+    void launchQueues.advance(projectId);
     signal();
   };
 
@@ -143,10 +173,10 @@ export function serveWorkstreams(
     const current = readings.get(id) ?? { repositoryName, lastReading: null, readAt: null, failure: null, inProgress: null, toReread: false, outdated: false, triedAt: -Infinity, closed: { found: [], inProgress: false, failure: null }, askedNumbers: new Set<number>() };
     readings.set(id, current);
     const refresh = async () => {
-      if (current.inProgress === null && (current.toReread || Date.now() - current.triedAt > FRESH_MS)) current.inProgress = read(current, name, repository, source.hostId);
+      if (current.inProgress === null && (current.toReread || Date.now() - current.triedAt > FRESH_MS)) current.inProgress = read(current, { id, name }, repository, source.hostId);
       await current.inProgress;
     };
-    const state = (): DashboardProject => ({ id, name, repositoryName, lastReading: current.lastReading, readAt: current.readAt, failure: current.failure, outdated: current.outdated, closed: current.closed });
+    const state = (): DashboardProject => ({ id, name, repositoryName, lastReading: current.lastReading, readAt: current.readAt, failure: current.failure, outdated: current.outdated, closed: current.closed, queuedLaunches: launchQueues.of(id) });
     /** Lit les numéros fermés que demande le lecteur, puis ceux auxquels ils mènent. */
     const readClosedNumbers = async (threads: DashboardThread[]) => {
       const { closed, askedNumbers } = current;
@@ -201,24 +231,29 @@ export function serveWorkstreams(
     return current;
   };
 
-  const launch = async (request: LaunchRequest): Promise<LaunchResult> => {
-    const { projectId } = request;
+  const readUpToDate = async (projectId: string): Promise<UpToDateProject | null> => {
     const project = await findProject(projectId);
-    if (project === null) return { kind: "refused", reason: "son projet n'est plus au dashboard" };
+    if (project === null) return null;
     // Les threads d'abord : l'un d'eux peut s'arrêter pendant ce temps, et rendre la lecture de GitHub dépassée.
     await allSummarized();
     await project.upToDate();
-    const threads = await listThreads();
-    const permission = readLaunch(project.state(), threads, request);
-    if (permission.kind === "refused") return permission;
-    const { message, threadTitle } = permission;
+    // Puis leur état, lu en dernier : à l'arrêt d'un enfant, bb a eu le temps de montrer qu'il va réveiller son parent.
+    let threads = await listThreads();
+    if (project.state().outdated) {
+      // Cette liste vient de montrer un arrêt.
+      await project.upToDate();
+      threads = await listThreads();
+    }
+    return { project: project.state(), threads, createThread: (launch) => createThread(projectId, project.hostId, launch) };
+  };
+  const createThread = async (projectId: string, hostId: string, { message, threadTitle }: AllowedLaunch): ReturnType<UpToDateProject["createThread"]> => {
     let threadId: string;
     try {
       const created = await bb.sdk.threads.spawn({
         projectId,
         ...LAUNCH_SETTINGS,
         // Le dépôt principal du projet, et non un worktree.
-        environment: { type: "host", hostId: project.hostId, workspace: { type: "unmanaged", path: null } },
+        environment: { type: "host", hostId, workspace: { type: "unmanaged", path: null } },
         title: threadTitle,
         prompt: message,
       });
@@ -231,6 +266,11 @@ export function serveWorkstreams(
     threadLaunched(threadId, message);
     return { kind: "launched", threadId };
   };
+  const launchQueues = keepLaunchQueues(readUpToDate, { onChange: signal, onError: warnUnfinished });
+  bb.onDispose(() => {
+    disposed = true;
+    launchQueues.dispose();
+  });
 
   const handlers: PluginRpcHandlers<typeof workstreamsRpcContract> = {
     // La vue part sans attendre GitHub : chaque lecture finie prévient l'app, qui la redemande.
@@ -252,12 +292,10 @@ export function serveWorkstreams(
       const state = project.state();
       return readWorkstreamPage(state, threads, number, followClosedSubTickets(project, mainTicketsWithSubTickets(state, number)), Date.now());
     },
-    // Un lancement à la fois par projet : le suivant voit le thread qu'a créé le précédent.
-    launchStep: (request) => {
-      const previous = launches.get(request.projectId) ?? Promise.resolve();
-      const next = previous.then(() => launch(request));
-      launches.set(request.projectId, next.catch(() => {}));
-      return next;
+    launchStep: launchQueues.request,
+    withdrawLaunch: async (withdrawal) => {
+      launchQueues.withdraw(withdrawal);
+      return null;
     },
   };
   return { handlers, sittingChanged };

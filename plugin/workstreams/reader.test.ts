@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ArrivalPlace } from "../sitting";
-import type { ClosedSubTickets, DashboardProject, DashboardThread, PullRequest, Step, ThreadEntry, Ticket, TicketOrPullRequest } from "./model";
-import { closedNumbersToRead, mainTicketsWithSubTickets, readDashboard as readDashboardAt, readLaunch, readWorkstreamPage, summarizeThread, type DashboardCard, type DashboardView, type Workstream } from "./reader";
+import type { ClosedSubTickets, DashboardProject, DashboardThread, PullRequest, QueuedLaunch, Step, ThreadEntry, Ticket, TicketOrPullRequest } from "./model";
+import { closedNumbersToRead, mainTicketsWithSubTickets, readDashboard as readDashboardAt, readLaunch, readLaunchQueue, readWorkstreamPage, summarizeThread, type DashboardCard, type DashboardView, type Workstream } from "./reader";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   number,
@@ -41,14 +41,18 @@ const project = (tickets: Ticket[], pullRequests: PullRequest[] = [], facts: Par
   failure: null,
   closed: { found: [], inProgress: false, failure: null },
   outdated: false,
+  queuedLaunches: [],
   ...facts,
 });
 const DAY = 24 * 3_600_000;
 const NOW = 100 * DAY;
 const readDashboard = (projects: DashboardProject[], threads: DashboardThread[]) => readDashboardAt(projects, threads, NOW);
 
-/** Tous les chantiers du dashboard : les commencés, sur téléphone, puis le Backlog. */
-const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...onlyWorkstreams([...awaitingHuman, ...withoutHuman]), ...backlog.flatMap(({ workstreams }) => workstreams)];
+/** Tous les chantiers du dashboard : les commencés, sur téléphone, puis le Backlog, puis ceux qui ne sont que dans une file. */
+const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog, launchQueues }: DashboardView) => {
+  const shown = [...onlyWorkstreams([...awaitingHuman, ...withoutHuman]), ...backlog.flatMap(({ workstreams }) => workstreams)];
+  return [...shown, ...launchQueues.flatMap(({ workstreams }) => workstreams).filter(({ id }) => !shown.some((known) => known.id === id))];
+};
 const onlyWorkstreams = (cards: DashboardCard[]) => cards.filter((card): card is Workstream => !("threadId" in card));
 const workstreams = (...projects: DashboardProject[]) => everyWorkstream(readDashboard(projects, []));
 const references = (cards: DashboardCard[]) => onlyWorkstreams(cards).map(({ reference }) => reference);
@@ -250,7 +254,9 @@ describe("les projets", () => {
   const EMPTY = {
     awaitingHuman: [],
     withoutHuman: [],
-    kanban: ["Cadrage", "Prêt", "Développement", "Revue", "Fusion"].map((name) => ({ name, cards: [] })),
+    kanban: ["Cadrage", "Prêt", "Développement", "Revue", "Fusion"].map((name) => ({ name, cards: [], ...(name === "Développement" && { withLaunchQueues: true }) })),
+    launchQueues: [],
+    onlyInQueueCount: 0,
     backlog: [],
     finishedWorkstreams: { workstreams: [], pending: false, unreadable: [] },
     projects: [],
@@ -504,7 +510,7 @@ describe("qui doit agir, et l'action", () => {
   });
 
   it("laisse à l'humain une étape que personne ne mène, à lancer ; un thread archivé ne la mène plus", () => {
-    const action = { label: "Cadrer", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/1", step: "framing" }, inactive: false } };
+    const action = { label: "Cadrer", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/1", step: "framing" } } };
 
     expect(cards(framing, grilling({ archived: true, working: true, ...series(3) }))).toEqual([{ reference: "#1", whoActs: "human", detail: null, action }]);
   });
@@ -542,25 +548,24 @@ describe("qui doit agir, et l'action", () => {
       ["un développement", "/implement 2", "Développement de #2 en cours sur le projet"],
       ["une reprise", "/rework-pr 9", "Reprise de #9 en cours sur le projet"],
       ["un développement sans numéro", "/implement ce plan", "Développement en cours sur le projet"],
-    ])("quand %s du projet travaille déjà", (_, command, detail) => {
+    ])("mais pas quand %s du projet travaille déjà : l'humain peut le mettre en file", (_, command, detail) => {
       const both = project([ticket(1), ticket(2)], [pullRequest(9, { closes: [2] }), pullRequest(10, { conflicting: true })]);
-      const waiting = cards(both, thread([human(command)], { working: true })).filter(({ whoActs }) => whoActs === "waiting");
+      const held = cards(both, thread([human(command)], { working: true })).filter(({ action }) => action?.label === "Mettre en file");
 
-      expect(waiting).toEqual([
-        { reference: "PR #10", whoActs: "waiting", detail, action: { label: "Reprendre", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/10", step: "rework" }, inactive: true } } },
-        { reference: "#1", whoActs: "waiting", detail, action: { label: "Développer", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/1", step: "development" }, inactive: true } } },
+      expect(held).toEqual([
+        { reference: "PR #10", whoActs: "human", detail, action: { label: "Mettre en file", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/10", step: "rework" } } } },
+        { reference: "#1", whoActs: "human", detail, action: { label: "Mettre en file", target: { kind: "launch", request: { projectId: "proj_1", workstreamId: "proj_1/1", step: "development" } } } },
       ]);
     });
 
-    it("n'est retenu ni par un thread arrêté, ni par un autre projet, ni pour une autre étape, ni quand son propre thread est arrêté", () => {
+    it("ne propose la file ni pour un thread arrêté, ni pour un autre projet, ni pour une autre étape", () => {
       const both = project([ticket(1), ticket(2)]);
-      const turnOfFirst = (project: DashboardProject, ...threads: DashboardThread[]) => cards(project, ...threads).find(({ reference }) => reference === "#1")!.whoActs;
+      const labelOfFirst = (project: DashboardProject, ...threads: DashboardThread[]) => cards(project, ...threads).find(({ reference }) => reference === "#1")!.action?.label;
 
-      expect(turnOfFirst(both, developing())).toBe("waiting");
-      expect(turnOfFirst(both, developing({ working: false }))).toBe("human");
-      expect(turnOfFirst(both, developing({ projectId: "proj_2" }))).toBe("human");
-      expect(turnOfFirst(project([ticket(1, { labelStep: "framing" }), ticket(2)]), developing())).toBe("human");
-      expect(turnOfFirst(both, developing(), thread([human("/implement 1")]))).toBe("human");
+      expect(labelOfFirst(both, developing())).toBe("Mettre en file");
+      expect(labelOfFirst(both, developing({ working: false }))).toBe("Développer");
+      expect(labelOfFirst(both, developing({ projectId: "proj_2" }))).toBe("Développer");
+      expect(labelOfFirst(project([ticket(1, { labelStep: "framing" }), ticket(2)]), developing())).toBe("Cadrer");
     });
   });
 });
@@ -574,10 +579,10 @@ describe("un thread qui attend une limite d'usage", () => {
   it("compte comme un thread qui travaille : il garde l'étape, ne se relance pas et occupe la place de développement", () => {
     const { "#1": own, "#2": other } = shown(usageLimited());
 
-    expect(own).toMatchObject({ stepName: "En développement", whoActs: "agent", detail: null, action: { label: "Ouvrir le thread" }, secondAction: null, usageLimitRetryAt: 5000 });
+    expect(own).toMatchObject({ stepName: "En développement", whoActs: "waiting", detail: null, action: { label: "Ouvrir le thread" }, secondAction: null, usageLimitRetryAt: 5000 });
     expect(readLaunch(both, [usageLimited()], request(1))).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
-    expect(other).toMatchObject({ whoActs: "waiting", detail: "Développement de #1 en cours sur le projet", usageLimitRetryAt: null });
-    expect(readLaunch(both, [usageLimited()], request(2))).toEqual({ kind: "refused", reason: "développement de #1 en cours sur le projet" });
+    expect(other).toMatchObject({ whoActs: "human", action: { label: "Mettre en file" }, detail: "Développement de #1 en cours sur le projet", usageLimitRetryAt: null });
+    expect(readLaunch(both, [usageLimited()], request(2))).toEqual({ kind: "mustQueue" });
   });
 
   it("donne l'heure de son enfant qui attend, la plus proche s'il y en a plusieurs, mais aucune tant que l'un d'eux travaille ou qu'il est archivé", () => {
@@ -725,7 +730,7 @@ describe("le lancement d'une étape", () => {
     ["une pull request en conflit", project([ticket(1), ticket(2)], [pullRequest(9, { conflicting: true, closes: [1, 2] })]), "rework", 1, "Reprendre", decidingAlone("/charlouze-skills:rework-pr 9"), "Reprise · #1, #2 Pull request 9"],
     ["une reprise restée en brouillon, sans ticket", project([], [pullRequest(9, { draft: true, lastReview: "changesRequested", discussion: unanswered })]), "rework", 9, "Relancer", decidingAlone("/charlouze-skills:rework-pr 9"), "Reprise · PR #9 Pull request 9"],
   ])("envoie la commande, seule sur sa ligne, et nomme le thread, pour %s", (_, project, step, number, label, message, threadTitle) => {
-    expect(actions(project)).toEqual([{ label, target: { kind: "launch", request: request(step, number), inactive: false } }]);
+    expect(actions(project)).toEqual([{ label, target: { kind: "launch", request: request(step, number) } }]);
     expect(readLaunch(project, [], request(step, number))).toEqual({ kind: "allowed", message, threadTitle });
   });
 
@@ -777,14 +782,14 @@ describe("le lancement d'une étape", () => {
     const offered = (project: DashboardProject, number: number, step: Step, ...threads: DashboardThread[]) => {
       const { action, secondAction } = placed(project, number, ...threads);
       const permission = readLaunch(project, threads, request(step, number));
-      return [action?.label, secondAction?.label, permission.kind === "allowed" ? permission.message.split("\n")[0] : permission.reason];
+      return [action?.label, secondAction?.label, permission.kind === "allowed" ? permission.message.split("\n")[0] : permission.kind === "refused" ? permission.reason : permission.kind];
     };
     const changeSpec = (number: number) => project([ticket(number, { kind: "changeSpec" })]);
 
     it("passe devant l'ouverture du thread : une change spec publiée se découpe, son thread de cadrage encore ouvert", () => {
       const framed = thread([human("/to-spec 159"), realMessage("thr_s7zrjtay5p")]);
 
-      expect(placed(changeSpec(159), 159, framed)).toMatchObject({ action: { label: "Découper", target: { kind: "launch", request: request("framing", 159), inactive: false } }, secondAction: opening() });
+      expect(placed(changeSpec(159), 159, framed)).toMatchObject({ action: { label: "Découper", target: { kind: "launch", request: request("framing", 159) } }, secondAction: opening() });
       expect(readLaunch(changeSpec(159), [framed], request("framing", 159))).toEqual({ kind: "allowed", message: decidingAlone("/mattpocock-skills:to-tickets 159"), threadTitle: "Cadrage · #159 Ticket 159" });
     });
 
@@ -872,7 +877,7 @@ describe("le lancement d'une étape", () => {
       expect(offered({ ...project([ticket(1, sliced), sub]), failure: "noAnswer" }, 1, "development", giving)).toEqual([undefined, undefined, expect.stringMatching(/^son projet ne se lit pas/)]);
       expect(offered(project([], [pullRequest(9, { draft: true })]), 9, "development", thread([human("/triage 9"), agent("/implement 9")]))).toEqual([undefined, undefined, "cette étape ne se lance pas d'ici"]);
       const other = thread([human("/implement 4")], { id: "autre", working: true });
-      expect(placed(project([ticket(1, sliced), sub, ticket(4)]), 1, giving, other)).toMatchObject({ whoActs: "waiting", action: { label: "Développer", target: { inactive: true } }, secondAction: opening() });
+      expect(placed(project([ticket(1, sliced), sub, ticket(4)]), 1, giving, other)).toMatchObject({ whoActs: "human", action: { label: "Mettre en file" }, secondAction: opening() });
     });
   });
 
@@ -883,12 +888,12 @@ describe("le lancement d'une étape", () => {
       const all = everyWorkstream(readDashboard([project], threads));
       return all.find(({ id }) => id === "proj_1/1") ?? all[0]!;
     };
-    const offeredLabels = ({ action, secondAction }: Workstream) => [action, secondAction].flatMap((offered) => (offered === null ? [] : [offered.target.kind === "launch" && offered.target.inactive ? `(${offered.label})` : offered.label]));
+    const offeredLabels = ({ action, secondAction }: Workstream) => [action, secondAction].flatMap((offered) => offered?.label ?? []);
 
     it("attend la fin de l'autre développement ou de l'autre reprise du projet", () => {
       const both = project([ticket(1), ticket(2)]);
 
-      expect(readLaunch(both, [developing], request("development"))).toEqual({ kind: "refused", reason: "développement de #2 en cours sur le projet" });
+      expect(readLaunch(both, [developing], request("development"))).toEqual({ kind: "mustQueue" });
       expect(readLaunch(both, [{ ...developing, working: false }], request("development"))).toMatchObject({ kind: "allowed" });
       expect(readLaunch(both, [{ ...developing, projectId: "proj_2" }], request("development"))).toMatchObject({ kind: "allowed" });
       expect(readLaunch(project([ticket(1), ticket(2)], [pullRequest(9, { draft: true, closes: [2] })]), [], request("development"))).toMatchObject({ kind: "allowed" });
@@ -933,9 +938,9 @@ describe("le lancement d'une étape", () => {
       ["un développement arrêté, sa pull request en brouillon", draft, [thread([human("/implement 1")])], ["Ouvrir le thread", "Relancer"], "Le thread s'est arrêté"],
       ["une reprise arrêtée, même sans ticket", conflicting, [thread([human("/rework-pr 9")])], ["Ouvrir le thread", "Relancer"], "Le thread s'est arrêté"],
       ["un brouillon dont le thread est archivé", draft, [thread([human("/implement 1")], { archived: true })], ["Relancer"], null],
-      ["un développement arrêté pendant un autre", ready, [thread([human("/implement 1")]), developing], ["Ouvrir le thread", "(Relancer)"], "Le thread s'est arrêté · développement de #2 en cours sur le projet"],
-      ["un brouillon sans thread pendant un autre développement", draft, [developing], ["(Relancer)"], "Développement de #2 en cours sur le projet"],
-      ["un ticket dont le tri pose une question, pendant un autre développement", ready, [thread([human("/triage 1")], { working: true, hasPendingInteraction: true }), developing], ["(Développer)"], "L'agent attend ta réponse · développement de #2 en cours sur le projet"],
+      ["un développement arrêté pendant un autre", ready, [thread([human("/implement 1")]), developing], ["Ouvrir le thread", "Mettre en file"], "Le thread s'est arrêté · développement de #2 en cours sur le projet"],
+      ["un brouillon sans thread pendant un autre développement", draft, [developing], ["Mettre en file"], "Développement de #2 en cours sur le projet"],
+      ["un ticket dont le tri pose une question, pendant un autre développement", ready, [thread([human("/triage 1")], { working: true, hasPendingInteraction: true }), developing], ["Mettre en file"], "L'agent attend ta réponse · développement de #2 en cours sur le projet"],
       ["un développement qui travaille", ready, [thread([human("/implement 1")], { working: true })], ["Ouvrir le thread"], null],
       ["un développement arrêté sur une série", ready, [thread([human("/implement 1")], series)], ["Répondre"], "Une série de 2 questions t'attend"],
       ["le développement d'une pull request sans ticket", draftWithoutTicket, [], [], null],
@@ -956,15 +961,172 @@ describe("le lancement d'une étape", () => {
 
       expect(readLaunch(ready, [own], request("development"))).toEqual({ kind: "allowed", message: decidingAlone("/mattpocock-skills:implement 1"), threadTitle: "Développement · #1 Ticket 1" });
       expect(readLaunch(ready, [{ ...own, working: true }], request("development"))).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
-      expect(readLaunch(ready, [own, developing], request("development"))).toEqual({ kind: "refused", reason: "développement de #2 en cours sur le projet" });
+      expect(readLaunch(ready, [own, developing], request("development"))).toEqual({ kind: "mustQueue" });
       expect(readLaunch(draftWithoutTicket, [], request("development", 9))).toEqual({ kind: "refused", reason: "cette étape ne se lance pas d'ici" });
+    });
+  });
+});
+
+describe("la file", () => {
+  const request = (number: number, step: "development" | "rework" = "development") => ({ projectId: "proj_1", workstreamId: `proj_1/${number}`, step });
+  const queued = (number: number, step?: "rework", refusal: string | null = null) => ({ request: request(number, step), refusal });
+  /** Trois tickets prêts et une pull request à reprendre, #9, avec cette file. */
+  const withQueue = (queuedLaunches: QueuedLaunch[], tickets = [ticket(1), ticket(2), ticket(3)], facts: Partial<DashboardProject> = {}) => project(tickets, [pullRequest(9, { conflicting: true })], { queuedLaunches, ...facts });
+  const developing = (facts: Partial<DashboardThread> = {}) => thread([human("/implement 1")], { id: "dev", working: true, ...facts });
+  const blockedBy3 = { blockers: [{ reference: "#3", url: "u3", open: true }] };
+  const series = { sittingExpectation: { currentSeries: { unansweredCount: 2 }, guidedReview: null } };
+  const rows = (project: DashboardProject, ...threads: DashboardThread[]) => readDashboard([project], threads).launchQueues.flatMap(({ workstreams }) => workstreams.map(({ queued, reference }) => [queued?.rank, reference, queued?.reason]));
+  /** Le chantier que lance la file, ou `null`. */
+  const next = (project: DashboardProject, ...threads: DashboardThread[]) => readLaunchQueue(project, threads).next?.request.workstreamId ?? null;
+  const leaving = (project: DashboardProject, ...threads: DashboardThread[]) => readLaunchQueue(project, threads).leaving.map(({ workstreamId }) => workstreamId);
+
+  it("fait passer les reprises avant les développements puis, entre elles comme entre eux, suit l'ordre des lancements", () => {
+    const queue = withQueue([queued(3), queued(2), queued(9, "rework")]);
+
+    expect(rows(queue, developing())).toEqual([[1, "PR #9", null], [2, "#3", null], [3, "#2", null]]);
+    expect(next(queue)).toBe("proj_1/9");
+    expect(readLaunchQueue(queue, []).next).toMatchObject({ launch: { kind: "allowed", message: expect.stringMatching(/^\/charlouze-skills:rework-pr 9\n/), threadTitle: "Reprise · PR #9 Pull request 9" } });
+  });
+
+  it("ne lance rien tant qu'un développement travaille, attend une limite d'usage, ou vient de s'arrêter et peut repartir seul", () => {
+    const queue = withQueue([queued(2)]);
+
+    expect(next(queue, developing())).toBeNull();
+    expect(next(queue, developing({ working: false, usageLimitRetryAt: 5000 }))).toBeNull();
+    expect(next(queue, developing({ working: false, mayBeRetried: true }))).toBeNull();
+    expect(next(queue, developing({ working: false }), thread([], { id: "enfant", parentId: "dev", summary: null, mayBeRetried: true }))).toBeNull();
+    expect(next(queue, developing({ working: false }))).toBe("proj_1/2");
+    expect(next(queue, developing({ projectId: "proj_2" }))).toBe("proj_1/2");
+  });
+
+  it("ne lance rien sur une lecture dépassée : la suivante dira ce que vient de faire le thread arrêté", () => {
+    expect(readLaunchQueue(withQueue([queued(1)], undefined, { outdated: true }), [])).toEqual({ leaving: [], next: null });
+  });
+
+  it("laisse un chantier bloqué à son rang, dit ce qui le bloque, et laisse partir le suivant", () => {
+    const queue = withQueue([queued(1), queued(2)], [ticket(1, blockedBy3), ticket(2), ticket(3)]);
+
+    expect(rows(queue)).toEqual([[1, "#1", "il est bloqué par #3"], [2, "#2", null]]);
+    expect(next(queue)).toBe("proj_1/2");
+    expect(leaving(queue)).toEqual([]);
+  });
+
+  it.each<[string, Ticket[], DashboardThread[]]>([
+    ["il est fini", [ticket(2)], []],
+    ["il a changé d'étape", [ticket(1, { labelStep: "framing" }), ticket(2)], []],
+    ["un thread s'occupe de son étape et travaille", [ticket(1), ticket(2)], [developing()]],
+    ["un thread s'en occupe et attend une limite d'usage", [ticket(1), ticket(2)], [developing({ working: false, usageLimitRetryAt: 5000 })]],
+  ])("perd un chantier quand %s", (_, tickets, threads) => {
+    const queue = withQueue([queued(1), queued(2)], tickets);
+
+    expect(leaving(queue, ...threads)).toEqual(["proj_1/1"]);
+    expect(rows(queue, ...threads)).toEqual([[1, "#2", null]]);
+  });
+
+  it("garde le chantier dont le thread de l'étape s'est arrêté, même sur une question", () => {
+    expect(leaving(withQueue([queued(1)]), developing({ working: false }))).toEqual([]);
+    expect(leaving(withQueue([queued(1)]), developing({ working: false, ...series }))).toEqual([]);
+  });
+
+  it("suit un chantier que sa pull request réunit à un autre, et ne le garde qu'une fois", () => {
+    const joined = { ...withQueue([queued(1), queued(2)]), lastReading: { kind: "read" as const, tickets: [ticket(1), ticket(2)], pullRequests: [pullRequest(8, { draft: true, closes: [1, 2] })] } };
+
+    expect(rows(joined)).toEqual([[1, "#1, #2", null]]);
+    expect(leaving(joined)).toEqual(["proj_1/2"]);
+    expect(next(joined)).toBe("proj_1/1");
+  });
+
+  it("garde tous les rangs et ne lance rien quand le projet ne se lit pas, et dit pourquoi", () => {
+    const queue = withQueue([queued(1), queued(2)], undefined, { failure: "noAnswer" });
+
+    expect(rows(queue)).toEqual([1, 2].map((number) => [number, `#${number}`, "son projet ne se lit pas : GitHub ne répond pas"]));
+    expect(readLaunchQueue(queue, [])).toEqual({ leaving: [], next: null });
+  });
+
+  it("dit pourquoi bb a refusé le premier, sans rien changer aux rangs", () => {
+    const queue = withQueue([queued(1, undefined, "bb a refusé de créer le thread (machine éteinte)"), queued(2)]);
+
+    expect(rows(queue)).toEqual([[1, "#1", "bb a refusé de créer le thread (machine éteinte)"], [2, "#2", null]]);
+    expect(next(queue)).toBe("proj_1/1");
+  });
+
+  it("propose d'y mettre un chantier tant qu'un développement du projet travaille, puis de l'en retirer", () => {
+    const actions = (project: DashboardProject, ...threads: DashboardThread[]) => {
+      const { action, secondAction, queued } = everyWorkstream(readDashboard([project], threads)).find(({ id }) => id === "proj_1/2")!;
+      return { action, secondAction, queued };
+    };
+    const withdraw = { label: "Retirer", target: { kind: "withdraw", withdrawal: { projectId: "proj_1", workstreamId: "proj_1/2" } } };
+
+    expect(actions(withQueue([]), developing())).toEqual({ action: { label: "Mettre en file", target: { kind: "launch", request: request(2) } }, secondAction: null, queued: null });
+    expect(actions(withQueue([queued(2)]), developing())).toEqual({ action: withdraw, secondAction: null, queued: { rank: 1, reason: null, action: withdraw } });
+    // Arrêté ou bloqué, il se retire aussi.
+    expect(actions(withQueue([queued(2)]), developing(), thread([human("/implement 2")]))).toMatchObject({ action: { label: "Ouvrir le thread" }, secondAction: withdraw });
+    expect(actions(withQueue([queued(2)], [ticket(2, blockedBy3), ticket(3)]))).toMatchObject({ action: withdraw });
+    expect(actions(withQueue([queued(2)], undefined, { failure: "noAnswer" }))).toMatchObject({ action: withdraw });
+  });
+
+  it("reçoit un lancement tant qu'un développement travaille ou peut repartir seul, ou qu'un autre chantier de la file est prêt à partir, mais pas celui d'un chantier bloqué", () => {
+    expect(readLaunch(withQueue([]), [developing()], request(2))).toEqual({ kind: "mustQueue" });
+    expect(readLaunch(withQueue([]), [developing({ working: false, mayBeRetried: true })], request(2))).toEqual({ kind: "mustQueue" });
+    expect(readLaunch(withQueue([queued(3)]), [], request(2))).toEqual({ kind: "mustQueue" });
+    expect(readLaunch(withQueue([queued(3)], [ticket(2), ticket(3, { blockers: [{ reference: "#4", url: "u4", open: true }] })]), [], request(2))).toMatchObject({ kind: "allowed" });
+    expect(readLaunch(withQueue([], [ticket(1), ticket(2, blockedBy3)]), [developing()], request(2))).toEqual({ kind: "refused", reason: "il est bloqué par #3" });
+  });
+
+  it("n'empêche rien dans un autre projet", () => {
+    const other = project([ticket(2)], [], { id: "proj_2", repositoryName: "moi/autre" });
+
+    expect(readLaunch(other, [developing()], { ...request(2), projectId: "proj_2", workstreamId: "proj_2/2" })).toMatchObject({ kind: "allowed" });
+    expect(readDashboard([withQueue([queued(2)]), other], [developing()]).launchQueues.map(({ projectId }) => projectId)).toEqual(["proj_1"]);
+  });
+
+  it("montre ses chantiers à part des cartes de l'accueil, sauf s'ils attendent l'humain, et les laisse au Backlog", () => {
+    const batch = { kind: "changeSpec" as const, subTicketCount: 1 };
+    const tickets = [ticket(1), ticket(2, batch), ticket(4, { parent: 2 }), ticket(3)];
+    const queue = withQueue([queued(2), queued(3)], tickets);
+    const view = readDashboard([queue], [developing()]);
+
+    expect(references(view.awaitingHuman)).toEqual(["PR #9"]);
+    expect(references(view.withoutHuman)).toEqual(["#1"]);
+    expect(view.kanban.map(({ name, cards, withLaunchQueues }) => [name, references(cards), withLaunchQueues])).toEqual([
+      ["Cadrage", [], undefined],
+      ["Prêt", [], undefined],
+      ["Développement", ["#1"], true],
+      ["Revue", ["PR #9"], undefined],
+      ["Fusion", [], undefined],
+    ]);
+    expect(view.onlyInQueueCount).toBe(2);
+    expect(view.backlog.map(({ workstreams }) => references(workstreams))).toEqual([["#3"]]);
+
+    const asking = thread([human("/triage 2")], { id: "tri", working: true, hasPendingInteraction: true });
+    const awaiting = readDashboard([queue], [developing(), asking]);
+    expect(references(awaiting.awaitingHuman)).toEqual(["PR #9", "#2"]);
+    expect(awaiting.launchQueues[0]!.workstreams).toHaveLength(2);
+    expect(awaiting.onlyInQueueCount).toBe(1);
+  });
+
+  describe("met ses chantiers en attente", () => {
+    const turn = (project: DashboardProject, ...threads: DashboardThread[]) => everyWorkstream(readDashboard([project], threads)).find(({ id }) => id === "proj_1/2")!.whoActs;
+    const own = (facts: Partial<DashboardThread> = {}) => thread([human("/implement 2")], { id: "own", ...facts });
+
+    it("mais pas celui qu'un développement empêche seulement de partir : c'est à l'humain de l'y mettre", () => {
+      expect(turn(withQueue([queued(2)]), developing())).toBe("waiting");
+      expect(turn(withQueue([]), developing())).toBe("human");
+      expect(turn(withQueue([queued(2)]), developing(), own())).toBe("waiting");
+    });
+
+    it("sauf si l'un de leurs threads attend une réponse", () => {
+      expect(turn(withQueue([queued(2)]), developing(), own(series))).toBe("human");
+      expect(turn(withQueue([queued(2)]), developing(), thread([human("/triage 2")], { id: "tri", working: true, hasPendingInteraction: true }))).toBe("human");
+      // Ni l'étape, ni au travail : sa réponse n'y change rien.
+      expect(turn(withQueue([queued(2)]), developing(), thread([human("/triage 2")], { id: "tri", ...series }))).toBe("waiting");
     });
   });
 });
 
 describe("le tri d'un projet", () => {
   const request = { projectId: "proj_1", step: "triage" as const };
-  const launch = (label: string) => ({ label, target: { kind: "launch", request, inactive: false } });
+  const launch = (label: string) => ({ label, target: { kind: "launch", request } });
   const toTriage = (...numbers: number[]) => project(numbers.map((number) => ticket(number, { labelStep: "triage" })));
   const projectTriages = (projects: DashboardProject[], ...threads: DashboardThread[]) => readDashboard(projects, threads).backlog.find(({ name }) => name === "À trier")?.projectTriages;
   const working = { working: true };
@@ -982,7 +1144,7 @@ describe("le tri d'un projet", () => {
         working: false,
         usageLimitRetryAt: null,
         whoActs: "human",
-        action: { label: "Trier", target: { kind: "launch", request: { ...request, projectId: "proj_2" }, inactive: false } },
+        action: { label: "Trier", target: { kind: "launch", request: { ...request, projectId: "proj_2" } } },
       },
       {
         projectId: "proj_1",
@@ -1117,11 +1279,11 @@ describe("l'accueil et le Backlog", () => {
   });
 
   it("met à part sur téléphone ce qui avance sans lui ou patiente", () => {
-    const { awaitingHuman, withoutHuman } = view(everyStep, alreadyFramed, thread([human("/implement 10")], { id: "dev", ...working }));
+    const reviewing = thread([human("/guided-review 11")], { id: "revue", usageLimitRetryAt: 5000 });
+    const { awaitingHuman, withoutHuman } = view(everyStep, alreadyFramed, reviewing, thread([human("/implement 10")], { id: "dev", ...working }));
 
-    // #4 et PR #12 patientent : un développement travaille déjà sur le projet.
-    expect(references(withoutHuman)).toEqual(["PR #12", "PR #10", "#4"]);
-    expect(references(awaitingHuman)).toEqual(["PR #13", "PR #11", "#1", "#3"]);
+    expect(references(withoutHuman)).toEqual(["PR #11", "PR #10"]);
+    expect(references(awaitingHuman)).toEqual(["PR #13", "PR #12", "#4", "#1", "#3"]);
   });
 
   it("range sur bureau tous les chantiers commencés, les reprises avec les revues, ceux à préciser avec les cadrages", () => {
@@ -1131,7 +1293,7 @@ describe("l'accueil et le Backlog", () => {
       Cadrage: ["#1", "#3"],
       Prêt: ["#4"],
       Développement: ["PR #10"],
-      Revue: ["PR #11", "PR #12"],
+      Revue: ["PR #12", "PR #11"],
       Fusion: ["PR #13"],
     });
   });
@@ -1203,7 +1365,7 @@ describe("un thread sans chantier commencé", () => {
   });
 
   it("se montre aussi tant qu'il attend une limite d'usage, avec l'heure où bb le relancera", () => {
-    expect(readDashboard([project([])], [framing({ usageLimitRetryAt: 5000 })]).withoutHuman).toMatchObject([{ threadId: "thr_1", whoActs: "agent", usageLimitRetryAt: 5000 }]);
+    expect(readDashboard([project([])], [framing({ usageLimitRetryAt: 5000 })]).withoutHuman).toMatchObject([{ threadId: "thr_1", whoActs: "waiting", usageLimitRetryAt: 5000 }]);
   });
 
   it("est à l'humain quand il attend sa réponse, et l'action l'y mène, même arrêté", () => {

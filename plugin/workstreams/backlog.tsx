@@ -5,7 +5,7 @@ import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { counted } from "@/lib/counted";
-import { ActionButton, Empty, FoldButton, GithubButton, Counted, HoldingTickets, RowFrame, TicketLinks, UsageLimit, WHO_ACTS, WorkstreamTitle } from "./card";
+import { ActionButton, Empty, FoldButton, GithubButton, Counted, HoldingTickets, LaunchQueueRank, RowFrame, TicketLinks, UsageLimit, WHO_ACTS, WorkstreamTitle } from "./card";
 import { HeaderButtons, type ReadAddress } from "./navigation";
 import type { DashboardView, ProjectTriage, Workstream } from "./reader";
 
@@ -104,6 +104,7 @@ function BacklogRow({ workstream }: { workstream: Workstream }) {
     >
       <p className="text-muted-foreground">{detail === null ? reference : `${reference} · ${detail}`}</p>
       <UsageLimit retryAt={usageLimitRetryAt} />
+      <LaunchQueueRank workstream={workstream} />
       <HoldingTickets workstream={workstream} />
     </RowFrame>
   );

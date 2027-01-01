@@ -64,7 +64,7 @@ Un thread s'occupe de l'étape d'un chantier s'il lui est rattaché, s'il n'est 
 
 ## Qui doit agir
 
-C'est à l'humain d'agir si un thread qui s'occupe de l'étape du chantier attend une réponse de sa part, même si un autre thread travaille. Sinon, c'est à l'agent d'agir si un thread du chantier travaille et n'attend pas de réponse de l'humain. Sauf si un thread qui s'occupe de son étape, ou qui travaille, attend une réponse de l'humain, le chantier est en attente s'il est bloqué, ou si aucun thread ne s'occupe de son étape et qu'un autre développement du projet empêche de la lancer. Dans tous les autres cas, c'est à l'humain d'agir.
+C'est à l'humain d'agir si un thread qui s'occupe de l'étape du chantier attend une réponse de sa part, même si un autre thread travaille. Sinon, c'est à l'agent d'agir si un thread du chantier travaille et n'attend ni réponse de l'humain ni limite d'usage. Sauf si un thread qui s'occupe de son étape, ou qui travaille, attend une réponse de l'humain, le chantier est en attente s'il est en file, s'il est bloqué, ou si l'un de ses threads attend une limite d'usage. Dans tous les autres cas, c'est à l'humain d'agir.
 
 Un thread attend une réponse de l'humain s'il a une série en cours, une revue guidée dont la review n'est pas postée, ou une question que l'agent a posée avec l'outil de bb. D'un thread enfant, seule une question posée avec l'outil de bb compte. Une série en cours ne compte plus une fois le grilling signalé comme fini, ni une revue guidée une fois sa pull request fermée.
 
@@ -102,7 +102,7 @@ Un projet n'a qu'un tri sans numéro à la fois. Tant qu'il travaille, le dashbo
 
 Le thread lancé utilise Claude Code et travaille dans le dépôt principal du projet. Son nom donne l'étape, puis le numéro et le titre du chantier.
 
-Un projet n'a qu'un développement ou une reprise à la fois. Tant qu'un thread y travaille, le dashboard ne peut pas en lancer un autre et dit pourquoi. Un thread arrêté ou une pull request en brouillon n'empêche rien.
+Un projet n'a qu'un développement ou une reprise à la fois. Tant qu'un thread y travaille ou que bb peut encore le relancer, lancer un autre développement ou une autre reprise met le chantier en file. Un thread arrêté ou une pull request en brouillon n'empêche rien.
 
 L'humain peut relancer une étape si le thread qui s'en occupe s'est arrêté sans attendre de réponse de sa part, ou si la pull request est en brouillon et n'a pas de thread. Cela crée un nouveau thread. Le développement d'une pull request sans ticket ne peut pas être relancé.
 
@@ -111,6 +111,18 @@ Un chantier bloqué ne peut pas être lancé. Une change spec ou un lot dont tou
 Lancer une étape n'archive et ne modifie aucun autre thread. Si l'humain appuie deux fois, un seul thread est créé.
 
 Si le chantier a changé d'étape entre-temps, ou si bb refuse le lancement, aucun thread n'est créé et le dashboard dit pourquoi.
+
+## File
+
+Chaque projet a sa file. Les reprises y passent avant les développements et, entre elles comme entre eux, dans l'ordre où l'humain les a lancés.
+
+Quand plus aucun développement ni aucune reprise ne travaille sur le projet, et que bb ne peut plus en relancer, le premier chantier de la file part, même si le dashboard n'est pas affiché. Un chantier bloqué garde son rang et laisse passer les suivants.
+
+Le dashboard montre le rang de chaque chantier en file, et l'humain peut l'en retirer. Un chantier sort aussi de la file s'il est fini, s'il change d'étape, ou si un thread s'occupe déjà de son étape et travaille.
+
+Si le projet ne se lit pas sur GitHub ou si bb refuse le lancement, le chantier garde son rang et le dashboard dit pourquoi il ne part pas.
+
+Un redémarrage de bb vide les files.
 
 ## Dashboard
 
