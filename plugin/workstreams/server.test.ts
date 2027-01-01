@@ -581,6 +581,19 @@ describe("le lancement d'une étape", () => {
     expect(spawned).toHaveLength(1);
   });
 
+  it("envoie la commande que donne un thread arrêté, avec ses arguments, une seule fois pour deux demandes simultanées", async () => {
+    const rows = { t: [human("/grill-with-docs 1"), agent("La suite :\n\n```text\n/mattpocock-skills:to-spec 1, sans toucher au serveur\n```")] };
+    const { spawned, launch, settled, summarizeAll } = await load([un], { un: at("framing") }, [thread("t", { status: "idle" })], rows);
+    await summarizeAll();
+    expect(everyWorkstream(await settled())).toMatchObject([{ action: { label: "Écrire" }, secondAction: { target: { threadId: "t" } } }]);
+
+    expect(await Promise.all([launch("framing"), launch("framing")])).toEqual([
+      { kind: "launched", threadId: "lancé-1" },
+      { kind: "refused", reason: "un thread s'occupe déjà de cette étape" },
+    ]);
+    expect(spawned).toMatchObject([{ prompt: "/mattpocock-skills:to-spec 1, sans toucher au serveur" }]);
+  });
+
   it("ne mène qu'un développement à la fois par projet, même demandés ensemble, et dit pourquoi au second", async () => {
     const { spawned, launch, change } = await load([un, project("b", "https://github.com/moi/deux")], { un: at("development", [1, 2]), deux: at("development") });
 
@@ -623,7 +636,7 @@ describe("le lancement d'une étape", () => {
   });
 
   it("voit un thread que le démarrage n'a pas encore résumé", async () => {
-    const { spawned, launch } = await load([un], { un: at("framing") }, [thread("t")], { t: [human("/grill-with-docs 1")] });
+    const { spawned, launch } = await load([un], { un: at("framing") }, [thread("t", { status: "active" })], { t: [human("/grill-with-docs 1")] });
 
     expect(await launch("framing")).toMatchObject({ kind: "refused" });
     expect(spawned).toEqual([]);

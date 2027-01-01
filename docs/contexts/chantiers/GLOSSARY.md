@@ -38,6 +38,10 @@ Les chantiers ouverts pas encore commencés.
 _Avoid_: file
 _Code_: `backlog`, « Backlog » dans l'interface
 
+**Commande suivante** :
+La commande de l'étape du chantier que donne le dernier message d'un thread arrêté.
+_Code_: `nextCommand`
+
 ## Borrowed
 
 **Série en cours** (appartient à [Séances](../seances/GLOSSARY.md)) :

@@ -4,8 +4,8 @@
 import { counted } from "../lib/counted";
 import type { ArrivalPlace } from "../sitting";
 import { PROJECT_FAILURES } from "./failures";
-import { LAUNCHED_COMMANDS, launchMessage, readCreations, readStepCommand } from "./framework";
-import type { ClosedSubTickets, DashboardProject, DashboardThread, LaunchRequest, ProjectFailure, PullRequest, Step, ThreadEntry, ThreadSummary, Ticket } from "./model";
+import { LAUNCHED_COMMANDS, launchLabel, launchMessage, readCreations, readGivenCommand, readStepCommand } from "./framework";
+import type { ClosedSubTickets, DashboardProject, DashboardThread, GithubNumber, LaunchRequest, ProjectFailure, PullRequest, Step, ThreadEntry, ThreadSummary, Ticket } from "./model";
 
 /** Ce qui part dans le thread à créer, et son nom ; ou pourquoi rien ne part, tel que l'humain le lit. */
 export type LaunchPermission = { kind: "allowed"; message: string; threadTitle: string } | { kind: "refused"; reason: string };
@@ -42,8 +42,8 @@ export interface Workstream {
   usageLimitRetryAt: number | null;
   /** `null` quand son étape ne se lance pas d'ici ; un lancement que retient un autre développement reste, inactif. */
   action: Action | null;
-  /** De quoi relancer, à côté de l'action, l'étape dont le thread s'est arrêté ; `null` si elle ne se relance pas. */
-  relaunch: Action | null;
+  /** À côté de l'action, quand un thread s'est arrêté : de quoi relancer l'étape ou, si l'action lance la commande suivante, ouvrir ce thread. `null` sinon. */
+  secondAction: Action | null;
   /** Le nom de son étape. */
   stepName: string;
   /** Sa pull request, sinon son ticket. */
@@ -304,6 +304,8 @@ interface PlacedThreadWithoutStartedWorkstream extends ThreadWithoutStartedWorks
 /** Un chantier, et ce qui dit où le ranger dans chaque vue. */
 interface PlacedWorkstream extends Workstream, Placement {
   launchPermission: LaunchPermission;
+  /** Si le thread qui s'occupe de son étape s'est arrêté sans rien attendre de l'humain. */
+  stopped: boolean;
   started: boolean;
   /** L'ouverture de son ticket ; sans ticket, il est commencé, et elle ne sert pas. */
   openedAt: number;
@@ -321,7 +323,7 @@ interface WorkstreamContents {
   reason: string | null;
 }
 
-const toWorkstream = ({ step, launchPermission, underway, started, openedAt, lastMovedAt, contents, ...workstream }: PlacedWorkstream): Workstream => workstream;
+const toWorkstream = ({ step, launchPermission, stopped, underway, started, openedAt, lastMovedAt, contents, ...workstream }: PlacedWorkstream): Workstream => workstream;
 const toThreadWithoutStartedWorkstream = ({ step, underway, lastMovedAt, ...thread }: PlacedThreadWithoutStartedWorkstream): ThreadWithoutStartedWorkstream => thread;
 const toCard = (placed: PlacedCard): DashboardCard => ("threadId" in placed ? toThreadWithoutStartedWorkstream(placed) : toWorkstream(placed));
 /** L'humain, puis l'agent, puis l'attente ; à égalité, celui qui n'a pas bougé depuis le plus longtemps. */
@@ -376,11 +378,11 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
     const blockedBy = step === "development" && !pullRequest ? mainTicket!.blockers.filter(({ open }) => open).map(({ reference, url }) => ({ reference, url })) : [];
     const awaitingAnswer = subTickets.filter(awaitsAnswer);
     const subTicketsClosed = LAUNCHED_FROM_TICKET.includes(step) && mainTickets.length > 0 && mainTickets.every((ticket) => hasOnlyClosedSubTickets(ticket, tickets));
-    const stopped = attending !== null && !attending.working && expectationOf(attending) === null;
-    // Une étape dont un thread s'occupe ne se lance pas ; mais un développement ou une reprise arrêtés se relancent.
-    const occupied = attending !== null && !(stopped && EXCLUSIVE_STEPS.includes(step));
-    const obstacle = obstacleOf(occupied, subTicketsClosed, blockedBy);
-    const launch = obstacle === null ? launchOf(step, mainTickets, pullRequest, stopped) : null;
+    const stopped = attending !== null && hasStopped(attending);
+    // Une étape dont un thread s'occupe ne se lance pas ; arrêtée, elle se relance.
+    const obstacle = obstacleOf(attending !== null && !stopped, subTicketsClosed, blockedBy);
+    const nextCommand = nextCommandOf(project, step, numbers, attending === null ? threads : [attending]);
+    const launch = obstacle === null ? launchOf(step, mainTickets, pullRequest, stopped, nextCommand?.command ?? null) : null;
     const subject = mainTickets.length === 1 ? mainTicket! : pullRequest!;
     const workstreamId = `${id}/${(mainTicket ?? pullRequest!).number}`;
     const reference = mainTicket ? mainTickets.map(({ number }) => `#${number}`).join(", ") : `PR #${pullRequest!.number}`;
@@ -399,6 +401,7 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
       subTicketsClosed ? SUB_TICKETS_CLOSED : null,
       otherWork,
     );
+    const launchesNextCommand = nextCommand !== null && launchAction !== null;
     return {
       id: workstreamId,
       projectId: id,
@@ -409,11 +412,12 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
       detail: joinDetails(reason, mainTickets.length === 1 ? kindDetail(mainTicket!) : null),
       usageLimitRetryAt: earliestRetryAt(threads),
       action:
-        actionOf(step, attending, pullRequest, [...mainTickets, ...subTickets].find(awaitsAnswer)) ??
+        (launchesNextCommand ? launchAction : actionOf(step, attending, pullRequest, [...mainTickets, ...subTickets].find(awaitsAnswer))) ??
         (subTicketsClosed ? { label: "Voir le ticket", target: { kind: "github", url: mainTicket!.url } } : launchAction),
-      relaunch: attending === null ? null : launchAction,
+      secondAction: launchesNextCommand ? openingOf(nextCommand.thread) : attending === null ? null : launchAction,
       step,
       launchPermission,
+      stopped,
       underway,
       started:
         step !== "triage" &&
@@ -429,7 +433,11 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
   });
   // Un chantier à trier que personne ne trie à part l'est avec tous ceux du projet.
   const { action } = readProjectTriage(project, topThreads, workstreams);
-  return workstreams.map((workstream) => (workstream.step === "triage" && workstream.action === null ? { ...workstream, action } : workstream));
+  return workstreams.map((workstream) => {
+    if (workstream.step !== "triage") return workstream;
+    if (workstream.action === null) return { ...workstream, action };
+    return workstream.stopped && workstream.secondAction === null && action?.target.kind === "launch" ? { ...workstream, secondAction: action } : workstream;
+  });
 }
 
 /** Les threads de ces projets qui ont reçu une commande d'étape et n'ont aucun de ces chantiers, tant qu'ils travaillent ou attendent l'humain. */
@@ -568,7 +576,7 @@ function triagesProject({ id }: Pick<DashboardProject, "id">, { projectId, summa
 }
 
 /** Les numéros des tickets et des pull requests de ce projet auxquels ce thread est rattaché. */
-function attachedNumbers({ id, repositoryName }: Pick<DashboardProject, "id" | "repositoryName">, { projectId, summary }: DashboardThread): number[] {
+function attachedNumbers(project: Pick<DashboardProject, "id" | "repositoryName">, { projectId, summary }: DashboardThread): number[] {
   if (summary === null) return [];
   const { commands, created } = summary;
   const cited = commands.flatMap((command) => command.cited);
@@ -576,10 +584,14 @@ function attachedNumbers({ id, repositoryName }: Pick<DashboardProject, "id" | "
   const besidesTriage = commands.filter(({ step }) => step !== "triage");
   const citedLater = besidesTriage.flatMap((command) => command.citedLater ?? []);
   const followsCreated = cited.length === 0 && besidesTriage.length > 0;
-  return [...cited, ...citedLater, ...(followsCreated ? created : [])]
-    .filter((known) => (known.repositoryName === null ? projectId === id : known.repositoryName.toLowerCase() === repositoryName.toLowerCase()))
-    .map(({ number }) => number);
+  return ownNumbers(project, projectId, [...cited, ...citedLater, ...(followsCreated ? created : [])]);
 }
+
+/** Parmi ce que cite ou crée un thread du projet `threadProjectId`, les numéros des tickets et des pull requests de ce projet-ci. */
+const ownNumbers = ({ id, repositoryName }: Pick<DashboardProject, "id" | "repositoryName">, threadProjectId: string, githubNumbers: GithubNumber[]) =>
+  githubNumbers
+    .filter((known) => (known.repositoryName === null ? threadProjectId === id : known.repositoryName.toLowerCase() === repositoryName.toLowerCase()))
+    .map(({ number }) => number);
 
 /** Parmi les numéros auxquels ce thread est rattaché, ceux qu'il a cadrés : ceux que citent ses commandes de cadrage et, si aucune ne cite rien au début, ceux qu'il a créés. */
 function framedNumbers(project: DashboardProject, thread: DashboardThread): number[] {
@@ -618,6 +630,21 @@ function expectationOf({ id, askingThreadId, sittingExpectation }: TopThread): {
   const { unjudgedCount } = guidedReview;
   // Sans rien à juger, l'agent peut être en train de poster la review : la dire à poster la ferait poster deux fois.
   return { reason: unjudgedCount === 0 ? "Revue en cours · review pas encore postée" : `Revue prête · ${counted(unjudgedCount, "élément", "éléments")} à juger`, label: "Relire", threadId: id, place: "guidedReview" };
+}
+
+/** Si ce thread, non archivé, s'est arrêté sans rien attendre de l'humain. */
+const hasStopped = (thread: TopThread) => !thread.archived && !thread.working && expectationOf(thread) === null;
+
+/** La commande suivante du chantier qui réunit `numbers`, et celui de ces threads qui la donne, le dernier actif s'ils sont plusieurs ; `null` sans elle. */
+function nextCommandOf(project: DashboardProject, step: Step, numbers: number[], threads: TopThread[]): { command: string; thread: TopThread } | null {
+  for (const thread of threads.filter(hasStopped).sort((a, b) => b.lastActiveAt - a.lastActiveAt)) {
+    const command = readGivenCommand(
+      thread.summary?.lastAgentMessage ?? "",
+      (given) => given.step === step && ownNumbers(project, thread.projectId, [...given.cited, ...(given.citedLater === null ? [] : [given.citedLater])]).some((number) => numbers.includes(number)),
+    );
+    if (command !== null) return { command, thread };
+  }
+  return null;
 }
 
 /** Celui de ces threads qu'ouvre l'action : celui qui attend l'humain, sinon celui qui travaille, sinon le dernier actif. */
@@ -668,23 +695,30 @@ interface StepLaunch {
   label: string;
   command: string;
 }
-/** Le lancement de cette étape ; `null` si elle ne se lance pas. `stopped` : un thread s'en est occupé, puis s'est arrêté. */
-function launchOf(step: Step, mainTickets: Ticket[], pullRequest: PullRequest | undefined, stopped: boolean): StepLaunch | null {
+/** Le lancement de cette étape, par la commande suivante s'il y en a une ; `null` si elle ne se lance pas. `stopped` : un thread s'en est occupé, puis s'est arrêté. */
+function launchOf(step: Step, mainTickets: Ticket[], pullRequest: PullRequest | undefined, stopped: boolean, nextCommand: string | null): StepLaunch | null {
+  // Le développement d'une pull request sans ticket ne se lance pas.
+  if (step === "development" && mainTickets.length === 0) return null;
+  const command = nextCommand ?? defaultCommandOf(step, mainTickets, pullRequest);
+  if (command === null) return null;
   // Un brouillon sans thread est un travail interrompu.
-  const relaunched = stopped || pullRequest?.draft === true;
-  if (step === "review") return { label: "Relire", command: `${LAUNCHED_COMMANDS.guidedReview} ${pullRequest!.number}` };
-  if (step === "rework") return { label: relaunched ? "Relancer" : "Reprendre", command: `${LAUNCHED_COMMANDS.rework} ${pullRequest!.number}` };
+  const relaunched = EXCLUSIVE_STEPS.includes(step) && (stopped || pullRequest?.draft === true);
+  return { label: relaunched ? "Relancer" : launchLabel(command), command };
+}
+
+/** La commande qui lance cette étape quand aucun thread n'en donne ; `null` si elle ne se lance pas d'ici. */
+function defaultCommandOf(step: Step, mainTickets: Ticket[], pullRequest: PullRequest | undefined): string | null {
+  if (step === "review") return `${LAUNCHED_COMMANDS.guidedReview} ${pullRequest!.number}`;
+  if (step === "rework") return `${LAUNCHED_COMMANDS.rework} ${pullRequest!.number}`;
   const [mainTicket] = mainTickets;
-  // Le développement d'une pull request sans ticket n'a rien à citer.
   if (mainTicket === undefined || !LAUNCHED_FROM_TICKET.includes(step)) return null;
   const { kind, number } = mainTicket;
   if (step === "development") {
     const command = kind === "changeSpec" && mainTickets.length === 1 ? LAUNCHED_COMMANDS.changeSpecDevelopment : LAUNCHED_COMMANDS.development;
-    return { label: relaunched ? "Relancer" : "Développer", command: [command, ...mainTickets.map((ticket) => ticket.number)].join(" ") };
+    return [command, ...mainTickets.map((ticket) => ticket.number)].join(" ");
   }
-  if (kind === "wayfinderMap") return { label: "Continuer", command: `${LAUNCHED_COMMANDS.wayfinderMap} ${number}` };
-  if (kind === "changeSpec") return { label: "Découper", command: `${LAUNCHED_COMMANDS.slicing} ${number}` };
-  return { label: "Cadrer", command: `${LAUNCHED_COMMANDS.grilling} ${number}` };
+  if (kind === "wayfinderMap") return `${LAUNCHED_COMMANDS.wayfinderMap} ${number}`;
+  return `${kind === "changeSpec" ? LAUNCHED_COMMANDS.slicing : LAUNCHED_COMMANDS.grilling} ${number}`;
 }
 
 /** Si une étape se lance : ce qu'en montre le dashboard et ce que le serveur en permet, pour qu'ils ne se contredisent jamais. */

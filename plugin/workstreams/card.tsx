@@ -81,7 +81,7 @@ export const Counted = ({ name, count }: { name: string; count?: ReactNode }) =>
 
 /** Ce que disent d'un chantier sa carte et sa page. `heading` : à gauche de l'étiquette ; `children` : son titre. */
 export function WorkstreamSummary({ workstream, tag, heading, children }: { workstream: Workstream; tag: string; heading: ReactNode; children: ReactNode }) {
-  const { reference, detail, usageLimitRetryAt, whoActs, action, relaunch, url } = workstream;
+  const { reference, detail, usageLimitRetryAt, whoActs, action, secondAction, url } = workstream;
   return (
     <>
       <div className="flex w-full items-center gap-2">
@@ -97,8 +97,8 @@ export function WorkstreamSummary({ workstream, tag, heading, children }: { work
       <div className="relative mt-auto flex flex-wrap gap-2">
         {action !== null && <ActionButton action={action} reference={reference} variant={whoActs === "human" ? "default" : "outline"} />}
         {/* Trois boutons ne tiennent pas dans une colonne. */}
-        {relaunch !== null ? (
-          <ActionButton action={relaunch} reference={reference} variant="outline" />
+        {secondAction !== null ? (
+          <ActionButton action={secondAction} reference={reference} variant="outline" />
         ) : (
           <GithubButton url={url} reference={reference} variant={action === null ? "outline" : "ghost"} />
         )}

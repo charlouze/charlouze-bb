@@ -9,18 +9,19 @@ const KIND_BY_LABEL = { "change-spec": "changeSpec", lot: "batch", "wayfinder:ma
 /** Dans l'ordre des étapes : si un ticket a plusieurs de ces labels, le premier compte. */
 const STEP_BY_LABEL = { "needs-triage": "triage", "needs-info": "clarification", "ready-for-human": "framing", "ready-for-agent": "development" } as const;
 
-const STEP_BY_COMMAND = new Map<string, Step>([
-  ["triage", "triage"],
-  ["grill-with-docs", "framing"],
-  ["wayfinder", "framing"],
-  ["to-spec", "framing"],
-  ["to-tickets", "framing"],
-  ["implement", "development"],
-  ["implement-spec", "development"],
-  ["guided-review", "review"],
-  ["rework-pr", "rework"],
+/** Les commandes d'étape : l'étape dont chacune fait le travail, le libellé de l'action qui la lance, et si l'agent la mène sans l'humain. */
+const STEP_COMMANDS = new Map<string, { step: Step; label: string; ledByAgentAlone?: true }>([
+  ["triage", { step: "triage", label: "Trier" }],
+  ["grill-with-docs", { step: "framing", label: "Cadrer" }],
+  ["wayfinder", { step: "framing", label: "Continuer" }],
+  ["to-spec", { step: "framing", label: "Écrire" }],
+  ["to-tickets", { step: "framing", label: "Découper", ledByAgentAlone: true }],
+  ["implement", { step: "development", label: "Développer", ledByAgentAlone: true }],
+  ["implement-spec", { step: "development", label: "Développer", ledByAgentAlone: true }],
+  ["guided-review", { step: "review", label: "Relire" }],
+  ["rework-pr", { step: "rework", label: "Reprendre", ledByAgentAlone: true }],
 ]);
-/** Les commandes que lance le dashboard, préfixe de leur plugin compris. */
+/** Les commandes que lance le dashboard quand aucun thread n'en donne, préfixe de leur plugin compris. */
 export const LAUNCHED_COMMANDS = {
   triage: "/mattpocock-skills:triage",
   grilling: "/mattpocock-skills:grill-with-docs",
@@ -31,9 +32,7 @@ export const LAUNCHED_COMMANDS = {
   guidedReview: "/charlouze-skills:guided-review",
   rework: "/charlouze-skills:rework-pr",
 };
-/** Les commandes que l'agent mène sans l'humain. */
-const COMMANDS_WITHOUT_HUMAN = new Set(["to-tickets", "implement", "implement-spec", "rework-pr"]);
-/** Ce que le message de ces commandes demande en plus. Il ne cite aucun ticket : le rattachement lit tout le message. */
+/** Ce que le message d'une commande menée sans l'humain demande en plus. Il ne cite aucun ticket : le rattachement lit tout le message. */
 const DECIDE_ALONE =
   "Tranche seul, sans me poser de question. Si tu découpes, publie les tickets sans attendre mon accord. Rapporte tes choix sur la pull request ou en commentaire de la change spec. Ne t'arrête que dans les cas où le framework met un ticket de côté, ou si du travail risque d'être perdu.";
 /** Une commande au tout début d'un message, avec ou sans le préfixe de son plugin, et ses arguments. */
@@ -70,10 +69,10 @@ export const answeredUrl = (comment: string) => new RegExp(`^${AGENT_MARK} (\\S+
 
 const toGithubNumber = ([, number, repositoryName, numberInUrl]: RegExpExecArray): GithubNumber => ({ repositoryName: repositoryName ?? null, number: Number(number ?? numberInUrl) });
 
-/** La commande d'étape qu'est ce message de l'humain, et ce qu'il cite ; `null` s'il n'en est pas une. */
+/** La commande d'étape qu'est ce message de l'humain, ou cette ligne d'un message de l'agent, et ce qu'il cite ; `null` s'il n'en est pas une. */
 export function readStepCommand(message: string): Omit<StepCommand, "at"> | null {
   const [, name = "", args = ""] = COMMAND.exec(message) ?? [];
-  const step = STEP_BY_COMMAND.get(name);
+  const step = STEP_COMMANDS.get(name)?.step;
   if (step === undefined) return null;
   const opening = args.split("\n", 1)[0]!.replace(/^sur\s+/i, "");
   const cited: GithubNumber[] = [];
@@ -83,11 +82,21 @@ export function readStepCommand(message: string): Omit<StepCommand, "at"> | null
   return { step, cited, citedLater: later && toGithubNumber(later) };
 }
 
-/** Le message qui lance cette commande : elle reste seule sur sa ligne, suivie de la demande de trancher seul si l'agent la mène sans l'humain. */
-export function launchMessage(command: string): string {
-  const [, name = ""] = COMMAND.exec(command) ?? [];
-  return COMMANDS_WITHOUT_HUMAN.has(name) ? `${command}\n\n${DECIDE_ALONE}` : command;
+/** La première commande d'étape qui ouvre une ligne de ce message de l'agent et que `accepts` retient, telle qu'il l'a écrite ; `null` sans elle. */
+export function readGivenCommand(message: string, accepts: (command: Omit<StepCommand, "at">) => boolean): string | null {
+  const lines = message.split("\n").map((line) => line.trim());
+  return lines.find((line) => {
+    const command = readStepCommand(line);
+    return command !== null && accepts(command);
+  }) ?? null;
 }
+
+const stepCommandFacts = (command: string) => STEP_COMMANDS.get(COMMAND.exec(command)?.[1] ?? "")!;
+/** Le libellé de l'action qui lance cette commande d'étape. */
+export const launchLabel = (command: string) => stepCommandFacts(command).label;
+
+/** Le message qui lance cette commande d'étape : elle reste seule sur sa ligne, suivie de la demande de trancher seul si l'agent la mène sans l'humain. */
+export const launchMessage = (command: string) => (stepCommandFacts(command).ledByAgentAlone ? `${command}\n\n${DECIDE_ALONE}` : command);
 
 /** Les tickets et les pull requests que crée cette commande shell de l'agent. */
 export function readCreations(command: string, output: string): GithubNumber[] {

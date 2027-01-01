@@ -1,0 +1,19 @@
+Je te recommande **#12, la revue guidée dans bb** : lance `/grill-with-docs` sur [#12](https://github.com/charlouze/charlouze-bb/issues/12), dans un nouveau thread, puis `/to-spec`.
+
+- **Elle est prête.** Ses deux prérequis côté framework (charlouze-skills #129 et #131) sont fermés depuis le 9 décembre.
+- **Elle débloque la suite.** #9 et #10 en dépendent directement, et #15 veut reprendre son écran d'élément.
+- **Le grilling vient d'être livré.** Le panneau, le fichier d'état et les composants de la maquette sont là pour servir de base.
+
+Le ticket a vieilli sur deux points, à corriger au grilling : il se limite à claude-code alors que le plugin sert désormais tous les providers, et il dit que le dépôt n'a pas encore de contexte alors que `Plugin` existe.
+
+**Pour la suite**, je verrais cet ordre :
+1. **#15**, la relecture d'une change spec : c'est elle qui t'éviterait les très longs messages à valider d'un bloc.
+2. **#14**, la carte wayfinder, en lecture seule et assez indépendante. Elle peut passer avant #15 si tu veux un lot plus léger.
+3. **#9 et #10**, les prolongements de la revue guidée.
+4. **#11**, lancer une action depuis bb, en dernier : la faisabilité reste à vérifier et une partie dépend de #14.
+
+**Avant de te lancer**, deux points de la dernière livraison attendaient ton avis. Je n'ai pas vérifié si tu les as tranchés depuis :
+- **Fin du grilling (#108) :** quand l'agent la signale alors que des questions restent sans réponse, la ligne dit « Grilling terminé », mais l'onglet du téléphone propose encore de répondre.
+- **Vue Décisions (#105) :** une réponse donnée mais pas encore envoyée s'y lit « Pas encore de réponse ».
+
+Je les laisserais tels quels tant qu'ils ne te gênent pas à l'usage : le premier demanderait une change spec, le second un état que la maquette n'a pas.

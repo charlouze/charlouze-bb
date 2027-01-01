@@ -72,7 +72,7 @@ Un thread attend une limite d'usage si bb doit le relancer seul quand cette limi
 
 ## Aller où l'humain doit agir
 
-Si un thread s'occupe de l'étape, l'action du chantier ouvre ce thread, ou son thread enfant si c'est lui qui a posé une question. S'il y en a plusieurs, elle ouvre celui qui attend une réponse de l'humain, sinon celui qui travaille, sinon le dernier actif.
+Si un thread s'occupe de l'étape, l'action du chantier ouvre ce thread, ou son thread enfant si c'est lui qui a posé une question, sauf si le thread est arrêté et donne la commande suivante. S'il y en a plusieurs, elle ouvre celui qui attend une réponse de l'humain, sinon celui qui travaille, sinon le dernier actif.
 
 L'humain arrive sur la conversation si l'agent y a posé une question avec l'outil de bb, sinon sur la série en cours ou sur la revue guidée dont la review n'est pas postée, sinon sur la conversation.
 
@@ -92,13 +92,15 @@ Si aucun thread ne s'occupe de l'étape, l'action du chantier lance un nouveau t
 
 Pour un découpage, un développement ou une reprise, le message demande aussi à l'agent de trancher seul, de ne pas faire approuver son découpage, et de rapporter ses choix sur GitHub.
 
+Un thread arrêté donne la commande suivante si son dernier message contient, au début d'une ligne, une commande de l'étape du chantier qui cite l'un de ses tickets ou de ses pull requests. S'il y en a plusieurs, la première compte. L'action du chantier lance alors cette commande, avec tous ses arguments, dans un nouveau thread, et l'humain peut toujours ouvrir le thread arrêté.
+
 Un projet n'a qu'un tri sans numéro à la fois. Tant qu'il travaille, le dashboard le montre et ne peut pas en lancer un autre.
 
 Le thread lancé utilise Claude Code et travaille dans le dépôt principal du projet. Son nom donne l'étape, puis le numéro et le titre du chantier.
 
 Un projet n'a qu'un développement ou une reprise à la fois. Tant qu'un thread y travaille, le dashboard ne peut pas en lancer un autre et dit pourquoi. Un thread arrêté ou une pull request en brouillon n'empêche rien.
 
-L'humain peut relancer un développement ou une reprise si le thread s'est arrêté sans attendre de réponse de sa part, ou si la pull request est en brouillon et n'a pas de thread. Cela crée un nouveau thread. Le développement d'une pull request sans ticket ne peut pas être relancé.
+L'humain peut relancer une étape si le thread qui s'en occupe s'est arrêté sans attendre de réponse de sa part, ou si la pull request est en brouillon et n'a pas de thread. Cela crée un nouveau thread. Le développement d'une pull request sans ticket ne peut pas être relancé.
 
 Un chantier bloqué ne peut pas être lancé. Une change spec ou un lot dont tous les sous-tickets sont fermés non plus : l'action ouvre alors le ticket sur GitHub.
 

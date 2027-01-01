@@ -36,7 +36,7 @@ const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
   detail: null,
   usageLimitRetryAt: null,
   action: null,
-  relaunch: null,
+  secondAction: null,
   stepName: "Prêt à développer",
   url: "https://github.com/moi/rocca/issues/12",
   blockedBy: [],
@@ -485,7 +485,7 @@ describe("lancer une étape", () => {
     const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "launched", threadId: "thr_neuf" }));
     const stopped = workstream({
       action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } },
-      relaunch: { label: "Relancer", target: { kind: "launch", request, inactive: false } },
+      secondAction: { label: "Relancer", target: { kind: "launch", request, inactive: false } },
     });
     const slot = render(() => view({ awaitingHuman: [stopped] }), "", undefined, launchStep);
 
@@ -495,6 +495,24 @@ describe("lancer une étape", () => {
     fireEvent.click(slot.getByRole("button", { name: "Relancer #12" }));
 
     await waitFor(() => expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_neuf" }]));
+    expect(launchStep.mock.calls).toEqual([[request]]);
+  });
+
+  it("met la commande suivante devant l'ouverture du thread arrêté, et mène à l'un comme à l'autre", async () => {
+    const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "launched", threadId: "thr_neuf" }));
+    const stopped = workstream({
+      action: { label: "Découper", target: { kind: "launch", request, inactive: false } },
+      secondAction: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } },
+    });
+    const slot = render(() => view({ awaitingHuman: [stopped] }), "", undefined, launchStep);
+
+    expect(within(await slot.findByRole("listitem")).getAllByRole("button", { name: /#12/ }).map(({ textContent }) => textContent)).toEqual(["Découper", "Ouvrir le thread"]);
+    fireEvent.click(slot.getByRole("button", { name: "Ouvrir le thread #12" }));
+    expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_1" }]);
+    expect(launchStep).not.toHaveBeenCalled();
+
+    fireEvent.click(slot.getByRole("button", { name: "Découper #12" }));
+    await waitFor(() => expect(slot.navigateCalls.at(-1)).toEqual({ method: "toThread", threadId: "thr_neuf" }));
     expect(launchStep.mock.calls).toEqual([[request]]);
   });
 

@@ -1,0 +1,11 @@
+À lancer dans un nouveau thread :
+
+```
+/mattpocock-skills:to-spec la deuxième change spec de la carte #11, « Lancer pour de bon », à partir des réponses de #154, #145, #146, #147 et #149, et de ce que la première (#159) a livré. Avant le brouillon, demande-moi ce que l'usage de la première a montré.
+```
+
+**Attends un peu avant de la lancer** : la première, [Voir les chantiers et lancer simplement](https://github.com/charlouze/charlouze-bb/issues/159), n'est pas encore livrée. Sa pull request, [Voir les chantiers de tous les projets et lancer leurs étapes](https://github.com/charlouze/charlouze-bb/pull/171), est prête mais pas fusionnée. Fusionne-la et sers-toi du dashboard quelques jours : la deuxième partira alors de la vraie spécification et de ce que tu auras constaté.
+
+La dernière phrase du prompt est là parce que `/mattpocock-skills:to-spec` part de ce qui est déjà décidé : sans elle, tes retours d'usage risqueraient de ne pas y entrer. Si ces retours remettent en cause une décision, par exemple sur la file ou l'archivage, commence plutôt par `/mattpocock-skills:grill-with-docs` sur ce point.
+
+Je n'ai vérifié que l'état des tickets et de la pull request, pas le contenu de celle-ci.
