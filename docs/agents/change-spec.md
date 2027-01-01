@@ -1,8 +1,28 @@
 # Change spec
 
-These instructions complete `/to-spec`. Its steps and its template hold; this file adds four sections, `Contexts`, `Spec delta`, `ADRs` and `Risks`, a `Validated choices` subsection, a flag by exception, the grids, and the human's review of the blocks, the ADRs and the design choices before publishing. Section headings stay in English, like the template's.
+These instructions complete `/to-spec`. Its steps and its template hold; this file adds the origin ticket, which the change spec is written in, four sections, `Contexts`, `Spec delta`, `ADRs` and `Risks`, a `Validated choices` subsection, a flag by exception, the grids, and the human's review of the blocks, the ADRs, the design choices and the place of publication before publishing. Section headings stay in English, like the template's.
 
 Take up the terms and the ADRs a grilling settled: reread the list a grilling ticket of `/wayfinder` carries in the comment that resolves it, even in another session; after any other grilling, take up the list from the conversation. The terms become blocks of the `Spec delta`, on the glossary of their context; the ADRs go to the `ADRs` section.
+
+## The origin ticket
+
+An **origin ticket** is a ticket the work of a change spec started from. The change spec is written in the first one named, so that one ticket goes from the idea to the delivery and the links to it stay good.
+
+- **Which one.** The ticket the human gives (`/to-spec <ticket>`), which always wins over the session; otherwise the one this session's grilling started from. Several given, or several behind the grilling, are all origin tickets: the first one named becomes the change spec, and the others on the same subject close as its duplicates.
+- **What is never one.** An issue labelled `lot`, or with a `wayfinder:` label: a map or one of its decision tickets. It informs the change spec, and is never rewritten as one. For a map or a decision ticket, the origin ticket is the map's planned change spec that covers the subject; ask the human which when several could. When the human gives an issue that leads to no origin ticket, there is none: the session's grilling does not supply another.
+- **A new issue** is created in two cases only: there is no origin ticket, or the subject is distinct from every origin ticket's. A grilling that gives two change specs rewrites the ticket for the first and creates an issue for the second, unless another origin ticket carries that second subject: it is then rewritten for it.
+
+Before you explore:
+
+1. **Read** each origin ticket and its comments, together with this session's conversation.
+2. **Check** that none is already a written change spec, labelled `change-spec`. When one is, tell the human which, and what would become of it, rewritten or closed as a duplicate, and ask whether to go on. Write nothing before the answer.
+
+### From a planned change spec
+
+An origin ticket whose parent is a `/wayfinder` map, labelled `wayfinder:map`, is a **planned change spec**, as `The change specs of the map` in `docs/agents/wayfinder.md` defines it: read that section, which also says when each of its waits is over. One can be written while the map goes on, and in the same way once it is closed. Add to the two steps above:
+
+1. **Read** its map with the decisions it lists, and the resolution of each ticket that blocked it. With the ticket and its comments, they stand for the conversation `/to-spec` starts from.
+2. **Check** that no blocker is still open, and that no wait its body gives remains. Otherwise tell the human and ask, as for a written change spec.
 
 ## Contexts
 
@@ -71,7 +91,18 @@ A **flag** keeps a delivered but incomplete behaviour out of the users' reach un
 `/to-spec` writes the spec, then publishes it. Write it as a draft, with the additions above, and take these steps before publishing. Whenever a step changes the draft, bring `Validated choices` up to date with it.
 
 1. **Grids.** Call the Skill tool with `grid-review` on the draft, at the spec hook point, then at the design hook point. Fix in the draft each remark you accept. For each other remark, write the justification that keeps the draft as it is. Done when every remark is fixed or justified.
-2. **Review.** Show the human every block of the `Spec delta` together, in full (or its `none` and the reason), then the `ADRs` section in full, then the design choices, then each flag's declaration, then each grid remark left unfixed with its justification. A justification the human accepts becomes a constraint of the `Implementation Decisions`, stated with its reason, so that no later review raises the remark again; a remark the human upholds is fixed in the draft. Show again what any answer changed. Done when the human has validated the blocks and every flag, accepted the ADRs, and ruled on every remark, and when each design choice of the draft either is in `Validated choices` and validated, or names the ADR that covers it whole.
+2. **Review.** Show the human every block of the `Spec delta` together, in full (or its `none` and the reason), then the `ADRs` section in full, then the design choices, then each flag's declaration, then each grid remark left unfixed with its justification, then where the change spec will be published. A justification the human accepts becomes a constraint of the `Implementation Decisions`, stated with its reason, so that no later review raises the remark again; a remark the human upholds is fixed in the draft. Show again what any answer changed. Done when the human has validated the blocks and every flag, accepted the ADRs, ruled on every remark, and seen where the change spec will be published, as it now stands, and when each design choice of the draft either is in `Validated choices` and validated, or names the ADR that covers it whole.
    - **The design choices**: show each choice of `Validated choices` in full, with its number, or the subsection's `none` and the reason. Two kinds take one line, with their source: a choice an answer of the human settled during the grilling, as long as its text still says what that answer settled, and a choice an ADR covers whole.
    - **What validates a choice**: an agreement on the whole validates every choice the human does not contest. An answer that speaks only of some choices validates none of the others: ask about them. A choice that an answer adds or changes is validated once shown as it now stands and accepted.
+   - **Where it will be published**, as **Publish** below says: the origin ticket you will rewrite, and each issue you will close as its duplicate, another origin ticket or a lot left without an open sub-ticket; or that you will create a new issue, and why. Give each issue's title and link.
 3. **Publish**, as `/to-spec` says, with the `change-spec` label (`docs/agents/triage-labels.md`, `## Kinds`), which you create on the issue tracker when it is missing.
+   - **Where**: in the origin ticket, or in a new issue in the two cases `The origin ticket` gives.
+   - **In the origin ticket**, in this order:
+     1. Reread every origin ticket, and the blockers and the map of a planned change spec: other sessions may have changed them since. When one has become a written change spec, ask the human as at the start. When a change bears on the draft, or on where you told the human it will be published, correct it and take the steps above again on what changed.
+     2. Take each origin ticket on the change spec's subject that is a sub-ticket of a lot out of that lot: remove it from the lot's sub-issues (`gh issue edit <lot> --remove-sub-issue <ticket>` on GitHub, or undo the fallback of `docs/agents/issue-tracker.md`) and from its body, where you renumber the list and bring up to date the reason for the order and what the lot waits for. Then bring the lot's labels and native blockers up to date, as the `Lots` clause of `docs/agents/autonomous-triage.md` sets them, unless the lot has no open sub-ticket left.
+     3. Keep the old body of the ticket to rewrite in a comment on it, word for word, unless the change spec takes up everything it says.
+     4. Rewrite its title and its body. Put the `ready-for-agent` role's label in place of its state role's, if any, and add `change-spec`; its category and its other labels stay. A planned change spec stays a child of its map: keep the line of its body that says so when the issue tracker has no sub-issues.
+     5. Before you close the issues of the next step, make the change spec a native blocker of each other open issue they natively block (`gh api --paginate repos/<owner>/<repo>/issues/<n>/dependencies/blocking --jq '.[] | select(.state == "open") | .number'` on GitHub, or the open issues whose `Blocked by` line names them), by the **Blocking** operation of `docs/agents/issue-tracker.md`, or by its fallback. When the blocked issue is a lot, its body, which `/implement` reads, now waits for the change spec instead of the duplicate. Closing a duplicate would otherwise unblock work whose base is not delivered.
+     6. Close each other origin ticket on the same subject, and each lot its tickets left without an open sub-ticket, as a duplicate of the change spec, as the `## Closing reasons` section of `docs/agents/triage-labels.md` says, with a comment that links the change spec.
+
+   Done when the change spec is published with its labels, in its origin ticket or its new issue; every other origin ticket is closed as its duplicate or carries a distinct subject; and, when it is published in the origin ticket, no lot still holds an origin ticket on its subject, in its sub-issues or its body, each lot this left without an open sub-ticket is closed as its duplicate, and the change spec blocks each other open issue that one of these duplicates blocked, in the body of a blocked lot too.

@@ -39,4 +39,6 @@ Settle it by a rebase onto the trunk, never by a merge into the pull request. Pu
 
 ## The merge
 
-The human merges the pull request as a merge commit, titled by the pull request: on `main`, `git log --first-parent` shows one line per pull request. Its title therefore sums up everything it delivers, from its opening.
+The pull request is merged once the human agrees to it: by approving it in a guided review, which `/guided-review` then merges under their identity, or by running the merge command themselves. An approval given by hand on GitHub merges nothing, and the agent merges in no other case.
+
+The merge is a merge commit, titled by the pull request: on `main`, `git log --first-parent` shows one line per pull request. Its title therefore sums up everything it delivers, from its opening.

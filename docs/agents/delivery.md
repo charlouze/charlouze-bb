@@ -70,7 +70,7 @@ When you run `/implement-spec`, deliver the change spec in one pull request, as 
   - its *Points of attention*, as the implementers and the run fixer left them, for the next step to post;
   - last, one `Closes #<ticket>` per ticket delivered, each on a line of its own, then `Closes #<parent>` for each parent, a change spec or a lot, whose open sub-tickets are all delivered by this pull request (`gh api --paginate repos/<owner>/<repo>/issues/<parent>/sub_issues --jq '.[] | select(.state == "open") | .number'`).
 
-  Then check that GitHub read these links: `gh pr view <PR> --json closingIssuesReferences --jq '.closingIssuesReferences[].number'` gives every one of them. When one is missing, write the body again without its line, then with it, since GitHub reads the keywords when the body is written, and check again. One still missing goes in the report: the human closes that ticket after the merge.
+  Then check that GitHub read these links: `gh pr view <PR> --json closingIssuesReferences --jq '.closingIssuesReferences[].number'` gives every one of them. When one is missing, write the body again without its line, then with it, since GitHub reads the keywords when the body is written, and check again. One still missing goes in the report: the human closes that ticket as completed after the merge.
 - **Posting the points.** Read the `Points of attention` clause of `docs/agents/ticket-work.md` alone, then:
   1. gather every point: those the body holds, and those of the design survey. The text of a survey point says, in the documents language, that it comes from the design survey; a reason written nowhere is given as such;
   2. move each anchor to where its lines are at the final top, and refresh its permalink; a point whose lines are gone becomes free, or goes when what it says no longer holds;
@@ -92,7 +92,7 @@ When you run `/implement-spec`, deliver the change spec in one pull request, as 
   Then, what comes next:
   - what holds back the merge: each half-delivered behaviour, as "do not merge without <ticket>"; or that nothing does;
   - each stopped ticket whose question awaits its answer, to relaunch once answered;
-  - each closing link GitHub did not read, for the human to close the ticket after the merge;
+  - each closing link GitHub did not read, for the human to close the ticket as completed after the merge;
   - the manual checks to make, each with its ticket;
   - when a subagent found out how to run the product, the text you propose to write about it in the project's `AGENTS.md`, for the human to accept;
   - last, the next command to run, `/guided-review <PR>`, in a new session.
