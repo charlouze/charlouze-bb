@@ -508,7 +508,7 @@ describe("le lancement d'une étape", () => {
     const own = (spawned as { projectId: string }[]).findIndex(({ projectId }) => projectId === "a") + 1;
     await change("thread.failed", `lancé-${own}`, { status: "idle" });
     expect(await launch("development", "a/1")).toEqual({ kind: "launched", threadId: "lancé-3" });
-    expect(spawned[2]).toMatchObject({ prompt: "/mattpocock-skills:implement 1", title: "Développement · #1 Le titre" });
+    expect(spawned[2]).toMatchObject({ prompt: expect.stringMatching(/^\/mattpocock-skills:implement 1\n\nTranche seul/), title: "Développement · #1 Le titre" });
   });
 
   it("compte un développement qui attend une place dans bb : ni un autre, ni une relance ne partent", async () => {

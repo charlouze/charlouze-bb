@@ -4,7 +4,7 @@
 import { counted } from "../lib/counted";
 import type { ArrivalPlace } from "../sitting";
 import { PROJECT_FAILURES } from "./failures";
-import { LAUNCHED_COMMANDS, readCreations, readStepCommand } from "./framework";
+import { LAUNCHED_COMMANDS, launchMessage, readCreations, readStepCommand } from "./framework";
 import type { ClosedSubTickets, DashboardProject, DashboardThread, LaunchRequest, ProjectFailure, PullRequest, Step, ThreadEntry, ThreadSummary, Ticket } from "./model";
 
 /** Ce qui part dans le thread à créer, et son nom ; ou pourquoi rien ne part, tel que l'humain le lit. */
@@ -424,7 +424,7 @@ function readProjectTriage(
   if (thread !== null)
     return { working: true, whoActs: whoActsOn([thread], thread, false, false), action: openingOf(thread), launchPermission: { kind: "refused", reason: "un tri travaille déjà sur ce projet" } };
   const count = workstreams.filter(({ step }) => step === "triage").length;
-  const launch = count === 0 ? { refusal: "il n'y a plus de ticket à trier" } : { label: count === 1 ? "Trier" : `Trier les ${count}`, message: LAUNCHED_COMMANDS.triage };
+  const launch = count === 0 ? { refusal: "il n'y a plus de ticket à trier" } : { label: count === 1 ? "Trier" : `Trier les ${count}`, command: LAUNCHED_COMMANDS.triage };
   const { launchAction, launchPermission } = decideLaunch(project, launch, { request: { projectId: project.id, step: "triage" }, subject: project.name, otherWork: null });
   return { working: false, whoActs: "human", action: launchAction, launchPermission };
 }
@@ -554,28 +554,28 @@ function openingOf(thread: TopThread): Action {
   return { label, target: { kind: "thread", threadId, place } };
 }
 
-/** Le lancement d'une étape : le libellé de l'action, et le message du thread, qui n'est que la commande. */
+/** Le lancement d'une étape : le libellé de l'action, et la commande sur laquelle s'ouvre le message du thread. */
 interface StepLaunch {
   label: string;
-  message: string;
+  command: string;
 }
 /** Le lancement de cette étape ; `null` si elle ne se lance pas. `stopped` : un thread s'en est occupé, puis s'est arrêté. */
 function launchOf(step: Step, mainTickets: Ticket[], pullRequest: PullRequest | undefined, stopped: boolean): StepLaunch | null {
   // Un brouillon sans thread est un travail interrompu.
   const relaunched = stopped || pullRequest?.draft === true;
-  if (step === "review") return { label: "Relire", message: `${LAUNCHED_COMMANDS.guidedReview} ${pullRequest!.number}` };
-  if (step === "rework") return { label: relaunched ? "Relancer" : "Reprendre", message: `${LAUNCHED_COMMANDS.rework} ${pullRequest!.number}` };
+  if (step === "review") return { label: "Relire", command: `${LAUNCHED_COMMANDS.guidedReview} ${pullRequest!.number}` };
+  if (step === "rework") return { label: relaunched ? "Relancer" : "Reprendre", command: `${LAUNCHED_COMMANDS.rework} ${pullRequest!.number}` };
   const [mainTicket] = mainTickets;
   // Le développement d'une pull request sans ticket n'a rien à citer.
   if (mainTicket === undefined || !LAUNCHED_FROM_TICKET.includes(step)) return null;
   const { kind, number } = mainTicket;
   if (step === "development") {
     const command = kind === "changeSpec" && mainTickets.length === 1 ? LAUNCHED_COMMANDS.changeSpecDevelopment : LAUNCHED_COMMANDS.development;
-    return { label: relaunched ? "Relancer" : "Développer", message: [command, ...mainTickets.map((ticket) => ticket.number)].join(" ") };
+    return { label: relaunched ? "Relancer" : "Développer", command: [command, ...mainTickets.map((ticket) => ticket.number)].join(" ") };
   }
-  if (kind === "wayfinderMap") return { label: "Continuer", message: `${LAUNCHED_COMMANDS.wayfinderMap} ${number}` };
-  if (kind === "changeSpec") return { label: "Découper", message: `${LAUNCHED_COMMANDS.slicing} ${number}` };
-  return { label: "Cadrer", message: `${LAUNCHED_COMMANDS.grilling} ${number}` };
+  if (kind === "wayfinderMap") return { label: "Continuer", command: `${LAUNCHED_COMMANDS.wayfinderMap} ${number}` };
+  if (kind === "changeSpec") return { label: "Découper", command: `${LAUNCHED_COMMANDS.slicing} ${number}` };
+  return { label: "Cadrer", command: `${LAUNCHED_COMMANDS.grilling} ${number}` };
 }
 
 /** Si une étape se lance : ce qu'en montre le dashboard et ce que le serveur en permet, pour qu'ils ne se contredisent jamais. */
@@ -598,7 +598,7 @@ function decideLaunch(
   return {
     launchAction: { label: launch.label, target: { kind: "launch", request, inactive: otherWork !== null } },
     launchPermission:
-      otherWork === null ? { kind: "allowed", message: launch.message, threadTitle: `${stepOf(request.step).name} · ${subject}` } : { kind: "refused", reason: lowerFirst(otherWork) },
+      otherWork === null ? { kind: "allowed", message: launchMessage(launch.command), threadTitle: `${stepOf(request.step).name} · ${subject}` } : { kind: "refused", reason: lowerFirst(otherWork) },
     otherWork,
   };
 }

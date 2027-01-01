@@ -31,6 +31,11 @@ export const LAUNCHED_COMMANDS = {
   guidedReview: "/charlouze-skills:guided-review",
   rework: "/charlouze-skills:rework-pr",
 };
+/** Les commandes que l'agent mène sans l'humain. */
+const COMMANDS_WITHOUT_HUMAN = new Set(["to-tickets", "implement", "implement-spec", "rework-pr"]);
+/** Ce que le message de ces commandes demande en plus. Il ne cite aucun ticket : le rattachement lit tout le message. */
+const DECIDE_ALONE =
+  "Tranche seul, sans me poser de question. Si tu découpes, publie les tickets sans attendre mon accord. Rapporte tes choix sur la pull request ou en commentaire de la change spec. Ne t'arrête que dans les cas où le framework met un ticket de côté, ou si du travail risque d'être perdu.";
 /** Une commande au tout début d'un message, avec ou sans le préfixe de son plugin, et ses arguments. */
 const COMMAND = /^\s*\/(?:(?:mattpocock|charlouze)-skills:)?([\w-]+)(?!\S)\s*([\s\S]*)/;
 /** Un numéro ou une adresse GitHub, à la suite des précédents. « 3px » et « 1.5 » ne citent rien. */
@@ -76,6 +81,12 @@ export function readStepCommand(message: string): Omit<StepCommand, "at"> | null
   for (let match = CITED.exec(opening); match !== null; match = CITED.exec(opening)) cited.push(toGithubNumber(match));
   const later = cited.length === 0 ? CITED_LATER.exec(args) : null;
   return { step, cited, citedLater: later && toGithubNumber(later) };
+}
+
+/** Le message qui lance cette commande : elle reste seule sur sa ligne, suivie de la demande de trancher seul si l'agent la mène sans l'humain. */
+export function launchMessage(command: string): string {
+  const [, name = ""] = COMMAND.exec(command) ?? [];
+  return COMMANDS_WITHOUT_HUMAN.has(name) ? `${command}\n\n${DECIDE_ALONE}` : command;
 }
 
 /** Les tickets et les pull requests que crée cette commande shell de l'agent. */

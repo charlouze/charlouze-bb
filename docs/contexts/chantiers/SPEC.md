@@ -78,7 +78,7 @@ Pour un chantier à préciser, l'action ouvre le ticket sur GitHub. Pour un chan
 
 ## Lancer une étape
 
-Si aucun thread ne s'occupe de l'étape, l'action du chantier lance un nouveau thread dans le projet, puis l'ouvre. Ce thread ne reçoit qu'un message, la commande de l'étape :
+Si aucun thread ne s'occupe de l'étape, l'action du chantier lance un nouveau thread dans le projet, puis l'ouvre. Ce thread ne reçoit qu'un message, qui s'ouvre sur la commande de l'étape :
 
 | Étape | Ce que fait le thread |
 |---|---|
@@ -87,6 +87,8 @@ Si aucun thread ne s'occupe de l'étape, l'action du chantier lance un nouveau t
 | Développement | développe la change spec, le lot ou le ticket |
 | Revue | mène la revue guidée de la pull request |
 | Reprise | corrige la pull request et répond à la review |
+
+Pour un découpage, un développement ou une reprise, le message demande aussi à l'agent de trancher seul, de ne pas faire approuver son découpage, et de rapporter ses choix sur GitHub.
 
 Un projet n'a qu'un tri sans numéro à la fois. Tant qu'il travaille, le dashboard le montre et ne peut pas en lancer un autre.
 

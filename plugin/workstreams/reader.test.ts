@@ -557,24 +557,38 @@ describe("le lancement d'une étape", () => {
   const request = (step: Step, number = 1) => ({ projectId: "proj_1", workstreamId: `proj_1/${number}`, step });
   const actions = (project: DashboardProject) => workstreams(project).map(({ action }) => action);
   const framing = project([ticket(1, { labelStep: "framing" })]);
+  /** Le message d'une étape que l'agent mène sans l'humain : la commande, puis ce que le dashboard lui demande. */
+  const decidingAlone = (command: string) =>
+    `${command}\n\nTranche seul, sans me poser de question. Si tu découpes, publie les tickets sans attendre mon accord. Rapporte tes choix sur la pull request ou en commentaire de la change spec. Ne t'arrête que dans les cas où le framework met un ticket de côté, ou si du travail risque d'être perdu.`;
 
   it.each<[string, DashboardProject, Step, number, string, string, string]>([
     ["un ticket à cadrer", framing, "framing", 1, "Cadrer", "/mattpocock-skills:grill-with-docs 1", "Cadrage · #1 Ticket 1"],
     ["une carte wayfinder", project([ticket(1, { kind: "wayfinderMap" })]), "framing", 1, "Continuer", "/mattpocock-skills:wayfinder 1", "Cadrage · #1 Ticket 1"],
-    ["une change spec à découper", project([ticket(1, { kind: "changeSpec" })]), "framing", 1, "Découper", "/mattpocock-skills:to-tickets 1", "Cadrage · #1 Ticket 1"],
+    ["une change spec à découper", project([ticket(1, { kind: "changeSpec" })]), "framing", 1, "Découper", decidingAlone("/mattpocock-skills:to-tickets 1"), "Cadrage · #1 Ticket 1"],
     ["une pull request sans ticket", project([], [pullRequest(9)]), "review", 9, "Relire", "/charlouze-skills:guided-review 9", "Revue · PR #9 Pull request 9"],
     ["la pull request d'un ticket", project([ticket(1)], [pullRequest(9, { closes: [1] })]), "review", 1, "Relire", "/charlouze-skills:guided-review 9", "Revue · #1 Ticket 1"],
     ["la pull request de deux tickets", project([ticket(1), ticket(2)], [pullRequest(9, { closes: [1, 2] })]), "review", 1, "Relire", "/charlouze-skills:guided-review 9", "Revue · #1, #2 Pull request 9"],
-    ["un ticket à développer", project([ticket(1)]), "development", 1, "Développer", "/mattpocock-skills:implement 1", "Développement · #1 Ticket 1"],
-    ["un lot", project([ticket(1, { kind: "batch", subTicketCount: 2 }), ticket(2, { parent: 1 })]), "development", 1, "Développer", "/mattpocock-skills:implement 1", "Développement · #1 Ticket 1"],
-    ["une change spec découpée", project([ticket(1, { kind: "changeSpec", subTicketCount: 2 }), ticket(2, { parent: 1 })]), "development", 1, "Développer", "/mattpocock-skills:implement-spec 1", "Développement · #1 Ticket 1"],
-    ["une pull request en brouillon de deux tickets", project([ticket(1), ticket(2)], [pullRequest(9, { draft: true, closes: [2, 1] })]), "development", 1, "Relancer", "/mattpocock-skills:implement 1 2", "Développement · #1, #2 Pull request 9"],
-    ["une pull request en brouillon d'une change spec", project([ticket(1, { kind: "changeSpec", subTicketCount: 1 }), ticket(2, { parent: 1 })], [pullRequest(9, { draft: true, closes: [2] })]), "development", 1, "Relancer", "/mattpocock-skills:implement-spec 1", "Développement · #1 Ticket 1"],
-    ["une pull request en conflit", project([ticket(1), ticket(2)], [pullRequest(9, { conflicting: true, closes: [1, 2] })]), "rework", 1, "Reprendre", "/charlouze-skills:rework-pr 9", "Reprise · #1, #2 Pull request 9"],
-    ["une reprise restée en brouillon, sans ticket", project([], [pullRequest(9, { draft: true, lastReview: "changesRequested", discussion: unanswered })]), "rework", 9, "Relancer", "/charlouze-skills:rework-pr 9", "Reprise · PR #9 Pull request 9"],
-  ])("envoie la commande seule, et nomme le thread, pour %s", (_, project, step, number, label, message, threadTitle) => {
+    ["un ticket à développer", project([ticket(1)]), "development", 1, "Développer", decidingAlone("/mattpocock-skills:implement 1"), "Développement · #1 Ticket 1"],
+    ["un lot", project([ticket(1, { kind: "batch", subTicketCount: 2 }), ticket(2, { parent: 1 })]), "development", 1, "Développer", decidingAlone("/mattpocock-skills:implement 1"), "Développement · #1 Ticket 1"],
+    ["une change spec découpée", project([ticket(1, { kind: "changeSpec", subTicketCount: 2 }), ticket(2, { parent: 1 })]), "development", 1, "Développer", decidingAlone("/mattpocock-skills:implement-spec 1"), "Développement · #1 Ticket 1"],
+    ["une pull request en brouillon de deux tickets", project([ticket(1), ticket(2)], [pullRequest(9, { draft: true, closes: [2, 1] })]), "development", 1, "Relancer", decidingAlone("/mattpocock-skills:implement 1 2"), "Développement · #1, #2 Pull request 9"],
+    ["une pull request en brouillon d'une change spec", project([ticket(1, { kind: "changeSpec", subTicketCount: 1 }), ticket(2, { parent: 1 })], [pullRequest(9, { draft: true, closes: [2] })]), "development", 1, "Relancer", decidingAlone("/mattpocock-skills:implement-spec 1"), "Développement · #1 Ticket 1"],
+    ["une pull request en conflit", project([ticket(1), ticket(2)], [pullRequest(9, { conflicting: true, closes: [1, 2] })]), "rework", 1, "Reprendre", decidingAlone("/charlouze-skills:rework-pr 9"), "Reprise · #1, #2 Pull request 9"],
+    ["une reprise restée en brouillon, sans ticket", project([], [pullRequest(9, { draft: true, lastReview: "changesRequested", discussion: unanswered })]), "rework", 9, "Relancer", decidingAlone("/charlouze-skills:rework-pr 9"), "Reprise · PR #9 Pull request 9"],
+  ])("envoie la commande, seule sur sa ligne, et nomme le thread, pour %s", (_, project, step, number, label, message, threadTitle) => {
     expect(actions(project)).toEqual([{ label, target: { kind: "launch", request: request(step, number), inactive: false } }]);
     expect(readLaunch(project, [], request(step, number))).toEqual({ kind: "allowed", message, threadTitle });
+  });
+
+  it.each<[Step, DashboardProject, string]>([
+    ["framing", project([ticket(1, { kind: "changeSpec" }), ticket(2)]), "En cadrage"],
+    ["development", project([ticket(1), ticket(2)]), "En développement"],
+    ["rework", project([ticket(1), ticket(2)], [pullRequest(9, { conflicting: true, closes: [1] })]), "En reprise"],
+  ])("rattache à son seul chantier le thread qui reçoit la commande et la demande de trancher seul : %s", (step, project, stepName) => {
+    const launched = readLaunch(project, [], request(step));
+    const own = thread([human(launched.kind === "allowed" ? launched.message : "")], { working: true });
+
+    expect(stepNames(project, own).sort()).toEqual([`#1 : ${stepName}`, "#2 : Prêt à développer"]);
   });
 
   it("est refusé quand le chantier n'est plus à l'étape que voyait l'humain, ou plus là", () => {
@@ -677,7 +691,7 @@ describe("le lancement d'une étape", () => {
     it("relance avec la même commande, mais pas tant que le thread travaille", () => {
       const own = thread([human("/implement 1")]);
 
-      expect(readLaunch(ready, [own], request("development"))).toEqual({ kind: "allowed", message: "/mattpocock-skills:implement 1", threadTitle: "Développement · #1 Ticket 1" });
+      expect(readLaunch(ready, [own], request("development"))).toEqual({ kind: "allowed", message: decidingAlone("/mattpocock-skills:implement 1"), threadTitle: "Développement · #1 Ticket 1" });
       expect(readLaunch(ready, [{ ...own, working: true }], request("development"))).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
       expect(readLaunch(ready, [own, developing], request("development"))).toEqual({ kind: "refused", reason: "développement de #2 en cours sur le projet" });
       expect(readLaunch(draftWithoutTicket, [], request("development", 9))).toEqual({ kind: "refused", reason: "cette étape ne se lance pas d'ici" });
