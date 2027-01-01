@@ -52,9 +52,9 @@ S'il manque une réponse de l'humain sur un sous-ticket, le chantier reste à la
 
 ## Threads d'un chantier
 
-Les commandes d'étape sont les commandes du framework qui font le travail d'une étape. Un thread est rattaché aux tickets et aux pull requests que l'humain cite au début des arguments d'une commande d'étape : `132`, `#132`, `sur #177`, `190 193 170` ou une adresse GitHub. Un numéro cité plus loin ne compte pas. La règle est la même pour tous les threads, lancés depuis le dashboard ou non.
+Les commandes d'étape sont les commandes du framework qui font le travail d'une étape. Un thread est rattaché aux tickets et aux pull requests que l'humain cite au début des arguments d'une commande d'étape : `132`, `#132`, `sur #177`, `190 193 170` ou une adresse GitHub. Si la commande ne cite rien au début, seul compte le premier ticket ou la première pull request cité plus loin, sous la forme `#132` ou d'une adresse GitHub. La règle est la même pour tous les threads, lancés depuis le dashboard ou non.
 
-Si aucune commande d'étape du thread ne cite de ticket ni de pull request, le thread est rattaché aux tickets et aux pull requests que l'agent y crée. Un tri lancé sans numéro concerne tout le projet : il n'est rattaché à aucun chantier.
+Si aucune commande d'étape du thread ne cite de ticket ni de pull request au début de ses arguments, le thread est aussi rattaché aux tickets et aux pull requests que l'agent y crée. Un tri lancé sans numéro au début concerne tout le projet : il n'est rattaché à aucun chantier.
 
 Un thread enfant appartient aux mêmes chantiers que son parent et n'est pas montré à part. Un thread travaille si lui ou l'un de ses enfants travaille. Un thread sans commande d'étape n'est rattaché à rien.
 

@@ -1,7 +1,7 @@
 // Le seul endroit qui connaît le framework tel qu'il s'écrit : sur GitHub, ses labels, la section de ses consignes, et la façon dont
 // l'agent signe ses messages et y répond ; dans un thread, ses commandes et les tickets qu'il crée. Un label ou une commande
 // renommés ne se changent qu'ici.
-import type { GithubNumber, Step, Ticket } from "./model";
+import type { GithubNumber, Step, StepCommand, Ticket } from "./model";
 
 const INSTRUCTIONS_SECTION = /^## charlouze-skills\s*$/m;
 const SET_ASIDE_LABEL = "wontfix";
@@ -31,10 +31,12 @@ export const LAUNCHED_COMMANDS = {
   guidedReview: "/charlouze-skills:guided-review",
   rework: "/charlouze-skills:rework-pr",
 };
-/** Une commande au tout début d'un message, avec ou sans le préfixe de son plugin, et la première ligne de ses arguments. */
-const COMMAND = /^\s*\/(?:(?:mattpocock|charlouze)-skills:)?([\w-]+)(?!\S)\s*(.*)/;
+/** Une commande au tout début d'un message, avec ou sans le préfixe de son plugin, et ses arguments. */
+const COMMAND = /^\s*\/(?:(?:mattpocock|charlouze)-skills:)?([\w-]+)(?!\S)\s*([\s\S]*)/;
 /** Un numéro ou une adresse GitHub, à la suite des précédents. « 3px » et « 1.5 » ne citent rien. */
 const CITED = /[\s,]*(?:#?(\d+)|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)[^\s,]*)(?![\w-]|\.\d)/y;
+/** Au milieu d'une phrase, un numéro ne cite que précédé de « # » : ni « 12 », ni « moi/projet#12 ». Mêmes groupes que `CITED`. */
+const CITED_LATER = /(?<![\w/&-])#(\d+)(?![\w-]|\.\d)|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/;
 
 /** Dans une commande shell, les textes qu'elle passe : ils citent des numéros sans agir dessus. */
 const SHELL_TEXTS = /<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\s*\2(?!\S)|"(?:\\.|[^"\\])*"|'[^']*'/g;
@@ -61,18 +63,19 @@ export const isAgentText = (text: string) => [AGENT_MARK, TRIAGE_DISCLAIMER].som
 /** Le lien du message auquel ce commentaire de l'agent répond, sur sa première ligne, ou `null`. */
 export const answeredUrl = (comment: string) => new RegExp(`^${AGENT_MARK} (\\S+)\\s*$`, "mu").exec(comment.split("\n")[0]!)?.[1] ?? null;
 
-/** La commande d'étape qu'est ce message de l'humain, et ce qu'il cite au début de ses arguments ; `null` s'il n'en est pas une. */
-export function readStepCommand(message: string): { step: Step; cited: GithubNumber[] } | null {
-  const [, name = "", firstLine = ""] = COMMAND.exec(message) ?? [];
+const toGithubNumber = ([, number, repositoryName, numberInUrl]: RegExpExecArray): GithubNumber => ({ repositoryName: repositoryName ?? null, number: Number(number ?? numberInUrl) });
+
+/** La commande d'étape qu'est ce message de l'humain, et ce qu'il cite ; `null` s'il n'en est pas une. */
+export function readStepCommand(message: string): Omit<StepCommand, "at"> | null {
+  const [, name = "", args = ""] = COMMAND.exec(message) ?? [];
   const step = STEP_BY_COMMAND.get(name);
   if (step === undefined) return null;
-  const args = firstLine.replace(/^sur\s+/i, "");
+  const opening = args.split("\n", 1)[0]!.replace(/^sur\s+/i, "");
   const cited: GithubNumber[] = [];
   CITED.lastIndex = 0;
-  for (let match = CITED.exec(args); match !== null; match = CITED.exec(args)) {
-    cited.push({ repositoryName: match[2] ?? null, number: Number(match[1] ?? match[3]) });
-  }
-  return { step, cited };
+  for (let match = CITED.exec(opening); match !== null; match = CITED.exec(opening)) cited.push(toGithubNumber(match));
+  const later = cited.length === 0 ? CITED_LATER.exec(args) : null;
+  return { step, cited, citedLater: later && toGithubNumber(later) };
 }
 
 /** Les tickets et les pull requests que crée cette commande shell de l'agent. */

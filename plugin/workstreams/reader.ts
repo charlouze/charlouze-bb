@@ -452,7 +452,7 @@ function readTopThreads(threads: DashboardThread[]): TopThread[] {
   return threads.filter((thread) => topThreadOf(thread) === thread).map((thread) => ({ ...thread, working: working.has(thread) && !thread.archived, askingThreadId: askingIn(thread)?.id ?? null }));
 }
 
-/** Si la dernière commande de ce thread est un tri sans numéro, qui concerne tout ce projet. */
+/** Si la dernière commande de ce thread est un tri sans numéro au début, qui concerne tout ce projet. */
 function triagesProject({ id }: Pick<DashboardProject, "id">, { projectId, summary }: DashboardThread): boolean {
   const last = summary?.commands.at(-1);
   return projectId === id && last?.step === "triage" && last.cited.length === 0;
@@ -463,14 +463,16 @@ function attachedNumbers({ id, repositoryName }: Pick<DashboardProject, "id" | "
   if (summary === null) return [];
   const { commands, created } = summary;
   const cited = commands.flatMap((command) => command.cited);
-  // Un tri sans numéro concerne tout le projet : ce qu'il crée ne le rattache à rien.
-  const attached = cited.length > 0 || commands.every(({ step }) => step === "triage") ? cited : created;
-  return attached
+  // Un tri sans numéro au début concerne tout le projet : ni ce qu'il cite plus loin ni ce qu'il crée ne le rattache à rien.
+  const besidesTriage = commands.filter(({ step }) => step !== "triage");
+  const citedLater = besidesTriage.flatMap((command) => command.citedLater ?? []);
+  const followsCreated = cited.length === 0 && besidesTriage.length > 0;
+  return [...cited, ...citedLater, ...(followsCreated ? created : [])]
     .filter((known) => (known.repositoryName === null ? projectId === id : known.repositoryName.toLowerCase() === repositoryName.toLowerCase()))
     .map(({ number }) => number);
 }
 
-/** Parmi les numéros auxquels ce thread est rattaché, ceux qu'il a cadrés : ceux que citent ses commandes de cadrage, ou à défaut ceux qu'il a créés. */
+/** Parmi les numéros auxquels ce thread est rattaché, ceux qu'il a cadrés : ceux que citent ses commandes de cadrage et, si aucune ne cite rien au début, ceux qu'il a créés. */
 function framedNumbers(project: DashboardProject, thread: DashboardThread): number[] {
   if (thread.summary === null) return [];
   const attached = attachedNumbers(project, thread);

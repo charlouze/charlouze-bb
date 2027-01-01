@@ -112,9 +112,18 @@ export interface GithubNumber {
 }
 /** Ce qui se passe dans un thread et sert à le résumer. */
 export type ThreadEntry = { kind: "humanMessage"; text: string; at: number } | { kind: "shellCommand"; command: string; output: string };
+/** Une commande d'étape qu'un thread a reçue. */
+export interface StepCommand {
+  step: Step;
+  /** Ce qu'elle cite au début de ses arguments. */
+  cited: GithubNumber[];
+  /** Si elle ne cite rien au début, le premier ticket ou la première pull request qu'elle cite plus loin, ou `null`. */
+  citedLater: GithubNumber | null;
+  at: number;
+}
 export interface ThreadSummary {
   /** Les commandes d'étape qu'il a reçues, dans l'ordre. */
-  commands: { step: Step; cited: GithubNumber[]; at: number }[];
+  commands: StepCommand[];
   /** Les tickets et les pull requests que l'agent y a créés. */
   created: GithubNumber[];
 }

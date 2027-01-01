@@ -282,7 +282,6 @@ describe("les threads d'un chantier", () => {
     ["/mattpocock-skills:implement https://github.com/moi/projet/issues/116", [116], []],
     ["/implement https://github.com/Moi/Projet/issues/116#issuecomment-820 117", [116, 117], []],
     ["/mattpocock-skills:implement 132 comme le dit #11", [132], [11]],
-    ["/mattpocock-skills:implement la première change spec de la carte #11, « Voir les chantiers »", [], [11]],
     ["/implement 132\n\n11 tickets en tout", [132], [11]],
     ["/implement 3px de marge", [], [3]],
     ["/implement https://github.com/moi/autre/issues/116", [], [116]],
@@ -290,6 +289,19 @@ describe("les threads d'un chantier", () => {
     ["/setup-charlouze-skills 132", [], [132]],
     ["/autre-plugin:implement 132", [], [132]],
   ])("suivent les numéros cités au début des arguments : %s", (command, attached, others) => {
+    expect(stepNames(readyTickets(...attached, ...others), thread([human(command)]))).toEqual(expect.arrayContaining([...developed(...attached), ...ready(...others)]));
+  });
+
+  it.each<[string, number[], number[]]>([
+    ["/mattpocock-skills:implement la première change spec de la carte #11, « Voir les chantiers »", [11], []],
+    ["/implement le ticket (#12), puis #14 et https://github.com/moi/projet/issues/15", [12], [14, 15]],
+    ["/implement ce que dit https://github.com/moi/projet/issues/116#issuecomment-820, puis #12", [116], [12]],
+    ["/implement ce plan\n\nIl vient de #12.", [12], []],
+    ["/implement les 3 points du plan, puis #12", [12], [3]],
+    ["/implement le ticket 12", [], [12]],
+    ["/implement la marge de #12px, comme moi/autre#13", [], [12, 13]],
+    ["/implement comme https://github.com/moi/autre/issues/116, puis #12", [], [12, 116]],
+  ])("suivent, si rien n'est cité au début, le premier ticket cité plus loin par # ou par adresse : %s", (command, attached, others) => {
     expect(stepNames(readyTickets(...attached, ...others), thread([human(command)]))).toEqual(expect.arrayContaining([...developed(...attached), ...ready(...others)]));
   });
 
@@ -307,13 +319,20 @@ describe("les threads d'un chantier", () => {
     expect(stepNames(project([ticket(1)], pullRequests), thread([human("/guided-review 8")]))).toEqual(["#1 : En revue"]);
   });
 
-  describe("sans numéro cité", () => {
+  describe("sans numéro cité au début", () => {
     const toFrame = project([ticket(159, { labelStep: "framing" }), ticket(11, { kind: "wayfinderMap" })]);
     const framed = (number: number) => (number === 159 ? [159, 11] : [11, 159]).map((known) => `#${known} : ${known === number ? "En cadrage" : "À cadrer"}`);
     const created = shell('$G issue create --parent 11 --title "Voir"; $G issue edit 11', "https://github.com/moi/projet/issues/159\nhttps://github.com/moi/projet/issues/11\n");
 
     it("suivent le ticket que l'agent crée, et non celui que la même commande modifie", () => {
-      expect(stepNames(toFrame, thread([human("/mattpocock-skills:to-spec la première change spec de la carte #11"), created]))).toEqual(framed(159));
+      expect(stepNames(toFrame, thread([human("/mattpocock-skills:to-spec la première change spec de la carte"), created]))).toEqual(framed(159));
+    });
+
+    it("suivent à la fois le ticket cité plus loin et ceux que l'agent crée", () => {
+      const more = shell("gh issue create", "https://github.com/moi/projet/issues/160\n");
+      const three = project([ticket(159, { labelStep: "framing" }), ticket(160, { labelStep: "framing" }), ticket(11, { kind: "wayfinderMap" })]);
+
+      expect(stepNames(three, thread([human("/mattpocock-skills:to-spec la première change spec de la carte #11"), created, more])).sort()).toEqual(["#11 : En cadrage", "#159 : En cadrage", "#160 : En cadrage"]);
     });
 
     it.each([
@@ -330,9 +349,11 @@ describe("les threads d'un chantier", () => {
     });
 
     it.each<[string, ThreadEntry[]]>([
-      ["une commande cite un ticket", [human("/to-spec 1"), created]],
+      ["une commande cite un ticket au début", [human("/to-spec 1"), created]],
+      ["une seule de ses commandes cite un ticket au début", [human("/to-spec 1"), human("/to-spec la suite de #2", 2), created]],
       ["le thread n'a pas de commande d'étape", [human("Note cette idée"), created]],
       ["le thread n'a fait qu'un tri", [human("/mattpocock-skills:triage"), created]],
+      ["le thread n'a fait qu'un tri, qui cite un ticket plus loin", [human("/mattpocock-skills:triage surtout #11"), created]],
       ["l'agent n'a fait que lire ou commenter", [human("/to-spec"), shell("gh issue view 159 --json url", "https://github.com/moi/projet/issues/159"), shell("gh issue create", "https://github.com/moi/projet/issues/159#issuecomment-1")]],
     ])("ne suivent aucun ticket créé quand %s", (_, entries) => {
       expect(stepNames(toFrame, thread(entries))).toEqual(framed(0));
@@ -716,6 +737,13 @@ describe("le tri d'un projet", () => {
     expect(readLaunch(toTriage(1, 2), [triaging], request)).toEqual({ kind: "refused", reason: "un tri travaille déjà sur ce projet" });
     // Le dernier ticket est trié, mais l'agent n'a pas fini.
     expect(projectTriages([project([])], triaging)).toMatchObject([{ tickets: [], working: true, action: opened }]);
+  });
+
+  it("reste celui du projet quand il cite un ticket au milieu d'une phrase", () => {
+    const citing = thread([human("/triage en commençant par #1")], working);
+
+    expect(projectTriages([toTriage(1, 2)], citing)).toMatchObject([{ tickets: [{ reference: "#1" }, { reference: "#2" }], working: true }]);
+    expect(readLaunch(toTriage(1, 2), [citing], request)).toEqual({ kind: "refused", reason: "un tri travaille déjà sur ce projet" });
   });
 
   it("qui pose une question attend l'humain", () => {
