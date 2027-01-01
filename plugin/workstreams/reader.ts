@@ -176,7 +176,7 @@ const KIND_NAMES = { changeSpec: "Change spec", batch: "Lot", wayfinderMap: "Car
 const MAIN_TICKET_NAMES = { changeSpec: "La change spec", batch: "Le lot", wayfinderMap: "La carte wayfinder" };
 
 export function readDashboard(projects: DashboardProject[], threads: DashboardThread[]): DashboardView {
-  const topThreads = readTopThreads(threads);
+  const topThreads = readTopThreads(threads, projects);
   const shown = projects.filter(({ lastReading }) => lastReading?.kind !== "withoutFramework");
   const workstreams = shown.flatMap((project) => readWorkstreams(project, topThreads));
   const placedCards = [...workstreams.filter((workstream) => workstream.started), ...readThreadsWithoutWorkstream(shown, topThreads, workstreams)].sort(byTurn);
@@ -206,7 +206,7 @@ export function readDashboard(projects: DashboardProject[], threads: DashboardTh
 export function readLaunch(project: DashboardProject, threads: DashboardThread[], request: LaunchRequest): LaunchPermission {
   // Avant de chercher le chantier : un projet jamais lu n'en a aucun.
   if (project.failure !== null) return { kind: "refused", reason: unreadableReason(project.failure) };
-  const topThreads = readTopThreads(threads);
+  const topThreads = readTopThreads(threads, [project]);
   const workstreams = readWorkstreams(project, topThreads);
   if (!("workstreamId" in request)) return readProjectTriage(project, topThreads, workstreams).launchPermission;
   const { workstreamId, step } = request;
@@ -219,7 +219,7 @@ export function readLaunch(project: DashboardProject, threads: DashboardThread[]
 /** La page du chantier auquel appartient ce ticket ou cette pull request : l'adresse d'un ticket sert encore quand une pull request le réunit à un autre. */
 export function readWorkstreamPage(project: DashboardProject, threads: DashboardThread[], number: number, closed: ClosedSubTickets): WorkstreamPageReading {
   if (project.lastReading === null) return { kind: "unread", failure: project.failure };
-  const topThreads = readTopThreads(threads);
+  const topThreads = readTopThreads(threads, [project]);
   const workstream = findWorkstream(project, topThreads, number);
   if (workstream === undefined) return { kind: "gone" };
   const { mainTickets, subTickets, pullRequests, reason, numbers } = workstream.contents;
@@ -498,13 +498,33 @@ interface TopThread extends DashboardThread {
   /** Celui qui pose une question à l'humain, lui-même ou l'un de ses enfants, ou `null`. */
   askingThreadId: string | null;
 }
-/** Les threads de premier niveau. Archivé, un thread ne travaille plus. */
-function readTopThreads(threads: DashboardThread[]): TopThread[] {
+/** Les threads de premier niveau. Archivé, un thread ne travaille plus ; et sa revue guidée n'attend plus rien une fois sa pull request fermée. */
+function readTopThreads(threads: DashboardThread[], projects: DashboardProject[]): TopThread[] {
   const topThreadOf = topThreadFinder(threads);
   const working = new Set(threads.filter((thread) => thread.working).map(topThreadOf));
   const asking = threads.filter((thread) => thread.hasPendingInteraction);
   const askingIn = (topThread: DashboardThread) => (topThread.hasPendingInteraction ? topThread : asking.find((thread) => topThreadOf(thread) === topThread));
-  return threads.filter((thread) => topThreadOf(thread) === thread).map((thread) => ({ ...thread, working: working.has(thread) && !thread.archived, askingThreadId: askingIn(thread)?.id ?? null }));
+  return threads.filter((thread) => topThreadOf(thread) === thread).map((thread) => ({
+    ...thread,
+    working: working.has(thread) && !thread.archived,
+    askingThreadId: askingIn(thread)?.id ?? null,
+    sittingExpectation: thread.sittingExpectation && reviewsClosedPullRequest(thread, projects) ? { ...thread.sittingExpectation, guidedReview: null } : thread.sittingExpectation,
+  }));
+}
+
+/** Si la pull request de la dernière revue guidée de ce thread, celle que cite sa commande ou à défaut qu'il a créée, est fermée ; faux tant qu'on ne le sait pas. */
+function reviewsClosedPullRequest(thread: DashboardThread, projects: DashboardProject[]): boolean {
+  const command = thread.summary?.commands.filter(({ step }) => step === "review").at(-1);
+  if (command === undefined) return false;
+  const reviewing = { ...thread, summary: { ...thread.summary!, commands: [command] } };
+  return projects.some((project) => {
+    const { lastReading, readAt, failure } = project;
+    // Une lecture plus ancienne que la commande peut dater d'avant la pull request.
+    if (failure !== null || lastReading?.kind !== "read" || readAt! < command.at) return false;
+    const numbers = attachedNumbers(project, reviewing);
+    // Un ticket ouvert, cité ou créé à la place de la pull request, ne dit rien d'elle.
+    return numbers.length > 0 && ![...lastReading.tickets, ...lastReading.pullRequests].some(({ number }) => numbers.includes(number));
+  });
 }
 
 /** Si la dernière commande de ce thread est un tri sans numéro au début, qui concerne tout ce projet. */

@@ -969,6 +969,38 @@ describe("un thread sans chantier", () => {
   });
 });
 
+describe("une revue guidée dont la review n'est pas postée", () => {
+  const reviewing = (command: string) => thread([human(command)], { working: true, sittingExpectation: { currentSeries: null, guidedReview: { unjudgedCount: 2, reviewPosted: false } } });
+  const awaiting = (project: DashboardProject, command = "/guided-review 9") => readDashboard([project], [reviewing(command)]).awaitingHuman.filter(({ detail }) => detail?.startsWith("Revue prête"));
+
+  it("n'attend plus l'humain une fois sa pull request fermée", () => {
+    expect(awaiting(project([], [pullRequest(9)]))).toHaveLength(1);
+    expect(awaiting(project([], [pullRequest(8)]))).toEqual([]);
+  });
+
+  it("n'attend plus l'humain une fois fermée la pull request qu'a créée son thread, quand la commande n'en cite pas", () => {
+    const created = { ...reviewing("/guided-review"), summary: summarizeThread([human("/implement ce plan"), shell("gh pr create", "https://github.com/moi/projet/pull/9"), human("/guided-review", 2)], { working: true }) };
+
+    expect(readDashboard([project([], [pullRequest(9)])], [created]).awaitingHuman).toMatchObject([{ reference: "PR #9", action: { label: "Relire" } }]);
+    expect(readDashboard([project([])], [created])).toMatchObject({ awaitingHuman: [], withoutHuman: [{ whoActs: "agent" }] });
+  });
+
+  it("ne garde pas à l'écran son thread arrêté, une fois la pull request fermée", () => {
+    const stopped = { ...reviewing("/guided-review 9"), working: false };
+
+    expect(readDashboard([project([], [pullRequest(8)])], [stopped])).toMatchObject({ awaitingHuman: [{ reference: "PR #8" }], withoutHuman: [] });
+  });
+
+  it.each<[string, DashboardProject, string?]>([
+    ["le projet n'a pas pu être relu", project([], [], { failure: "noAnswer" })],
+    ["sa dernière lecture est plus ancienne que la commande", project([], [], { readAt: 0 })],
+    ["rien ne dit quelle est sa pull request", project([]), "/guided-review"],
+    ["elle cite un ticket ouvert", project([ticket(9)])],
+  ])("attend encore l'humain quand %s", (_, project, command) => {
+    expect(awaiting(project, command)).toHaveLength(1);
+  });
+});
+
 describe("la page d'un chantier", () => {
   const noneClosed: ClosedSubTickets = { tickets: [], failure: null };
   const page = (project: DashboardProject, number: number, { threads = [], closed = noneClosed }: { threads?: DashboardThread[]; closed?: ClosedSubTickets } = {}) => {

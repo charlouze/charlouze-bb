@@ -66,7 +66,7 @@ Un thread s'occupe de l'étape d'un chantier s'il lui est rattaché, s'il n'est 
 
 C'est à l'humain d'agir si un thread qui s'occupe de l'étape du chantier attend une réponse de sa part, même si un autre thread travaille. Sinon, c'est à l'agent d'agir si un thread du chantier travaille et n'attend pas de réponse de l'humain. Sauf si un thread qui s'occupe de son étape, ou qui travaille, attend une réponse de l'humain, le chantier est en attente s'il est bloqué, ou si aucun thread ne s'occupe de son étape et qu'un autre développement du projet empêche de la lancer. Dans tous les autres cas, c'est à l'humain d'agir.
 
-Un thread attend une réponse de l'humain s'il a une série en cours, une revue guidée dont la review n'est pas postée, ou une question que l'agent a posée avec l'outil de bb. D'un thread enfant, seule une question posée avec l'outil de bb compte. Une série en cours ne compte plus une fois le grilling signalé comme fini.
+Un thread attend une réponse de l'humain s'il a une série en cours, une revue guidée dont la review n'est pas postée, ou une question que l'agent a posée avec l'outil de bb. D'un thread enfant, seule une question posée avec l'outil de bb compte. Une série en cours ne compte plus une fois le grilling signalé comme fini, ni une revue guidée une fois sa pull request fermée.
 
 ## Aller où l'humain doit agir
 
