@@ -112,6 +112,8 @@ Le dashboard réunit les chantiers de tous les projets. Chaque vue et chaque cha
 
 Sur téléphone, l'accueil ne montre que les chantiers commencés où c'est à l'humain d'agir, du plus proche au plus loin de la fusion. Les autres chantiers commencés sont dans une vue à part.
 
+Un thread qui a reçu une commande d'étape mais n'a pas de chantier commencé se montre avec les chantiers de son étape, tant qu'il travaille ou attend une réponse de l'humain. Son action ouvre le thread.
+
 Sur bureau, l'accueil montre tous les chantiers commencés, rangés par étape. Les reprises y sont rangées avec les revues, et les chantiers à trier ou à préciser avec les cadrages.
 
 À une même étape, les chantiers où c'est à l'humain d'agir passent en premier, puis ceux de l'agent, puis ceux en attente. À égalité, celui qui n'a pas bougé depuis le plus longtemps passe devant.

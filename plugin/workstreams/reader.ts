@@ -50,6 +50,18 @@ export interface Workstream {
   /** Ses sous-tickets où il manque une réponse de l'humain. */
   awaitingAnswer: TicketLink[];
 }
+/** Un thread qui a reçu une commande d'étape mais n'a pas de chantier, tant qu'il travaille ou attend l'humain. */
+export interface ThreadWithoutWorkstream extends Pick<Workstream, "projectName" | "title" | "whoActs" | "detail" | "stepName"> {
+  threadId: string;
+  /** Ouvre le thread, là où il attend l'humain. */
+  action: Action;
+}
+/** Ce que montre une carte de l'accueil ; seul un thread sans chantier a un `threadId`. */
+export type DashboardCard = Workstream | ThreadWithoutWorkstream;
+export interface KanbanColumn {
+  name: string;
+  cards: DashboardCard[];
+}
 export interface WorkstreamGroup {
   name: string;
   workstreams: Workstream[];
@@ -71,12 +83,12 @@ export interface BacklogGroup extends WorkstreamGroup {
   projectTriages?: ProjectTriage[];
 }
 export interface DashboardView {
-  /** L'accueil du téléphone : les chantiers commencés où c'est à l'humain d'agir, du plus proche au plus loin de la fusion. */
-  awaitingHuman: Workstream[];
-  /** Les autres chantiers commencés, dans le même ordre : ils avancent sans l'humain, ou patientent. */
-  withoutHuman: Workstream[];
-  /** L'accueil du bureau : tous les chantiers commencés, dans leurs colonnes, vides comprises. */
-  kanban: WorkstreamGroup[];
+  /** L'accueil du téléphone : les chantiers commencés et les threads sans chantier où c'est à l'humain d'agir, du plus proche au plus loin de la fusion. */
+  awaitingHuman: DashboardCard[];
+  /** Les autres, dans le même ordre : ils avancent sans l'humain, ou patientent. */
+  withoutHuman: DashboardCard[];
+  /** L'accueil du bureau : tous les chantiers commencés et les threads sans chantier, dans leurs colonnes, vides comprises. */
+  kanban: KanbanColumn[];
   /** Les chantiers pas commencés, par étape ; sans les étapes qui n'en ont pas. */
   backlog: BacklogGroup[];
   /** Les projets lus, qui suivent le framework. */
@@ -167,19 +179,19 @@ export function readDashboard(projects: DashboardProject[], threads: DashboardTh
   const topThreads = readTopThreads(threads);
   const shown = projects.filter(({ lastReading }) => lastReading?.kind !== "withoutFramework");
   const workstreams = shown.flatMap((project) => readWorkstreams(project, topThreads));
-  const started = workstreams.filter((workstream) => workstream.started).sort(byTurn);
-  const byStep = STEPS.flatMap(({ step }) => started.filter((workstream) => workstream.step === step));
+  const placedCards = [...workstreams.filter((workstream) => workstream.started), ...readThreadsWithoutWorkstream(shown, topThreads, workstreams)].sort(byTurn);
+  const byStep = STEPS.flatMap(({ step }) => placedCards.filter((placed) => placed.step === step));
   const notStarted = workstreams.filter((workstream) => !workstream.started).sort((a, b) => a.openedAt - b.openedAt);
   const backlogOf = (step: Step) => notStarted.filter((workstream) => workstream.step === step);
   const projectTriages = readProjectTriages(shown, topThreads, workstreams, backlogOf("triage"));
   return {
-    awaitingHuman: byStep.filter(({ whoActs }) => whoActs === "human").map(toWorkstream),
-    withoutHuman: byStep.filter(({ whoActs }) => whoActs !== "human").map(toWorkstream),
+    awaitingHuman: byStep.filter(({ whoActs }) => whoActs === "human").map(toCard),
+    withoutHuman: byStep.filter(({ whoActs }) => whoActs !== "human").map(toCard),
     kanban: COLUMNS.map(({ name, steps, underway }) => ({
       name,
-      workstreams: started
-        .filter((workstream) => steps.includes(workstream.step) && (underway === undefined || workstream.underway === underway))
-        .map((workstream) => ({ ...toWorkstream(workstream), detail: columnDetail(workstream, steps[0]!) })),
+      cards: placedCards
+        .filter((placed) => steps.includes(placed.step) && (underway === undefined || placed.underway === underway))
+        .map((placed) => ({ ...toCard(placed), detail: columnDetail(placed, steps[0]!) })),
     })),
     backlog: BACKLOG_SECTIONS.map(({ name, step }) => ({ name, workstreams: backlogOf(step).map(toWorkstream), ...(step === "triage" && { projectTriages }) })).filter(
       ({ workstreams, projectTriages = [] }) => workstreams.length + projectTriages.length > 0,
@@ -273,18 +285,23 @@ export function concernsProject(project: Pick<DashboardProject, "id" | "reposito
   return triagesProject(project, topThread) || attachedNumbers(project, topThread).length > 0;
 }
 
-/** Un chantier, et ce qui dit où le ranger dans chaque vue. */
-interface PlacedWorkstream extends Workstream {
+/** Ce qui dit où ranger une carte sur l'accueil. */
+interface Placement {
   step: Step;
-  launchPermission: LaunchPermission;
   /** Si son étape est en cours : un thread la mène, ou sa pull request est en brouillon. */
   underway: boolean;
+  lastMovedAt: number;
+}
+interface PlacedThreadWithoutWorkstream extends ThreadWithoutWorkstream, Placement {}
+/** Un chantier, et ce qui dit où le ranger dans chaque vue. */
+interface PlacedWorkstream extends Workstream, Placement {
+  launchPermission: LaunchPermission;
   started: boolean;
   /** L'ouverture de son ticket ; sans ticket, il est commencé, et elle ne sert pas. */
   openedAt: number;
-  lastMovedAt: number;
   contents: WorkstreamContents;
 }
+type PlacedCard = PlacedWorkstream | PlacedThreadWithoutWorkstream;
 /** Ce que réunit un chantier, pour sa page. */
 interface WorkstreamContents {
   mainTickets: Ticket[];
@@ -297,10 +314,12 @@ interface WorkstreamContents {
 }
 
 const toWorkstream = ({ step, launchPermission, underway, started, openedAt, lastMovedAt, contents, ...workstream }: PlacedWorkstream): Workstream => workstream;
+const toThreadWithoutWorkstream = ({ step, underway, lastMovedAt, ...thread }: PlacedThreadWithoutWorkstream): ThreadWithoutWorkstream => thread;
+const toCard = (placed: PlacedCard): DashboardCard => ("threadId" in placed ? toThreadWithoutWorkstream(placed) : toWorkstream(placed));
 /** L'humain, puis l'agent, puis l'attente ; à égalité, celui qui n'a pas bougé depuis le plus longtemps. */
-const byTurn = (a: PlacedWorkstream, b: PlacedWorkstream) => TURNS.indexOf(a.whoActs) - TURNS.indexOf(b.whoActs) || a.lastMovedAt - b.lastMovedAt;
-/** Le détail d'un chantier dans une colonne : il dit aussi son étape quand le nom de la colonne ne la dit pas, ou quand il n'y a rien d'autre à dire. */
-const columnDetail = ({ step, stepName, detail }: PlacedWorkstream, columnStep: Step) => (detail === null ? stepName : step === columnStep ? detail : `${stepName} · ${detail}`);
+const byTurn = (a: PlacedCard, b: PlacedCard) => TURNS.indexOf(a.whoActs) - TURNS.indexOf(b.whoActs) || a.lastMovedAt - b.lastMovedAt;
+/** Le détail d'une carte dans une colonne : il dit aussi son étape quand le nom de la colonne ne la dit pas, ou quand il n'y a rien d'autre à dire. */
+const columnDetail = ({ step, stepName, detail }: PlacedCard, columnStep: Step) => (detail === null ? stepName : step === columnStep ? detail : `${stepName} · ${detail}`);
 
 const findWorkstream = (project: DashboardProject, topThreads: TopThread[], number: number) => readWorkstreams(project, topThreads).find(({ contents }) => contents.numbers.includes(number));
 
@@ -398,6 +417,35 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
   // Un chantier à trier que personne ne trie à part l'est avec tous ceux du projet.
   const { action } = readProjectTriage(project, topThreads, workstreams);
   return workstreams.map((workstream) => (workstream.step === "triage" && workstream.action === null ? { ...workstream, action } : workstream));
+}
+
+/** Les threads de ces projets qui ont reçu une commande d'étape et n'ont aucun de ces chantiers, tant qu'ils travaillent ou attendent l'humain. */
+function readThreadsWithoutWorkstream(projects: DashboardProject[], topThreads: TopThread[], workstreams: PlacedWorkstream[]): PlacedThreadWithoutWorkstream[] {
+  const hasWorkstream = (thread: TopThread) =>
+    projects.some((project) => {
+      const attached = attachedNumbers(project, thread);
+      return workstreams.some(({ projectId, contents }) => projectId === project.id && contents.numbers.some((number) => attached.includes(number)));
+    });
+  return topThreads.flatMap((thread) => {
+    // Avant la première lecture de son projet, on ne sait pas s'il a un chantier.
+    const project = projects.find(({ id, lastReading }) => id === thread.projectId && lastReading !== null);
+    const command = thread.summary?.commands.at(-1);
+    const expectation = expectationOf(thread);
+    if (project === undefined || command === undefined || thread.archived || (!thread.working && expectation === null) || hasWorkstream(thread)) return [];
+    const { name, withThread = name } = stepOf(command.step);
+    return {
+      threadId: thread.id,
+      projectName: project.name,
+      title: thread.title,
+      whoActs: whoActsOn([thread], thread, false, false),
+      detail: expectation?.reason ?? null,
+      action: openingOf(thread),
+      stepName: withThread,
+      step: command.step,
+      underway: true,
+      lastMovedAt: thread.lastActiveAt,
+    };
+  });
 }
 
 /** Les cartes de la section « À trier » : celle d'un projet reste tant qu'un thread le trie, même vide. `toTriage` : les chantiers de la section, dans l'ordre. */

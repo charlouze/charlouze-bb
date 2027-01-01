@@ -8,10 +8,10 @@ import { counted } from "@/lib/counted";
 import { useNarrowWindow } from "@/lib/narrow-window";
 import { cn } from "@/lib/utils";
 import { Backlog } from "./backlog";
-import { CARD, Empty, GroupTitle, Notice, WHO_ACTS, WorkstreamOpening, WorkstreamSummary, WorkstreamTitle } from "./card";
+import { ActionButton, CARD, Empty, GroupTitle, Notice, WHO_ACTS, WorkstreamOpening, WorkstreamSummary, WorkstreamTitle } from "./card";
 import { PROJECT_FAILURES } from "./failures";
 import { DASHBOARD_PATH, HeaderButtons, HeaderButtonsSlot, HeaderTitle, useDashboardAddress, useOpenPage, type DashboardAddress } from "./navigation";
-import type { DashboardView, Workstream, WorkstreamGroup } from "./reader";
+import type { DashboardCard, DashboardView, KanbanColumn, ThreadWithoutWorkstream, Workstream } from "./reader";
 import { useRefreshed } from "./refreshed";
 import type { workstreamsRpcContract } from "./rpc-contract";
 import { OpenedWorkstream } from "./workstream-page";
@@ -77,11 +77,11 @@ function Home({ view, narrow }: { view: DashboardView; narrow: boolean }) {
 function PhoneHome({ view: { awaitingHuman, withoutHuman, projects, firstReadingPending } }: { view: DashboardView }) {
   return (
     <>
-      {withoutHuman.length > 0 && <WithoutHumanBanner workstreams={withoutHuman} />}
+      {withoutHuman.length > 0 && <WithoutHumanBanner cards={withoutHuman} />}
       {awaitingHuman.length > 0 ? (
         <section aria-label={`À toi de jouer ${awaitingHuman.length}`} className="flex flex-col gap-2">
           <GroupTitle name="À toi de jouer" count={awaitingHuman.length} />
-          <WorkstreamList workstreams={awaitingHuman} />
+          <CardList cards={awaitingHuman} />
         </section>
       ) : (
         // Sans aucun projet lu, on n'en sait rien.
@@ -92,11 +92,11 @@ function PhoneHome({ view: { awaitingHuman, withoutHuman, projects, firstReading
   );
 }
 
-/** Combien de chantiers avancent sans l'humain ou patientent, et le chemin vers eux. */
-function WithoutHumanBanner({ workstreams }: { workstreams: Workstream[] }) {
+/** Combien de chantiers avancent sans l'humain ou patientent, threads sans chantier compris, et le chemin vers eux. */
+function WithoutHumanBanner({ cards }: { cards: DashboardCard[] }) {
   const openPage = useOpenPage();
-  const agentCount = workstreams.filter(({ whoActs }) => whoActs === "agent").length;
-  const waitingCount = workstreams.length - agentCount;
+  const agentCount = cards.filter(({ whoActs }) => whoActs === "agent").length;
+  const waitingCount = cards.length - agentCount;
   return (
     <div className="flex items-center gap-2 rounded-lg bg-timeline-accent/10 py-2 pr-2 pl-3">
       <div className="min-w-0 flex-1">
@@ -111,18 +111,18 @@ function WithoutHumanBanner({ workstreams }: { workstreams: Workstream[] }) {
 }
 
 function WithoutHuman({ view: { withoutHuman, firstReadingPending } }: { view: DashboardView }) {
-  if (withoutHuman.length > 0) return <WorkstreamList workstreams={withoutHuman} />;
+  if (withoutHuman.length > 0) return <CardList cards={withoutHuman} />;
   return !firstReadingPending && <Empty>Aucun chantier n'avance sans toi ni ne patiente.</Empty>;
 }
 
-const Kanban = ({ columns }: { columns: WorkstreamGroup[] }) => (
+const Kanban = ({ columns }: { columns: KanbanColumn[] }) => (
   <div className="flex min-h-80 flex-1 gap-2.5 overflow-x-auto">
-    {columns.map(({ name, workstreams }) => (
-      <section key={name} aria-label={`${name} ${workstreams.length}`} className="flex min-w-52 flex-1 flex-col gap-2 overflow-y-auto rounded-lg bg-secondary p-2">
-        <GroupTitle name={name} count={workstreams.length} />
+    {columns.map(({ name, cards }) => (
+      <section key={name} aria-label={`${name} ${cards.length}`} className="flex min-w-52 flex-1 flex-col gap-2 overflow-y-auto rounded-lg bg-secondary p-2">
+        <GroupTitle name={name} count={cards.length} />
         <ul className="flex flex-col gap-2">
-          {workstreams.map((workstream) => (
-            <WorkstreamCard key={workstream.id} workstream={workstream} tag={WHO_ACTS[workstream.whoActs].name} />
+          {cards.map((card) => (
+            <HomeCard key={keyOf(card)} card={card} tag={WHO_ACTS[card.whoActs].name} />
           ))}
         </ul>
       </section>
@@ -130,15 +130,37 @@ const Kanban = ({ columns }: { columns: WorkstreamGroup[] }) => (
   </div>
 );
 
-const WorkstreamList = ({ workstreams }: { workstreams: Workstream[] }) => (
+const CardList = ({ cards }: { cards: DashboardCard[] }) => (
   <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(20rem,100%),1fr))] gap-2">
-    {workstreams.map((workstream) => (
-      <WorkstreamCard key={workstream.id} workstream={workstream} tag={workstream.stepName} />
+    {cards.map((card) => (
+      <HomeCard key={keyOf(card)} card={card} tag={card.stepName} />
     ))}
   </ul>
 );
 
+const keyOf = (card: DashboardCard) => ("threadId" in card ? card.threadId : card.id);
 /** `tag` : ce que dit l'étiquette, dont la couleur dit qui doit agir. */
+const HomeCard = ({ card, tag }: { card: DashboardCard; tag: string }) => ("threadId" in card ? <ThreadWithoutWorkstreamCard thread={card} tag={tag} /> : <WorkstreamCard workstream={card} tag={tag} />);
+
+/** Un thread sans chantier : sans page à ouvrir ni rien sur GitHub, il n'a que son action. */
+const ThreadWithoutWorkstreamCard = ({ thread: { projectName, title, whoActs, detail, action }, tag }: { thread: ThreadWithoutWorkstream; tag: string }) => (
+  <li className={cn(CARD, "flex flex-col items-start gap-1.5 px-3 py-2.5")}>
+    <div className="flex w-full items-center justify-between gap-2">
+      <Tag tone="neutral" className="min-w-0 truncate">
+        {projectName}
+      </Tag>
+      <span className="shrink-0">
+        <Tag tone={WHO_ACTS[whoActs].tone}>{tag}</Tag>
+      </span>
+    </div>
+    <h3 className="font-medium wrap-anywhere">{title}</h3>
+    {detail !== null && <p className="text-muted-foreground">{detail}</p>}
+    <div className="mt-auto">
+      <ActionButton action={action} reference={title} variant={whoActs === "human" ? "default" : "outline"} />
+    </div>
+  </li>
+);
+
 function WorkstreamCard({ workstream, tag }: { workstream: Workstream; tag: string }) {
   const { id, projectName, reference, title } = workstream;
   return (

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NARROW_WINDOW_QUERY } from "../lib/narrow-window";
 import { DASHBOARD_CHANGED } from "./channel";
-import type { DashboardView, ProjectTriage, Workstream, WorkstreamPage, WorkstreamPageReading } from "./reader";
+import type { DashboardView, ProjectTriage, ThreadWithoutWorkstream, Workstream, WorkstreamPage, WorkstreamPageReading } from "./reader";
 import type { LaunchResult } from "./rpc-contract";
 
 const app = await loadPluginApp(() => import("../app"));
@@ -81,7 +81,7 @@ describe("l'accueil du téléphone", () => {
           workstream({ id: "proj_2/9", projectName: "charlouze-bb", reference: "PR #9", title: "Prévenir", stepName: "À fusionner", detail: "Approuvée", url: "u9", action: { label: "Fusionner", target: { kind: "github", url: "u9" } } }),
           workstream({ stepName: "En cadrage", detail: "Une série de 3 questions t'attend", action: { label: "Répondre", target: { kind: "thread", threadId: "thr_1", place: "currentSeries" } } }),
         ],
-        kanban: [{ name: "Fusion", workstreams: [] }],
+        kanban: [{ name: "Fusion", cards: [] }],
       }),
     );
 
@@ -162,8 +162,8 @@ it("montre sur bureau un kanban, colonnes vides comprises, où l'étiquette dit 
     view({
       withoutHuman: [workstream()],
       kanban: [
-        { name: "Cadrage", workstreams: [workstream(), workstream({ id: "proj_1/13", whoActs: "agent" }), workstream({ id: "proj_1/14", whoActs: "waiting" })] },
-        { name: "Prêt", workstreams: [] },
+        { name: "Cadrage", cards: [workstream(), workstream({ id: "proj_1/13", whoActs: "agent" }), workstream({ id: "proj_1/14", whoActs: "waiting" })] },
+        { name: "Prêt", cards: [] },
       ],
       backlog: [{ name: "À trier", workstreams: [workstream(), workstream()] }, { name: "À cadrer", workstreams: [workstream()] }],
     }),
@@ -176,6 +176,46 @@ it("montre sur bureau un kanban, colonnes vides comprises, où l'étiquette dit 
 
   fireEvent.click(slot.getByRole("button", { name: "Backlog 3" }));
   expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "backlog", replace: false } }]);
+});
+
+describe("la carte d'un thread sans chantier", () => {
+  const thread = (facts: Partial<ThreadWithoutWorkstream> = {}): ThreadWithoutWorkstream => ({
+    threadId: "thr_7",
+    projectName: "rocca-ventura",
+    title: "Cadrer une idée",
+    whoActs: "human",
+    detail: "Une série de 2 questions t'attend",
+    action: { label: "Répondre", target: { kind: "thread", threadId: "thr_7", place: "currentSeries" } },
+    stepName: "En cadrage",
+    ...facts,
+  });
+  const working = thread({ whoActs: "agent", detail: null, action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_7", place: "conversation" } } });
+
+  it("porte son nom, et son action l'ouvre, sans page de chantier ni lien vers GitHub", async () => {
+    const slot = render(() => view({ awaitingHuman: [thread()] }));
+
+    const card = await slot.findByRole("listitem");
+    expect(card.textContent).toBe("rocca-venturaEn cadrageCadrer une idéeUne série de 2 questions t'attendRépondre");
+    expect(within(card).queryByRole("link")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Répondre Cadrer une idée" }));
+    expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_7" }]);
+  });
+
+  it("est comptée dans le bandeau du téléphone, et se retrouve dans « En cours »", async () => {
+    await render(() => view({ withoutHuman: [workstream({ whoActs: "agent" }), working] })).findByText("L'agent travaille sur 2 chantiers");
+    cleanup();
+
+    const slot = render(() => view({ withoutHuman: [working] }), "en-cours");
+    expect(await slot.findByRole("button", { name: "Ouvrir le thread Cadrer une idée" })).toBeTruthy();
+  });
+
+  it("est sur bureau dans la colonne de son étape, et dit qui doit agir", async () => {
+    setWidth("desktop");
+    const slot = render(() => view({ kanban: [{ name: "Cadrage", cards: [workstream(), { ...working, detail: "En cadrage" }] }] }));
+
+    const cards = within(await slot.findByRole("region", { name: "Cadrage 2" })).getAllByRole("listitem");
+    expect(cards[1]!.textContent).toBe("rocca-venturaAgentCadrer une idéeEn cadrageOuvrir le thread");
+  });
 });
 
 describe("le Backlog", () => {
@@ -558,7 +598,7 @@ describe("la page d'un chantier", () => {
 
   it.each(["phone", "desktop"] as const)("s'ouvre depuis une carte de l'accueil et du Backlog, dont elle garde le filtre (%s)", async (device) => {
     setWidth(device);
-    const home = render(() => view({ kanban: [{ name: "Cadrage", workstreams: [workstream()] }] }));
+    const home = render(() => view({ kanban: [{ name: "Cadrage", cards: [workstream()] }] }));
     fireEvent.click(await home.findByRole("button", { name: "Le boss de l'enjeu" }));
     expect(home.navigateCalls).toMatchObject([{ options: { subPath: "proj_1/12", experimental_search: undefined, replace: false } }]);
     cleanup();

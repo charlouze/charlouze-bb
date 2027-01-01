@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ArrivalPlace } from "../sitting";
 import type { ClosedSubTickets, DashboardProject, DashboardThread, PullRequest, Step, ThreadEntry, Ticket } from "./model";
-import { mainTicketsWithSubTickets, readDashboard, readLaunch, readWorkstreamPage, summarizeThread, type DashboardView, type Workstream } from "./reader";
+import { mainTicketsWithSubTickets, readDashboard, readLaunch, readWorkstreamPage, summarizeThread, type DashboardCard, type DashboardView, type Workstream } from "./reader";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   number,
@@ -42,9 +42,10 @@ const project = (tickets: Ticket[], pullRequests: PullRequest[] = [], facts: Par
 });
 
 /** Tous les chantiers du dashboard : les commencés, sur téléphone, puis le Backlog. */
-const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
+const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...onlyWorkstreams([...awaitingHuman, ...withoutHuman]), ...backlog.flatMap(({ workstreams }) => workstreams)];
+const onlyWorkstreams = (cards: DashboardCard[]) => cards.filter((card): card is Workstream => !("threadId" in card));
 const workstreams = (...projects: DashboardProject[]) => everyWorkstream(readDashboard(projects, []));
-const references = (workstreams: Workstream[]) => workstreams.map(({ reference }) => reference);
+const references = (cards: DashboardCard[]) => onlyWorkstreams(cards).map(({ reference }) => reference);
 /** `référence : nom de l'étape`, pour chaque chantier. */
 const summary = (...projects: DashboardProject[]) => workstreams(...projects).map(({ reference, stepName }) => `${reference} : ${stepName}`);
 
@@ -240,7 +241,7 @@ describe("les projets", () => {
   const EMPTY = {
     awaitingHuman: [],
     withoutHuman: [],
-    kanban: ["Cadrage", "Prêt", "Développement", "Revue", "Fusion"].map((name) => ({ name, workstreams: [] })),
+    kanban: ["Cadrage", "Prêt", "Développement", "Revue", "Fusion"].map((name) => ({ name, cards: [] })),
     backlog: [],
     projects: [],
     unreadable: [],
@@ -795,7 +796,7 @@ describe("le tri d'un projet", () => {
 
 describe("l'accueil et le Backlog", () => {
   const view = (project: DashboardProject, ...threads: DashboardThread[]) => readDashboard([project], threads);
-  const columns = ({ kanban }: DashboardView) => Object.fromEntries(kanban.filter(({ workstreams }) => workstreams.length > 0).map(({ name, workstreams }) => [name, references(workstreams)]));
+  const columns = ({ kanban }: DashboardView) => Object.fromEntries(kanban.filter(({ cards }) => cards.length > 0).map(({ name, cards }) => [name, references(cards)]));
   const backlog = ({ backlog }: DashboardView) => references(backlog.flatMap(({ workstreams }) => workstreams));
   const working = { working: true };
 
@@ -860,7 +861,7 @@ describe("l'accueil et le Backlog", () => {
   });
 
   it("dit sur bureau l'étape que la colonne ne dit pas", () => {
-    const details = view(everyStep, alreadyFramed).kanban.flatMap(({ workstreams }) => workstreams.map(({ reference, detail }) => [reference, detail]));
+    const details = view(everyStep, alreadyFramed).kanban.flatMap(({ cards }) => onlyWorkstreams(cards).map(({ reference, detail }) => [reference, detail]));
 
     expect(Object.fromEntries(details)).toMatchObject({ "#1": "Carte wayfinder", "#2": "À trier", "PR #11": "À relire", "PR #12": "À reprendre", "PR #13": "Approuvée" });
   });
@@ -907,6 +908,64 @@ describe("l'accueil et le Backlog", () => {
       ["À cadrer", ["proj_1/2"]],
       ["Prêts à développer", ["proj_2/7", "proj_1/1"]],
     ]);
+  });
+});
+
+describe("un thread sans chantier", () => {
+  const threadCards = (view: DashboardView) => [...view.awaitingHuman, ...view.withoutHuman].filter((card) => "threadId" in card);
+  const columnsOf = ({ kanban }: DashboardView) => kanban.filter(({ cards }) => cards.some((card) => "threadId" in card)).map(({ name }) => name);
+  const toConversation = (label: string) => ({ label, target: { kind: "thread", threadId: "thr_1", place: "conversation" } });
+  const working = { working: true };
+  const framing = (facts: Partial<DashboardThread>) => thread([human("/grill-with-docs une idée")], { title: "Une idée", ...facts });
+
+  it("se montre à son nom tant qu'il travaille, parmi les chantiers de son étape, et son action l'ouvre", () => {
+    const view = readDashboard([project([])], [framing(working)]);
+
+    expect(view.awaitingHuman).toEqual([]);
+    expect(view.withoutHuman).toEqual([{ threadId: "thr_1", projectName: "projet", title: "Une idée", whoActs: "agent", detail: null, action: toConversation("Ouvrir le thread"), stepName: "En cadrage" }]);
+    expect(columnsOf(view)).toEqual(["Cadrage"]);
+  });
+
+  it("est à l'humain quand il attend sa réponse, et l'action l'y mène, même arrêté", () => {
+    const view = readDashboard([project([])], [framing({ sittingExpectation: { currentSeries: { unansweredCount: 2 }, guidedReview: null } })]);
+
+    expect(view.withoutHuman).toEqual([]);
+    expect(view.awaitingHuman).toMatchObject([
+      { whoActs: "human", detail: "Une série de 2 questions t'attend", action: { label: "Répondre", target: { kind: "thread", threadId: "thr_1", place: "currentSeries" } } },
+    ]);
+  });
+
+  it.each<[string, DashboardProject, DashboardThread]>([
+    ["il s'est arrêté sans rien attendre", project([]), framing({})],
+    ["il est archivé", project([]), framing({ archived: true, hasPendingInteraction: true })],
+    ["il a gagné un chantier", project([ticket(1)]), { ...framing(working), summary: summarizeThread([human("/grill-with-docs une idée"), shell("gh issue create", "https://github.com/moi/projet/issues/1")], working) }],
+    ["il n'a pas reçu de commande d'étape", project([]), thread([human("Note cette idée")], working)],
+    ["son projet n'est pas au dashboard", project([], [], { lastReading: { kind: "withoutFramework" } }), framing(working)],
+    ["son projet n'a pas encore été lu", project([], [], { lastReading: null }), framing(working)],
+  ])("ne se montre pas quand %s", (_, project, thread) => {
+    expect(threadCards(readDashboard([project], [thread]))).toEqual([]);
+  });
+
+  it("se voit encore quand son ticket est déjà fermé", () => {
+    const view = readDashboard([project([ticket(2)])], [thread([human("/implement 1")], working)]);
+
+    expect(threadCards(view)).toMatchObject([{ title: "Un thread", stepName: "En développement" }]);
+    expect(columnsOf(view)).toEqual(["Développement"]);
+  });
+
+  it("ne se montre qu'une fois quand son chantier est dans un autre projet", () => {
+    const elsewhere = project([], [], { id: "proj_2", repositoryName: "moi/autre" });
+    const attached = thread([human("/implement https://github.com/moi/projet/issues/1")], { projectId: "proj_2", ...working });
+
+    expect(threadCards(readDashboard([project([ticket(1)]), elsewhere], [attached]))).toEqual([]);
+  });
+
+  it("se montre avec les cadrages quand il trie tout le projet", () => {
+    const view = readDashboard([project([ticket(1, { labelStep: "triage" })])], [thread([human("/triage")], working)]);
+
+    expect(threadCards(view)).toMatchObject([{ whoActs: "agent", stepName: "Tri" }]);
+    expect(columnsOf(view)).toEqual(["Cadrage"]);
+    expect(view.kanban[0]!.cards).toMatchObject([{ detail: "Tri" }]);
   });
 });
 
