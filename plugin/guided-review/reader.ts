@@ -223,6 +223,14 @@ export interface GuidedReviewView {
   sending: VerdictSending;
 }
 
+/** Tous les éléments de la vue, liste après liste. */
+export const itemsOf = ({ proposedChangeRequests, proposedOks, trivialItems, manualChecks }: GuidedReviewView): ReviewItem[] => [
+  ...proposedChangeRequests,
+  ...proposedOks,
+  ...trivialItems,
+  ...manualChecks,
+];
+
 /** Ce que le thread dit d'un élément : sa dernière présentation, et ce qui l'a suivie. */
 interface ItemHistory {
   presented: PresentedItem;

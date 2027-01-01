@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 import {
   composeExchange,
+  itemsOf,
   postedReviewPatch,
   pullRequestUrlToRead,
   readGuidedReview,
@@ -14,7 +15,6 @@ import {
   type GuidedReviewInput,
   type GuidedReviewView,
   type ReviewEvent,
-  type ReviewItem,
   type UnsentVerdict,
   type VerdictTextKind,
 } from "./reader";
@@ -346,7 +346,7 @@ describe("verdicts du composer", () => {
   const sent = (text: string) => {
     const view = read(["agent", presented], ["human", text]);
     return Object.fromEntries(
-      [...view.proposedChangeRequests, ...view.proposedOks, ...view.manualChecks].flatMap(({ key, sentVerdict }) => (sentVerdict === null ? [] : [[key, sentVerdict.kind]])),
+      itemsOf(view).flatMap(({ key, sentVerdict }) => (sentVerdict === null ? [] : [[key, sentVerdict.kind]])),
     );
   };
 
@@ -413,12 +413,6 @@ const request = (text: string): UnsentVerdict => ({ kind: "changeRequest", text 
 const passed: UnsentVerdict = { kind: "passed" };
 const failed = (text: string): UnsentVerdict => ({ kind: "failed", text });
 const postponed = (text = ""): UnsentVerdict => ({ kind: "postponed", text });
-const itemsOf = (view: GuidedReviewView): ReviewItem[] => [
-  ...view.proposedChangeRequests,
-  ...view.proposedOks,
-  ...view.trivialItems,
-  ...view.manualChecks,
-];
 const itemIn = (view: GuidedReviewView, key: string) => itemsOf(view).find((item) => item.key === key)!;
 
 /** Un thread où l'humain juge : `messages` peut grandir, et chaque valeur répond au message que la vue du moment désigne. */

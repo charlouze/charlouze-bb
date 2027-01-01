@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { ExchangeFailure, ExchangeGesture, useSendExchange } from "./exchange-gesture";
-import { isManualCheck, type Exchange, type GuidedReviewView, type ReviewItem, type UnsentVerdict, type VerdictSending, type VerdictTextKind } from "./guided-review/reader";
+import { isManualCheck, itemsOf, type Exchange, type GuidedReviewView, type ReviewItem, type UnsentVerdict, type VerdictSending, type VerdictTextKind } from "./guided-review/reader";
 import { MessageSending } from "./message-sending";
 import { LabelledTextBlock, ReviewItems } from "./review-items";
 import { useSaves } from "./saves";
@@ -46,7 +46,7 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
   /** Ce que l'humain écrit sur l'élément ouvert, ou `null`. */
   const [writing, setWriting] = useState<WrittenTextKind | null>(null);
   // Un trivial qui se rouvre bloque l'envoi avant même que son message arrive : les verdicts l'accepteraient.
-  const reopeningCount = useSendingCount(threadId, view.trivialItems.flatMap(({ exchanges }) => exchanges.reopening?.sendingId ?? []), "inProgress");
+  const reopeningCount = useSendingCount(threadId, itemsOf(view).flatMap(({ exchanges }) => exchanges.reopening?.sendingId ?? []), "inProgress");
   // Ce que l'humain tape, par élément, par message auquel il répond et par sorte de texte : la vue relue peut être en retard sur sa frappe.
   const [typedTexts, setTypedTexts] = useState<Record<string, string>>({});
   const items = useRef<HTMLDivElement>(null);
@@ -89,9 +89,7 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
     if (oks.some(({ key }) => key === openedNow.current)) open(null);
   };
 
-  const openedItem = frozen
-    ? undefined
-    : [...view.proposedChangeRequests, ...view.proposedOks, ...view.manualChecks].find(({ key, judging }) => key === opened && judging !== null);
+  const openedItem = frozen ? undefined : itemsOf(view).find(({ key, judging }) => key === opened && judging !== null);
   const footer = () => {
     if (openedItem === undefined) return <SendVerdicts threadId={threadId} sending={view.sending} reopeningCount={reopeningCount} onSent={onSent} />;
     // Les clés remontent le pied à chaque élément : le focus ne reste pas sur un bouton qui jugerait le suivant.
