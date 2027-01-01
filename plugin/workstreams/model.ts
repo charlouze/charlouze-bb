@@ -91,6 +91,27 @@ export interface ClosedSubTickets {
   failure: ProjectFailure | null;
 }
 
+/** Un ticket ou une pull request lu par son numéro. `closedAt` : `null` tant qu'il est ouvert. */
+const ticketOrPullRequestSchema = z.discriminatedUnion("type", [
+  ticketSchema.pick({ number: true, title: true, url: true, kind: true, parent: true }).extend({ type: z.literal("ticket"), closedAt: z.number().nullable() }),
+  pullRequestSchema.pick({ number: true, title: true, url: true, closes: true }).extend({ type: z.literal("pullRequest"), closedAt: z.number().nullable() }),
+]);
+export type TicketOrPullRequest = z.infer<typeof ticketOrPullRequestSchema>;
+/** Ce que rend la lecture de numéros donnés : ceux qui existent, dans un ordre quelconque. */
+export const numbersReadingSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("read"), found: z.array(ticketOrPullRequestSchema) }),
+  z.object({ kind: z.literal("failed"), failure: projectFailureSchema }),
+]);
+export type NumbersReading = z.infer<typeof numbersReadingSchema>;
+/** Ce que l'on sait des tickets et des pull requests fermés auxquels mènent les threads d'un projet. */
+export interface ClosedNumbers {
+  found: TicketOrPullRequest[];
+  /** Si d'autres se lisent en ce moment. */
+  inProgress: boolean;
+  /** Pourquoi la dernière tentative a échoué, ou `null`. */
+  failure: ProjectFailure | null;
+}
+
 /** Un projet de bb dont le dépôt est sur GitHub. */
 export interface DashboardProject {
   id: string;
@@ -102,6 +123,7 @@ export interface DashboardProject {
   readAt: number | null;
   /** Pourquoi la dernière tentative a échoué, ou `null` si elle a réussi. */
   failure: ProjectFailure | null;
+  closed: ClosedNumbers;
 }
 
 /** Le numéro d'un ticket ou d'une pull request que cite ou crée un thread. */

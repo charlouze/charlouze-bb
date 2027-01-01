@@ -6,7 +6,7 @@ import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 
 export const DASHBOARD_PATH = "chantiers";
 /** Les pages qui ne sont pas l'accueil, par leur sous-chemin. */
-const PAGE_TITLES = { "en-cours": "En cours", backlog: "Backlog" };
+const PAGE_TITLES = { "en-cours": "En cours", backlog: "Backlog", finis: "Finis" };
 /** Le sous-chemin d'un chantier : l'identifiant bb de son projet et son numéro, qui font aussi son `id`. */
 const WORKSTREAM_PATH = /^([^/]+)\/(\d+)$/;
 /** Le paramètre d'adresse de la page d'où l'on a ouvert un chantier. Sans lui, c'est l'accueil. */

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { runGh } from "../lib/gh";
 import { answeredUrl, followsFramework, isAgentText, readLabels } from "./framework";
 import type { Repository } from "./host-contract";
-import type { Author, ClosedSubTicketsReading, ProjectFailure, ProjectReading, PullRequest, Ticket } from "./model";
+import type { Author, ClosedSubTicketsReading, NumbersReading, ProjectFailure, ProjectReading, PullRequest, Ticket, TicketOrPullRequest } from "./model";
 import { needsDiscussion } from "./reader";
 
 // Les sous-tickets et les fils de tout coûteraient 133 points de quota par lecture ; le parent et le compte des sous-tickets, 5.
@@ -57,6 +57,22 @@ const CLOSED_SUB_TICKETS_QUERY = `query($owner: String!, $name: String!, $number
       subIssues(first: 100) { nodes { number title url state labels(first: 50) { nodes { name } } repository { nameWithOwner } } }
     }
   }
+}`;
+
+/** Cent numéros coûtent un point de quota. */
+const NUMBERS_PER_QUERY = 100;
+/** Le plus grand nombre que GitHub sait lire : au-delà, il refuse toute la requête. */
+const MAX_NUMBER = 2 ** 31 - 1;
+/** Un alias par numéro : GitHub n'en lit pas plusieurs d'un coup autrement. */
+const numbersQuery = (numbers: number[]) => `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    ${numbers.map((number) => `n${number}: issueOrPullRequest(number: ${number}) { ...found }`).join("\n    ")}
+  }
+}
+fragment found on IssueOrPullRequest {
+  __typename
+  ... on Issue { number title url closedAt labels(first: 50) { nodes { name } } parent { number repository { nameWithOwner } } repository { nameWithOwner } }
+  ... on PullRequest { number title url closedAt closingIssuesReferences(first: 50) { nodes { number repository { nameWithOwner } } } repository { nameWithOwner } }
 }`;
 
 const nodes = <Node extends z.ZodType>(node: Node) => z.object({ nodes: z.array(node) });
@@ -115,8 +131,15 @@ const closedSubTicketsSchema = z.object({
     issue: z.object({ subIssues: nodes(issueSchema.pick({ number: true, title: true, url: true, labels: true }).extend({ state: z.string(), repository: inRepository })) }),
   }),
 });
+const closable = { closedAt: z.string().nullable(), repository: inRepository };
+const foundSchema = z.discriminatedUnion("__typename", [
+  issueSchema.pick({ number: true, title: true, url: true, labels: true, parent: true }).extend({ __typename: z.literal("Issue"), ...closable }),
+  pullRequestSchema.pick({ number: true, title: true, url: true, closingIssuesReferences: true }).extend({ __typename: z.literal("PullRequest"), ...closable }),
+]);
+/** `null` : un numéro introuvable. */
+const numbersSchema = z.object({ repository: z.record(z.string(), foundSchema.nullable()) });
 /** Ce que `gh` écrit quand GitHub refuse : des erreurs GraphQL, ou un message seul. */
-const refusalSchema = z.object({ message: z.string().default(""), errors: z.array(z.object({ type: z.string().default(""), message: z.string().default("") })).default([]) });
+const refusalSchema = z.object({ message: z.string().default(""), errors: z.array(z.object({ type: z.string().default(""), path: z.array(z.unknown()).default([]), message: z.string().default("") })).default([]) });
 
 const LAST_REVIEWS = { APPROVED: "approved", CHANGES_REQUESTED: "changesRequested", DISMISSED: "dismissed" } as const;
 
@@ -131,6 +154,9 @@ export const readProject = (repository: Repository, signal: AbortSignal): Promis
 
 /** Les sous-tickets fermés de ces tickets, tous ou aucun, avec le même échec. */
 export const readClosedSubTickets = (repository: Repository, mainTickets: number[], signal: AbortSignal): Promise<ClosedSubTicketsReading> => orFailure(readClosedSubIssues(repository, mainTickets, signal));
+
+/** Les tickets et les pull requests de ces numéros, sans ceux qui sont introuvables, tous ou aucun, avec le même échec. */
+export const readNumbers = (repository: Repository, numbers: number[], signal: AbortSignal): Promise<NumbersReading> => orFailure(readFound(repository, numbers, signal));
 
 async function orFailure<Reading>(reading: Promise<Reading>): Promise<Reading | { kind: "failed"; failure: ProjectFailure }> {
   try {
@@ -180,6 +206,16 @@ async function readClosedSubIssues({ owner, name }: Repository, mainTickets: num
   return { kind: "read", tickets };
 }
 
+async function readFound({ owner, name }: Repository, numbers: number[], signal: AbortSignal): Promise<NumbersReading> {
+  const found: TicketOrPullRequest[] = [];
+  const possible = numbers.filter((number) => number > 0 && number <= MAX_NUMBER);
+  for (let start = 0; start < possible.length; start += NUMBERS_PER_QUERY) {
+    const { repository } = await query(numbersSchema, numbersQuery(possible.slice(start, start + NUMBERS_PER_QUERY)), signal, ["-f", `owner=${owner}`, "-f", `name=${name}`]);
+    found.push(...Object.values(repository).flatMap((node) => (node === null ? [] : toTicketOrPullRequest(node))));
+  }
+  return { kind: "read", found };
+}
+
 const nextPage = (page: { pageInfo: { hasNextPage: boolean; endCursor: string | null } } | undefined) => (page?.pageInfo.hasNextPage ? (page.pageInfo.endCursor ?? undefined) : undefined);
 
 /** La réponse de GitHub à cette requête, ou la raison de son absence. */
@@ -191,7 +227,10 @@ async function query<Data>(schema: z.ZodType<Data>, text: string, signal: AbortS
   } catch {
     throw new ReadError(failureIfUnreadable);
   }
-  const { message, errors } = refusalSchema.safeParse(json).data ?? { message: "", errors: [] };
+  const refusal = refusalSchema.safeParse(json).data ?? { message: "", errors: [] };
+  const { message } = refusal;
+  // Introuvable dans le dépôt, un numéro laisse sa place vide : au schéma de dire s'il l'accepte.
+  const errors = refusal.errors.filter(({ type, path }) => !(type === "NOT_FOUND" && path.length > 1));
   if (errors.some(({ type }) => type === "RATE_LIMITED") || /rate limit/i.test(message)) throw new ReadError("quotaExhausted");
   if (errors.some(({ type }) => type === "NOT_FOUND")) throw new ReadError("repositoryNotFound");
   const response = schema.safeParse((json as { data?: unknown } | null)?.data);
@@ -205,6 +244,18 @@ function authorOf({ author, body }: z.infer<typeof messageSchema>, humanLogin: s
   return author?.login === humanLogin ? "human" : "other";
 }
 
+/** Un parent ou un ticket fermé d'un autre dépôt ne compte pas. */
+const parentIn = (repository: string, parent: z.infer<typeof issueSchema>["parent"]) => (parent?.repository.nameWithOwner === repository ? parent.number : null);
+const closedIn = (repository: string, { nodes }: z.infer<typeof pullRequestSchema>["closingIssuesReferences"]) =>
+  nodes.filter((ticket) => ticket.repository.nameWithOwner === repository).map(({ number }) => number);
+
+function toTicketOrPullRequest(node: z.infer<typeof foundSchema>): TicketOrPullRequest {
+  const { number, title, url, repository } = node;
+  const known = { number, title, url, closedAt: node.closedAt === null ? null : Date.parse(node.closedAt) };
+  if (node.__typename === "PullRequest") return { type: "pullRequest", ...known, closes: closedIn(repository.nameWithOwner, node.closingIssuesReferences) };
+  return { type: "ticket", ...known, kind: readLabels(node.labels.nodes.map(({ name }) => name)).kind, parent: parentIn(repository.nameWithOwner, node.parent) };
+}
+
 function toTicket(issue: z.infer<typeof issueSchema>, repository: string, humanLogin: string): Ticket {
   const { number, title, url, parent } = issue;
   return {
@@ -212,7 +263,7 @@ function toTicket(issue: z.infer<typeof issueSchema>, repository: string, humanL
     title,
     url,
     ...readLabels(issue.labels.nodes.map(({ name }) => name)),
-    parent: parent?.repository.nameWithOwner === repository ? parent.number : null,
+    parent: parentIn(repository, parent),
     subTicketCount: issue.subIssuesSummary.total,
     blockers: issue.blockedBy.nodes.map((blocker) => ({
       reference: `${blocker.repository.nameWithOwner === repository ? "" : blocker.repository.nameWithOwner}#${blocker.number}`,
@@ -236,7 +287,7 @@ function toPullRequest(node: z.infer<typeof pullRequestSchema>, repository: stri
     // UNKNOWN : GitHub calcule encore, la lecture suivante le dira.
     conflicting: node.mergeable === "CONFLICTING",
     ciFailing: node.commits.nodes.some(({ commit }) => ["FAILURE", "ERROR"].includes(commit.statusCheckRollup?.state ?? "")),
-    closes: node.closingIssuesReferences.nodes.filter((ticket) => ticket.repository.nameWithOwner === repository).map((ticket) => ticket.number),
+    closes: closedIn(repository, node.closingIssuesReferences),
     lastReview: lastReview ? LAST_REVIEWS[lastReview.state] : null,
     discussion: null,
     updatedAt: Date.parse(node.updatedAt),

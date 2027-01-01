@@ -1,4 +1,4 @@
-// La page « Chantiers » : l'accueil, « En cours », le Backlog et la page d'un chantier. Elle montre la vue que rend le serveur, sans en appliquer elle-même
+// La page « Chantiers » : l'accueil, « En cours », « Finis », le Backlog et la page d'un chantier. Elle montre la vue que rend le serveur, sans en appliquer elle-même
 // aucune règle, sauf le filtre du Backlog, la redemande tant qu'elle est affichée, et demande au serveur de lancer une étape. Le Backlog, la page
 // d'un chantier et ce que les cartes ont en commun ont chacun leur fichier.
 import { useRpc } from "@get-bb/plugin-sdk/app";
@@ -51,7 +51,7 @@ function Dashboard(props: DashboardAddress) {
           {view?.firstReadingPending && !(opened && narrow) && <p className="text-muted-foreground">Lecture de GitHub…</p>}
           {opened && narrow
             ? workstreamPage
-            : view !== null && (viewPath === "backlog" ? <Backlog view={view} address={address} narrow={narrow} /> : viewPath === "en-cours" ? <WithoutHuman view={view} /> : <Home view={view} narrow={narrow} />)}
+            : view !== null && (viewPath === "backlog" ? <Backlog view={view} address={address} narrow={narrow} /> : viewPath === "en-cours" ? <WithoutHuman view={view} /> : viewPath === "finis" ? <FinishedWorkstreams view={view} /> : <Home view={view} narrow={narrow} />)}
         </div>
         {!narrow && workstreamPage}
       </div>
@@ -65,6 +65,9 @@ function Home({ view, narrow }: { view: DashboardView; narrow: boolean }) {
   return (
     <>
       <HeaderButtons>
+        <Button variant="outline" size="sm" onClick={() => openPage("finis")}>
+          Finis
+        </Button>
         <Button variant="outline" size="sm" onClick={() => openPage("backlog")}>
           Backlog {backlog.reduce((count, { workstreams }) => count + workstreams.length, 0)}
         </Button>
@@ -113,6 +116,22 @@ function WithoutHumanBanner({ cards }: { cards: DashboardCard[] }) {
 function WithoutHuman({ view: { withoutHuman, firstReadingPending } }: { view: DashboardView }) {
   if (withoutHuman.length > 0) return <CardList cards={withoutHuman} />;
   return !firstReadingPending && <Empty>Aucun chantier n'avance sans toi ni ne patiente.</Empty>;
+}
+
+function FinishedWorkstreams({ view: { finishedWorkstreams, projects, firstReadingPending } }: { view: DashboardView }) {
+  const { workstreams, pending, unreadable } = finishedWorkstreams;
+  return (
+    <>
+      {unreadable.map(({ id, name, failure }) => (
+        <Notice key={id} role="status">
+          Les chantiers finis de <strong className="font-semibold">{name}</strong> ne se lisent pas : {PROJECT_FAILURES[failure]}.
+        </Notice>
+      ))}
+      {workstreams.length > 0 && <CardList cards={workstreams} />}
+      {workstreams.length + unreadable.length === 0 &&
+        (pending ? <Empty>Lecture des chantiers finis…</Empty> : projects.length > 0 && !firstReadingPending && <Empty>Aucun chantier fini ces 15 derniers jours.</Empty>)}
+    </>
+  );
 }
 
 const Kanban = ({ columns }: { columns: KanbanColumn[] }) => (

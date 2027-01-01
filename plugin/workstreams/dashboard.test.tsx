@@ -48,6 +48,7 @@ const view = (facts: Partial<DashboardView> = {}): DashboardView => ({
   withoutHuman: [],
   kanban: [],
   backlog: [],
+  finishedWorkstreams: { workstreams: [], pending: false, unreadable: [] },
   projects: [{ id: "proj_1", name: "rocca-ventura" }, { id: "proj_2", name: "charlouze-bb" }],
   unreadable: [],
   firstReadingPending: false,
@@ -155,6 +156,47 @@ it("montre à part les chantiers en cours, avec leur étape, et ramène à l'acc
   expect((await slot.findAllByRole("listitem")).map(({ textContent }) => textContent)).toEqual(["rocca-ventura#12En développementLe boss de l'enjeuGitHub ↗"]);
   fireEvent.click(slot.getByRole("button", { name: "En cours, revenir à l'accueil" }));
   expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "" } }]);
+});
+
+describe("les chantiers finis", () => {
+  const done = workstream({ whoActs: "waiting", stepName: "Fini", detail: "Change spec" });
+
+  it.each(["phone", "desktop"] as const)("s'ouvrent par un bouton à côté de « Backlog » (%s)", async (device) => {
+    setWidth(device);
+    const slot = render(() => view());
+
+    const button = await slot.findByRole("button", { name: "Finis" });
+    expect(button.nextElementSibling?.textContent).toBe("Backlog 0");
+    fireEvent.click(button);
+    expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "finis", replace: false } }]);
+  });
+
+  it("se montrent dans une liste, sans action, et ramènent à l'accueil par leur titre", async () => {
+    const slot = render(() => view({ finishedWorkstreams: { workstreams: [done, { ...done, id: "proj_1/9", title: "Plus ancien" }], pending: false, unreadable: [] } }), "finis");
+
+    expect((await slot.findAllByRole("listitem")).map(({ textContent }) => textContent)).toEqual([
+      "rocca-ventura#12FiniLe boss de l'enjeuChange specGitHub ↗",
+      "rocca-ventura#12FiniPlus ancienChange specGitHub ↗",
+    ]);
+    fireEvent.click(slot.getByRole("button", { name: "Le boss de l'enjeu" }));
+    fireEvent.click(slot.getByRole("button", { name: "Finis, revenir à l'accueil" }));
+    expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "proj_1/12", experimental_search: "vue=finis" } }, { options: { subPath: "" } }]);
+  });
+
+  it("disent qu'il n'y en a pas, mais pas avant d'avoir tout lu, ni quand un projet ne se lit pas", async () => {
+    let finishedWorkstreams: DashboardView["finishedWorkstreams"] = { workstreams: [], pending: true, unreadable: [] };
+    const slot = render(() => view({ finishedWorkstreams }), "finis");
+    await slot.findByText("Lecture des chantiers finis…");
+
+    finishedWorkstreams = { workstreams: [], pending: false, unreadable: [{ id: "proj_1", name: "rocca-ventura", failure: "noAnswer" }] };
+    await act(() => slot.behavior.emitRealtime(DASHBOARD_CHANGED, {}));
+    expect((await slot.findByRole("status")).textContent).toBe("Les chantiers finis de rocca-ventura ne se lisent pas : GitHub ne répond pas.");
+    expect(slot.queryByText(/Aucun chantier/)).toBeNull();
+
+    finishedWorkstreams = { workstreams: [], pending: false, unreadable: [] };
+    await act(() => slot.behavior.emitRealtime(DASHBOARD_CHANGED, {}));
+    await slot.findByText("Aucun chantier fini ces 15 derniers jours.");
+  });
 });
 
 it("montre sur bureau un kanban, colonnes vides comprises, où l'étiquette dit qui doit agir", async () => {
@@ -624,6 +666,13 @@ describe("la page d'un chantier", () => {
       await slot.findByRole("region", { name: "Sur GitHub" });
       expect(slot.queryByRole("region", { name: "Dernier message" })).toBeNull();
     });
+  });
+
+  it("se lit pour un chantier fini, sans action à lancer", async () => {
+    const slot = renderPage(() => page({ workstream: workstream({ whoActs: "waiting", stepName: "Fini" }), lastAgentMessage: "Il reste à relire la doc" }));
+
+    expect((await slot.findByRole("region", { name: "Le boss de l'enjeu" })).textContent).toBe("Change specFiniLe boss de l'enjeuGitHub ↗");
+    expect(within(slot.getByRole("region", { name: "Dernier message" })).getByText("Il reste à relire la doc")).toBeTruthy();
   });
 
   it("montre tous les tickets où il manque une réponse, et n'en replie pas un seul", async () => {

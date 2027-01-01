@@ -5,7 +5,7 @@ import { counted } from "../lib/counted";
 import type { ArrivalPlace } from "../sitting";
 import { PROJECT_FAILURES } from "./failures";
 import { LAUNCHED_COMMANDS, launchLabel, launchMessage, readCreations, readGivenCommand, readStepCommand } from "./framework";
-import type { ClosedSubTickets, DashboardProject, DashboardThread, GithubNumber, LaunchRequest, ProjectFailure, PullRequest, Step, ThreadEntry, ThreadSummary, Ticket } from "./model";
+import type { ClosedSubTickets, DashboardProject, DashboardThread, GithubNumber, LaunchRequest, ProjectFailure, PullRequest, Step, ThreadEntry, ThreadSummary, Ticket, TicketOrPullRequest } from "./model";
 
 /** Ce qui part dans le thread à créer, et son nom ; ou pourquoi rien ne part, tel que l'humain le lit. */
 export type LaunchPermission = { kind: "allowed"; message: string; threadTitle: string } | { kind: "refused"; reason: string };
@@ -95,6 +95,14 @@ export interface DashboardView {
   kanban: KanbanColumn[];
   /** Les chantiers pas commencés, par étape ; sans les étapes qui n'en ont pas. */
   backlog: BacklogGroup[];
+  /** Les chantiers finis depuis 15 jours au plus, du dernier fini au plus ancien. */
+  finishedWorkstreams: {
+    workstreams: Workstream[];
+    /** S'il peut en manquer, le temps d'une lecture. */
+    pending: boolean;
+    /** Les projets dont les chantiers finis ne se lisent pas. */
+    unreadable: { id: string; name: string; failure: ProjectFailure }[];
+  };
   /** Les projets lus, qui suivent le framework. */
   projects: { id: string; name: string }[];
   unreadable: { id: string; name: string; failure: ProjectFailure; readAt: number | null }[];
@@ -143,7 +151,7 @@ export interface WorkstreamPage {
 }
 export type WorkstreamPageReading =
   | { kind: "read"; page: WorkstreamPage }
-  /** Son projet n'a encore jamais été lu ; `failure` dit pourquoi, ou `null` si la lecture n'est pas finie. */
+  /** Son projet n'a encore jamais été lu, ou il est peut-être fini, mais cela ne s'est pas encore lu ; `failure` dit pourquoi, ou `null` si la lecture n'est pas finie. */
   | { kind: "unread"; failure: ProjectFailure | null }
   | { kind: "gone" };
 
@@ -181,7 +189,11 @@ const stepOf = (step: Step) => STEPS.find((known) => known.step === step)!;
 const KIND_NAMES = { changeSpec: "Change spec", batch: "Lot", wayfinderMap: "Carte wayfinder" };
 const MAIN_TICKET_NAMES = { changeSpec: "La change spec", batch: "Le lot", wayfinderMap: "La carte wayfinder" };
 
-export function readDashboard(projects: DashboardProject[], threads: DashboardThread[]): DashboardView {
+/** Combien de temps un chantier fini se retrouve. */
+const FINISHED_SHOWN_MS = 15 * 24 * 3_600_000;
+
+/** `now` : l'heure courante, qui dit quels chantiers finis se montrent encore. */
+export function readDashboard(projects: DashboardProject[], threads: DashboardThread[], now: number): DashboardView {
   const topThreads = readTopThreads(threads, projects);
   const shown = projects.filter(({ lastReading }) => lastReading?.kind !== "withoutFramework");
   const workstreams = shown.flatMap((project) => readWorkstreams(project, topThreads));
@@ -204,6 +216,15 @@ export function readDashboard(projects: DashboardProject[], threads: DashboardTh
     backlog: BACKLOG_SECTIONS.map(({ name, step }) => ({ name, workstreams: backlogOf(step).map(toWorkstream), ...(step === "triage" && { projectTriages }) })).filter(
       ({ workstreams, projectTriages = [] }) => workstreams.length + projectTriages.length > 0,
     ),
+    finishedWorkstreams: {
+      workstreams: shown
+        .flatMap((project) => readFinishedWorkstreams(project, topThreads))
+        .filter((finishedWorkstream) => isShown(finishedWorkstream, now))
+        .sort((a, b) => b.finishedAt - a.finishedAt)
+        .map(({ workstream }) => workstream),
+      pending: shown.some((project) => mayMissFinishedWorkstreams(project, topThreads)),
+      unreadable: shown.flatMap(({ id, name, closed: { failure } }) => (failure === null ? [] : [{ id, name, failure }])),
+    },
     projects: shown.flatMap(({ id, name, lastReading }) => (lastReading === null ? [] : [{ id, name }])),
     unreadable: shown.flatMap(({ id, name, failure, readAt }) => (failure === null ? [] : [{ id, name, failure, readAt }])),
     firstReadingPending: shown.some(({ lastReading, failure }) => lastReading === null && failure === null),
@@ -224,15 +245,14 @@ export function readLaunch(project: DashboardProject, threads: DashboardThread[]
   return workstream.launchPermission;
 }
 
-/** La page du chantier auquel appartient ce ticket ou cette pull request : l'adresse d'un ticket sert encore quand une pull request le réunit à un autre. */
-export function readWorkstreamPage(project: DashboardProject, threads: DashboardThread[], number: number, closed: ClosedSubTickets): WorkstreamPageReading {
+/** La page du chantier auquel appartient ce ticket ou cette pull request, même fini : l'adresse d'un ticket sert encore quand une pull request le réunit à un autre. */
+export function readWorkstreamPage(project: DashboardProject, threads: DashboardThread[], number: number, closed: ClosedSubTickets, now: number): WorkstreamPageReading {
   if (project.lastReading === null) return { kind: "unread", failure: project.failure };
   const topThreads = readTopThreads(threads, [project]);
   const workstream = findWorkstream(project, topThreads, number);
-  if (workstream === undefined) return { kind: "gone" };
+  if (workstream === undefined) return readFinishedPage(project, topThreads, number, closed, now);
   const { mainTickets, subTickets, pullRequests, reason, numbers } = workstream.contents;
-  // Une change spec n'est jamais le sous-ticket d'un chantier, fermée non plus.
-  const closedSubTickets = (closed.tickets ?? []).filter(({ kind }) => kind !== "changeSpec");
+  const closedSubTickets = withoutChangeSpecs(closed);
   const inPullRequest = ({ number }: Ticket) => pullRequests.some(({ closes }) => closes.includes(number));
   /** Ce qui attend l'humain, puis ce qui reste à faire, ce qui est bloqué, et ce qui est déjà dans la pull request. */
   const rank = (ticket: Ticket) => (awaitsAnswer(ticket) ? 0 : inPullRequest(ticket) ? 3 : openBlockers(ticket).length === 0 ? 1 : 2);
@@ -247,25 +267,65 @@ export function readWorkstreamPage(project: DashboardProject, threads: Dashboard
     page: {
       workstream: { ...toWorkstream(workstream), detail: reason },
       kindName: kindName(mainTickets),
-      lastAgentMessage: attached.find(({ working }) => !working)?.summary?.lastAgentMessage ?? null,
+      lastAgentMessage: lastAgentMessageOf(attached),
       tickets: [
         ...openTickets.sort((a, b) => rank(a) - rank(b)).map((ticket) => toPageTicket(ticket, inPullRequest(ticket))),
-        ...closedSubTickets.map(({ number, title, url }): PageTicket => ({ reference: `#${number}`, title, url, state: "closed", detail: "fermé" })),
+        ...closedSubTickets.map(toClosedPageTicket),
       ],
       closedSubTicketsPending: closed.tickets === null && closed.failure === null,
       closedSubTicketsFailure: closed.failure,
       threads: attached.map(toPageThread),
       links: [
-        ...mainTickets.map(({ number, title, url, kind }) => ({ name: kind === null ? "Le ticket" : MAIN_TICKET_NAMES[kind], detail: joined ? `#${number} · ${title}` : `#${number}`, label: "Lire", url })),
-        ...pullRequests.map(({ number, draft, url }) => ({ name: "La pull request", detail: `#${number} · ${draft ? "brouillon" : "prête"}`, label: "Voir", url })),
+        ...mainTickets.map((ticket) => toTicketLink(ticket, joined ? `#${ticket.number} · ${ticket.title}` : `#${ticket.number}`)),
+        ...pullRequests.map((pullRequest) => toPullRequestLink(pullRequest, pullRequest.draft ? "brouillon" : "prête")),
       ],
     },
   };
 }
 
-/** Les tickets principaux de ce chantier qui ont des sous-tickets : ceux dont les fermés sont à lire pour sa page. */
-export const mainTicketsWithSubTickets = (project: DashboardProject, number: number): number[] =>
-  (findWorkstream(project, [], number)?.contents.mainTickets ?? []).filter(({ subTicketCount }) => subTicketCount > 0).map(({ number }) => number);
+/** La page d'un chantier fini. Sans lui, on ne dit le chantier disparu qu'une fois lus les numéros fermés. */
+function readFinishedPage(project: DashboardProject, topThreads: TopThread[], number: number, closedSubTickets: ClosedSubTickets, now: number): WorkstreamPageReading {
+  const finishedWorkstream = readFinishedWorkstreams(project, topThreads).find((known) => known.numbers.includes(number) && isShown(known, now));
+  if (finishedWorkstream === undefined) {
+    const { failure } = project.closed;
+    if (mayMissFinishedWorkstreams(project, topThreads)) return { kind: "unread", failure: null };
+    return failure === null ? { kind: "gone" } : { kind: "unread", failure };
+  }
+  const { workstream, mainTicket, pullRequests, threads } = finishedWorkstream;
+  const attached = [...threads].sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+  return {
+    kind: "read",
+    page: {
+      workstream: { ...workstream, detail: null },
+      kindName: kindName(mainTicket === null ? [] : [mainTicket]),
+      lastAgentMessage: lastAgentMessageOf(attached),
+      tickets: withoutChangeSpecs(closedSubTickets).map(toClosedPageTicket),
+      closedSubTicketsPending: closedSubTickets.tickets === null && closedSubTickets.failure === null,
+      closedSubTicketsFailure: closedSubTickets.failure,
+      threads: attached.map(toPageThread),
+      links: [...(mainTicket === null ? [] : [toTicketLink(mainTicket, `#${mainTicket.number}`)]), ...pullRequests.map((pullRequest) => toPullRequestLink(pullRequest, "fermée"))],
+    },
+  };
+}
+
+/** Les tickets principaux de ce chantier qui ont des sous-tickets : ceux dont les fermés sont à lire pour sa page. D'un chantier fini, on ne sait pas s'il en a : ils sont à lire. */
+export function mainTicketsWithSubTickets(project: DashboardProject, number: number): number[] {
+  const workstream = findWorkstream(project, [], number);
+  if (workstream !== undefined) return workstream.contents.mainTickets.filter(({ subTicketCount }) => subTicketCount > 0).map(({ number }) => number);
+  const mainTicket = readFinishedWorkstreams(project, []).find(({ numbers }) => numbers.includes(number))?.mainTicket;
+  return mainTicket ? [mainTicket.number] : [];
+}
+
+/** Les numéros à lire pour connaître les chantiers finis : ceux qui ne sont ni ouverts ni déjà lus comme fermés, parmi ceux auxquels mène un thread. Une lecture peut en demander d'autres. */
+export function closedNumbersToRead(project: DashboardProject, threads: DashboardThread[]): number[] {
+  if (project.lastReading?.kind !== "read") return [];
+  const known = new Set([...openNumbers(project.lastReading), ...project.closed.found.map(({ number }) => number)]);
+  const wanted = [
+    ...readTopThreads(threads, [project]).flatMap((thread) => attachedNumbers(project, thread)),
+    ...project.closed.found.flatMap((found) => (found.type === "pullRequest" ? found.closes : (subTicketParent(found) ?? []))),
+  ];
+  return [...new Set(wanted)].filter((number) => !known.has(number));
+}
 
 /** Si la discussion de cette pull request est à lire : elle coûte une requête de plus, et ne compte qu'après une demande de changements. */
 export const needsDiscussion = ({ lastReview }: Pick<PullRequest, "lastReview">) => lastReview === "changesRequested";
@@ -346,7 +406,16 @@ function toPageTicket(ticket: Ticket, inPullRequest: boolean): PageTicket {
 }
 const openBlockers = ({ blockers }: Ticket) => blockers.filter(({ open }) => open);
 
-function kindName(mainTickets: Ticket[]): string {
+/** Une change spec n'est jamais le sous-ticket d'un chantier, fermée non plus. */
+const withoutChangeSpecs = ({ tickets }: ClosedSubTickets) => (tickets ?? []).filter(({ kind }) => kind !== "changeSpec");
+const toClosedPageTicket = ({ number, title, url }: Pick<Ticket, "number" | "title" | "url">): PageTicket => ({ reference: `#${number}`, title, url, state: "closed", detail: "fermé" });
+const toTicketLink = ({ kind, url }: Pick<Ticket, "kind" | "url">, detail: string): PageLink => ({ name: kind === null ? "Le ticket" : MAIN_TICKET_NAMES[kind], detail, label: "Lire", url });
+const toPullRequestLink = ({ number, url }: Pick<PullRequest, "number" | "url">, state: string): PageLink => ({ name: "La pull request", detail: `#${number} · ${state}`, label: "Voir", url });
+
+/** `threads` : du dernier actif au plus ancien. */
+const lastAgentMessageOf = (threads: TopThread[]) => threads.find(({ working }) => !working)?.summary?.lastAgentMessage ?? null;
+
+function kindName(mainTickets: Pick<Ticket, "kind">[]): string {
   const [mainTicket] = mainTickets;
   if (mainTicket === undefined) return "Pull request";
   if (mainTickets.length > 1) return "Tickets";
@@ -438,6 +507,83 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
     if (workstream.action === null) return { ...workstream, action };
     return workstream.stopped && workstream.secondAction === null && action?.target.kind === "launch" ? { ...workstream, secondAction: action } : workstream;
   });
+}
+
+type Closed<Found> = Found & { closedAt: number };
+type ClosedTicket = Closed<Extract<TicketOrPullRequest, { type: "ticket" }>>;
+type ClosedPullRequest = Closed<Extract<TicketOrPullRequest, { type: "pullRequest" }>>;
+interface FinishedWorkstream {
+  workstream: Workstream;
+  finishedAt: number;
+  /** `null` quand il n'a qu'une pull request. */
+  mainTicket: ClosedTicket | null;
+  pullRequests: ClosedPullRequest[];
+  /** Les numéros de ses tickets et de ses pull requests. */
+  numbers: number[];
+  threads: TopThread[];
+}
+/** Un chantier fini se montre s'il a eu un thread, et pendant 15 jours. */
+const isShown = ({ threads, finishedAt }: FinishedWorkstream, now: number) => threads.length > 0 && now - finishedAt <= FINISHED_SHOWN_MS;
+
+/** S'il peut manquer des chantiers finis, le temps d'une lecture. shortcut: un thread qui ne se lit jamais le fait croire sans fin ; à distinguer de celui qui attend son tour si le cas se présente. */
+const mayMissFinishedWorkstreams = ({ id, closed }: DashboardProject, topThreads: TopThread[]) => closed.inProgress || topThreads.some(({ projectId, summary }) => projectId === id && summary === null);
+
+/** Les numéros des tickets et des pull requests ouverts. */
+export const openNumbers = ({ tickets, pullRequests }: { tickets: Ticket[]; pullRequests: PullRequest[] }) => new Set([...tickets, ...pullRequests].map(({ number }) => number));
+
+/** Les chantiers finis de ce projet, d'après ce qui s'est lu des numéros fermés, si anciens soient-ils. */
+function readFinishedWorkstreams(project: DashboardProject, topThreads: TopThread[]): FinishedWorkstream[] {
+  const { id, name, lastReading, closed } = project;
+  if (lastReading?.kind !== "read") return [];
+  // Rouvert depuis, un ticket est de nouveau un chantier ordinaire.
+  const open = openNumbers(lastReading);
+  const stillClosed = closed.found.filter((found): found is Closed<TicketOrPullRequest> => found.closedAt !== null && !open.has(found.number));
+  const tickets = stillClosed.filter((found): found is ClosedTicket => found.type === "ticket");
+  const pullRequests = stillClosed.filter((found): found is ClosedPullRequest => found.type === "pullRequest");
+  const byNumber = new Map(tickets.map((ticket) => [ticket.number, ticket]));
+  /** Le ticket principal, fermé, de ce ticket ; `null` quand son chantier est encore ouvert, ou pas encore connu. */
+  const mainTicketOf = (number: number): ClosedTicket | null => {
+    const ticket = byNumber.get(number);
+    if (ticket === undefined) return null;
+    const parent = subTicketParent(ticket);
+    return parent === null ? ticket : mainTicketOf(parent);
+  };
+  const attachments = topThreads.map((thread) => ({ thread, attached: attachedNumbers(project, thread) }));
+  const toFinishedWorkstream = (mainTicket: ClosedTicket | null, pullRequests: ClosedPullRequest[]): FinishedWorkstream => {
+    const subject = mainTicket ?? pullRequests[0]!;
+    const numbers = [...(mainTicket === null ? [] : tickets.filter(({ number }) => mainTicketOf(number) === mainTicket)), ...pullRequests].map(({ number }) => number);
+    return {
+      workstream: {
+        id: `${id}/${subject.number}`,
+        projectId: id,
+        projectName: name,
+        reference: mainTicket === null ? `PR #${subject.number}` : `#${subject.number}`,
+        title: subject.title,
+        // Plus personne n'a à agir.
+        whoActs: "waiting",
+        usageLimitRetryAt: null,
+        detail: mainTicket?.kind ? KIND_NAMES[mainTicket.kind] : null,
+        action: null,
+        secondAction: null,
+        stepName: "Fini",
+        url: (pullRequests.at(-1) ?? subject).url,
+        blockedBy: [],
+        awaitingAnswer: [],
+      },
+      // Fermée après son ticket, une pull request était un chantier à elle seule : c'est elle qui vient de finir.
+      finishedAt: Math.max(subject.closedAt, ...pullRequests.map(({ closedAt }) => closedAt)),
+      mainTicket,
+      pullRequests,
+      numbers,
+      threads: attachments.filter(({ attached }) => attached.some((number) => numbers.includes(number))).map(({ thread }) => thread),
+    };
+  };
+  return [
+    ...tickets
+      .filter((ticket) => mainTicketOf(ticket.number) === ticket)
+      .map((mainTicket) => toFinishedWorkstream(mainTicket, pullRequests.filter(({ closes }) => closes.some((number) => mainTicketOf(number) === mainTicket)))),
+    ...pullRequests.filter(({ closes }) => closes.length === 0).map((pullRequest) => toFinishedWorkstream(null, [pullRequest])),
+  ];
 }
 
 /** Les threads de ces projets qui ont reçu une commande d'étape et n'ont aucun de ces chantiers, tant qu'ils travaillent ou attendent l'humain. */
@@ -758,12 +904,16 @@ function obstacleOf(occupied: boolean, subTicketsClosed: boolean, blockedBy: Tic
 const hasOnlyClosedSubTickets = ({ kind, number, subTicketCount }: Ticket, tickets: Ticket[]) =>
   (kind === "changeSpec" || kind === "batch") && subTicketCount > 0 && !tickets.some(({ parent }) => parent === number);
 
+/** Le numéro du ticket dont celui-ci est un sous-ticket, ou `null` : une change spec est toujours un ticket principal, même sous une carte wayfinder. */
+const subTicketParent = ({ kind, parent }: Pick<Ticket, "kind" | "parent">) => (kind === "changeSpec" ? null : parent);
+
 /** De quoi trouver le ticket principal d'un ticket ouvert, lui-même compris ; `null` quand le tri a écarté ce ticket principal. */
 function mainTicketFinder(tickets: Ticket[]) {
   const byNumber = new Map(tickets.map((ticket) => [ticket.number, ticket]));
   return function mainTicketOf(ticket: Ticket): Ticket | null {
-    const parent = ticket.kind === "changeSpec" || ticket.parent === null ? undefined : byNumber.get(ticket.parent);
-    if (parent) return mainTicketOf(parent);
+    const parent = subTicketParent(ticket);
+    const openParent = parent === null ? undefined : byNumber.get(parent);
+    if (openParent) return mainTicketOf(openParent);
     return ticket.setAside ? null : ticket;
   };
 }

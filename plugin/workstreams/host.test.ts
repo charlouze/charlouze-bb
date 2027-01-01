@@ -34,7 +34,7 @@ fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args: process.argv.
   chmodSync(join(directory, "gh"), 0o755);
   return () => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []).map((line) => {
     const { args, tokens } = JSON.parse(line) as { args: string[]; tokens: string[] };
-    return { variables: args.filter((arg) => /^\w+=/.test(arg) && !arg.startsWith("query=")), tokens };
+    return { variables: args.filter((arg) => /^\w+=/.test(arg) && !arg.startsWith("query=")), query: args.find((arg) => arg.startsWith("query=")), tokens };
   });
 }
 const readProject = () => experimental_createHostEntryHarness(hostEntry).experimental_call("readProject", { owner: "charlouze", name: "charlouze-bb" });
@@ -186,7 +186,7 @@ describe("la lecture d'un projet", () => {
 
     await readTicketsAndPullRequests();
 
-    expect(calls()).toEqual([{ variables: ["owner=charlouze", "name=charlouze-bb", "withTickets=true", "withPullRequests=true"], tokens: [] }]);
+    expect(calls()).toMatchObject([{ variables: ["owner=charlouze", "name=charlouze-bb", "withTickets=true", "withPullRequests=true"], tokens: [] }]);
   });
 
   it("lit toutes les pages, sans relire ce qui est déjà lu en entier", async () => {
@@ -416,5 +416,64 @@ describe("la lecture des sous-tickets fermés d'un chantier", () => {
     fakeGh(`console.error("error connecting to api.github.com"); process.exitCode = 1;`);
 
     expect(await readClosedSubTickets(159)).toEqual({ kind: "failed", failure: "noAnswer" });
+  });
+});
+
+describe("la lecture de numéros donnés", () => {
+  const repository = { nameWithOwner: "charlouze/charlouze-bb" };
+  const foreign = { nameWithOwner: "charlouze/charlouze-skills" };
+  const readNumbers = (numbers: number[]) =>
+    experimental_createHostEntryHarness(hostEntry).experimental_call("readNumbers", { repository: { owner: "charlouze", name: "charlouze-bb" }, numbers });
+  const ticket = (number: number, facts: object = {}) => ({ __typename: "Issue", number, title: `Ticket ${number}`, url: `u${number}`, closedAt: null, ...labels(), parent: null, repository, ...facts });
+  const pullRequest = (number: number, facts: object = {}) => ({ __typename: "PullRequest", number, title: `Pull request ${number}`, url: `u${number}`, closedAt: null, closingIssuesReferences: { nodes: [] }, repository, ...facts });
+
+  it("dit de chacun s'il est fermé et quand, son genre, son parent, et les tickets qu'une pull request ferme", async () => {
+    fakeGh({
+      data: {
+        repository: {
+          n159: ticket(159, { closedAt: "2026-12-30T10:00:00Z", ...labels("change-spec"), parent: { number: 11, repository } }),
+          n160: ticket(160, { parent: { number: 5, repository: foreign } }),
+          n173: pullRequest(173, { closedAt: "2026-12-31T10:00:00Z", closingIssuesReferences: { nodes: [{ number: 159, repository }, { number: 4, repository: foreign }] } }),
+        },
+      },
+    });
+
+    expect(await readNumbers([159, 160, 173])).toEqual({
+      kind: "read",
+      found: [
+        { type: "ticket", number: 159, title: "Ticket 159", url: "u159", closedAt: Date.parse("2026-12-30T10:00:00Z"), kind: "changeSpec", parent: 11 },
+        { type: "ticket", number: 160, title: "Ticket 160", url: "u160", closedAt: null, kind: null, parent: null },
+        { type: "pullRequest", number: 173, title: "Pull request 173", url: "u173", closedAt: Date.parse("2026-12-31T10:00:00Z"), closes: [159] },
+      ],
+    });
+  });
+
+  it("laisse un numéro introuvable, et rend les autres", async () => {
+    const answer = { data: { repository: { n1: ticket(1), n999999: null } }, errors: [{ type: "NOT_FOUND", path: ["repository", "n999999"], message: "Could not resolve to an issue or pull request" }] };
+    fakeGh(`process.stdout.write(${JSON.stringify(JSON.stringify(answer))}); process.exitCode = 1;`);
+
+    expect(await readNumbers([1, 999999])).toMatchObject({ kind: "read", found: [{ number: 1 }] });
+  });
+
+  it("ne demande pas un numéro que GitHub refuserait avec tous les autres", async () => {
+    const calls = fakeGh({ data: { repository: { n1: ticket(1) } } });
+
+    expect(await readNumbers([0, 99_999_999_999, 1])).toMatchObject({ found: [{ number: 1 }] });
+    expect(calls()).toHaveLength(1);
+    expect(calls()[0]!.query).not.toMatch(/number: (0|99999999999)\)/);
+  });
+
+  it("en demande cent à la fois", async () => {
+    const calls = fakeGh({ data: { repository: { n1: ticket(1) } } }, { data: { repository: { n101: ticket(101) } } });
+
+    expect(await readNumbers(Array.from({ length: 101 }, (_, index) => index + 1))).toMatchObject({ found: [{ number: 1 }, { number: 101 }] });
+    expect(calls()).toHaveLength(2);
+  });
+
+  it("dit pourquoi elle échoue", async () => {
+    const answer = { data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository" }] };
+    fakeGh(`process.stdout.write(${JSON.stringify(JSON.stringify(answer))}); process.exitCode = 1;`);
+
+    expect(await readNumbers([1])).toEqual({ kind: "failed", failure: "repositoryNotFound" });
   });
 });

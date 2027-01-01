@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "../server";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { RemoteReading } from "./host-contract";
-import type { ClosedSubTicketsReading, ProjectReading, Step } from "./model";
+import type { ClosedSubTicketsReading, NumbersReading, ProjectReading, Step, TicketOrPullRequest } from "./model";
 import type { DashboardView, WorkstreamPageReading } from "./reader";
 import type { LaunchResult } from "./rpc-contract";
 
@@ -45,6 +45,8 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
   const spawning = { before: async () => {} };
   /** Les messages que bb garde en attente, tous threads confondus. */
   const queue: ReturnType<typeof makeQueueEntry>[] = [];
+  /** Ce que GitHub dit des numéros qu'on lui demande, et les demandes reçues. */
+  const numbers = { asked: [] as number[][], known: [] as TicketOrPullRequest[], failure: null as "noAnswer" | null };
   const { bb, harness } = createFakePluginHost({
     experimental_callHostRpc: ({ method, input, hostId }) => {
       if (method === "readRemote") {
@@ -56,6 +58,11 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
         const { repository, mainTickets } = input as { repository: { owner: string; name: string }; mainTickets: number[] };
         calls.push(`${method} ${mainTickets.join()} de ${repository.owner}/${repository.name} sur ${hostId}`);
         return closedSubTickets();
+      }
+      if (method === "readNumbers") {
+        const { numbers: asked } = input as { numbers: number[] };
+        numbers.asked.push(asked);
+        return (numbers.failure === null ? { kind: "read", found: numbers.known.filter(({ number }) => asked.includes(number)) } : { kind: "failed", failure: numbers.failure }) satisfies NumbersReading;
       }
       const { owner, name } = input as { owner: string; name: string };
       calls.push(`${method} ${owner}/${name} sur ${hostId}`);
@@ -116,7 +123,7 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
     threads[index] = { ...threads[index]!, ...facts };
     await harness.emitThreadEvent(event, { thread: threads[index], sequence: 1, lastAssistantText: null, error: null } as never);
   };
-  return { harness, queue, stateFiles, remotes, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
+  return { harness, queue, numbers, rows, stateFiles, remotes, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
 }
 const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
 const titles = (view: DashboardView) => everyWorkstream(view).map(({ title }) => title);
@@ -754,5 +761,80 @@ describe("la page d'un chantier", () => {
     const { getPage } = await load([un], { un: batch });
 
     expect(await getPage(1, "disparu")).toEqual({ kind: "gone" });
+  });
+});
+
+describe("les chantiers finis", () => {
+  const un = project("a", "https://github.com/moi/un");
+  const ticket = (number: number, facts: { parent?: number; closedAt?: number | null } = {}): TicketOrPullRequest => ({ type: "ticket", number, title: `Ticket ${number}`, url: `u${number}`, kind: null, parent: null, closedAt: 999_000, ...facts });
+  const none: ProjectReading = { kind: "read", tickets: [], pullRequests: [] };
+  const finished = ({ finishedWorkstreams: { workstreams } }: DashboardView) => workstreams.map(({ reference }) => reference);
+  /** Un projet sans ticket ouvert, dont un thread a reçu cette commande. */
+  const loadFinished = async (command: string, known: TicketOrPullRequest[]) => {
+    const answers: Record<"un", ProjectReading> = { un: none };
+    const loaded = await load([un], { un: () => answers.un }, [thread("t")], { t: [human(command), agent("Fini")] });
+    loaded.numbers.known = known;
+    await loaded.summarizeAll();
+    /** La vue une fois relus le projet, puis les numéros fermés. */
+    const reread = async () => {
+      later(31);
+      await loaded.settled();
+      await vi.waitFor(async () => expect((await loaded.getDashboard()).finishedWorkstreams.pending).toBe(false));
+      return loaded.getDashboard();
+    };
+    return { ...loaded, answers, reread };
+  };
+
+  it("se lisent par les numéros des threads, jusqu'à leur ticket principal, et une seule fois", async () => {
+    const { numbers, reread } = await loadFinished("/implement 2", [ticket(2, { parent: 1 }), ticket(1)]);
+
+    expect(finished(await reread())).toEqual(["#1"]);
+    expect(numbers.asked).toEqual([[2], [1]]);
+
+    expect(finished(await reread())).toEqual(["#1"]);
+    expect(numbers.asked).toHaveLength(2);
+  });
+
+  it("ne redemandent un numéro introuvable qu'à la lecture suivante du projet", async () => {
+    const { numbers, reread, getDashboard } = await loadFinished("/implement 404", []);
+
+    await reread();
+    await getDashboard();
+    expect(numbers.asked).toEqual([[404]]);
+
+    await reread();
+    expect(numbers.asked).toEqual([[404], [404]]);
+  });
+
+  it("oublient un ticket rouvert, et le relisent une fois refermé", async () => {
+    const { numbers, answers, reread } = await loadFinished("/implement 1", [ticket(1)]);
+    expect(finished(await reread())).toEqual(["#1"]);
+
+    answers.un = read("Rouvert");
+    const reopened = await reread();
+    expect(finished(reopened)).toEqual([]);
+    expect(titles(reopened)).toEqual(["Rouvert"]);
+
+    answers.un = none;
+    numbers.known = [ticket(1, { closedAt: 1_050_000 })];
+    expect(finished(await reread())).toEqual(["#1"]);
+    expect(numbers.asked).toEqual([[1], [1]]);
+  });
+
+  it("disent pourquoi ils ne se lisent pas, puis se retrouvent", async () => {
+    const { numbers, rows, change, getDashboard, reread, getPage } = await loadFinished("/implement 1", [ticket(1)]);
+    numbers.failure = "noAnswer";
+
+    expect((await reread()).finishedWorkstreams).toEqual({ workstreams: [], pending: false, unreadable: [{ id: "a", name: "projet a", failure: "noAnswer" }] });
+    expect(await getPage(1)).toEqual({ kind: "unread", failure: "noAnswer" });
+
+    numbers.failure = null;
+    // Un autre numéro à lire n'efface pas l'échec tant que le premier n'est pas relu.
+    rows.t!.push(human("/implement 2", 3));
+    await change("thread.active", "t");
+    expect((await getDashboard()).finishedWorkstreams).toMatchObject({ pending: false, unreadable: [{ failure: "noAnswer" }] });
+
+    expect((await reread()).finishedWorkstreams).toMatchObject({ workstreams: [{ reference: "#1" }], unreadable: [] });
+    expect(await getPage(1)).toMatchObject({ kind: "read", page: { lastAgentMessage: "Fini" } });
   });
 });

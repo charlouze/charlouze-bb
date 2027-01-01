@@ -44,7 +44,7 @@ async function openFromDashboard(threadId: string, place: ArrivalPlace) {
   const action = { label: "Ouvrir", target: { kind: "thread", threadId, place } } as const;
   const workstream = { id: "p/1", projectName: "p", reference: "#1", title: "t", whoActs: "human", detail: null, action, stepName: "En cadrage", url: "u", blockedBy: [], secondAction: null, awaitingAnswer: [] } as const;
   const workstreams = [workstream as never];
-  const view: DashboardView = { awaitingHuman: workstreams, withoutHuman: [], kanban: [{ name: "Cadrage", cards: workstreams }], backlog: [], projects: [{ id: "p", name: "p" }], unreadable: [], firstReadingPending: false };
+  const view: DashboardView = { awaitingHuman: workstreams, withoutHuman: [], kanban: [{ name: "Cadrage", cards: workstreams }], backlog: [], finishedWorkstreams: { workstreams: [], pending: false, unreadable: [] }, projects: [{ id: "p", name: "p" }], unreadable: [], firstReadingPending: false };
   const slot = renderSlot(dashboard, { subPath: "" }, { rpc: { getDashboard: () => view } as never });
   fireEvent.click(await slot.findByRole("button", { name: "Ouvrir #1" }));
   expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId }]);

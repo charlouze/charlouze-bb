@@ -6,10 +6,12 @@ import { errorMessage } from "../lib/error-message";
 import type { SittingExpectation } from "../sitting";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { RemoteReading, Repository } from "./host-contract";
-import type { ClosedSubTickets, ClosedSubTicketsReading, DashboardProject, LaunchRequest, ProjectReading } from "./model";
+import type { ClosedNumbers, ClosedSubTickets, ClosedSubTicketsReading, DashboardProject, DashboardThread, LaunchRequest, NumbersReading, ProjectReading } from "./model";
 import {
+  closedNumbersToRead,
   concernsProject,
   mainTicketsWithSubTickets,
+  openNumbers,
   readDashboard,
   readLaunch,
   readWorkstreamPage,
@@ -33,6 +35,10 @@ interface CachedProject extends LastReading {
   outdated: boolean;
   /** La fin de la dernière tentative, réussie ou non : un projet qui met longtemps à échouer ne se relit pas aussitôt. */
   triedAt: number;
+  /** Ce qui est lu comme fermé le reste d'une lecture du projet à l'autre, tant que rien ne se rouvre. */
+  closed: ClosedNumbers;
+  /** Les numéros demandés depuis la dernière lecture du projet : introuvables ou en échec, ils attendent la suivante. */
+  askedNumbers: Set<number>;
 }
 
 /** Les sous-tickets fermés d'un chantier. */
@@ -56,12 +62,13 @@ interface ProjectHost {
   readRemote: (path: string, hostId: string) => Promise<RemoteReading>;
   readProject: (repository: Repository, hostId: string) => Promise<ProjectReading>;
   readClosedSubTickets: (repository: Repository, mainTickets: number[], hostId: string) => Promise<ClosedSubTicketsReading>;
+  readNumbers: (repository: Repository, numbers: number[], hostId: string) => Promise<NumbersReading>;
 }
 
 /** `readTimeline` lit tout le timeline d'un thread, et `readSittingExpectation` ce qu'une séance y attend. */
 export function serveWorkstreams(
   bb: BbPluginApi,
-  { readRemote, readProject, readClosedSubTickets }: ProjectHost,
+  { readRemote, readProject, readClosedSubTickets, readNumbers }: ProjectHost,
   readTimeline: (threadId: string) => Promise<TimelineRow[]>,
   readSittingExpectation: (threadId: string) => Promise<SittingExpectation>,
 ): Pick<FollowedThreads, "sittingChanged"> & { handlers: PluginRpcHandlers<typeof workstreamsRpcContract> } {
@@ -71,6 +78,12 @@ export function serveWorkstreams(
   /** Par projet et tickets principaux. */
   const closedSubTickets = new Map<string, CachedClosedSubTickets>();
   const signal = () => bb.realtime.publish(DASHBOARD_CHANGED, {});
+  /** Cette lecture de GitHub ; si elle rejette, un échec sans raison connue, que `warning` annonce dans le journal. */
+  const orUnknownFailure = <Reading>(reading: Promise<Reading>, warning: string) =>
+    reading.catch((cause: unknown) => {
+      bb.log.warn(`${warning} : ${errorMessage(cause)}`);
+      return { kind: "failed" as const, failure: "unknown" as const };
+    });
   /** Par projet, la fin de son dernier lancement demandé. */
   const launches = new Map<string, Promise<unknown>>();
   const { list: listThreads, allSummarized, threadLaunched, sittingChanged } = followThreads(bb, readTimeline, readSittingExpectation, {
@@ -84,14 +97,20 @@ export function serveWorkstreams(
 
   const read = async (current: CachedProject, projectName: string, repository: Repository, hostId: string) => {
     current.outdated = false;
-    const reading = await readProject(repository, hostId).catch((cause: unknown): ProjectReading => {
-      bb.log.warn(`Projet ${projectName} illisible : ${errorMessage(cause)}`);
-      return { kind: "failed", failure: "unknown" };
-    });
+    const reading = await orUnknownFailure(readProject(repository, hostId), `Projet ${projectName} illisible`);
     current.inProgress = null;
     current.triedAt = Date.now();
     if (reading.kind === "failed") current.failure = reading.failure;
-    else Object.assign(current, { lastReading: reading, readAt: current.triedAt, failure: null });
+    else {
+      Object.assign(current, { lastReading: reading, readAt: current.triedAt, failure: null });
+      if (reading.kind === "read") {
+        // Un ticket rouvert se relira s'il se referme. shortcut: rouvert et refermé entre deux lectures, il garde sa première date ; à relire si cela gêne.
+        const open = openNumbers(reading);
+        current.closed.found = current.closed.found.filter(({ number }) => !open.has(number));
+      }
+      current.closed.failure = null;
+      current.askedNumbers.clear();
+    }
     signal();
   };
 
@@ -122,11 +141,28 @@ export function serveWorkstreams(
     const repository = githubRepository(gitRemoteUrl ?? remotes.get(remoteKey(source))?.url ?? null);
     if (repository === null) return null;
     const repositoryName = `${repository.owner}/${repository.name}`;
-    const current = readings.get(id) ?? { repositoryName, lastReading: null, readAt: null, failure: null, inProgress: null, outdated: false, triedAt: -Infinity };
+    const current = readings.get(id) ?? { repositoryName, lastReading: null, readAt: null, failure: null, inProgress: null, outdated: false, triedAt: -Infinity, closed: { found: [], inProgress: false, failure: null }, askedNumbers: new Set<number>() };
     readings.set(id, current);
     const refresh = async () => {
       if (current.inProgress === null && (current.outdated || Date.now() - current.triedAt > FRESH_MS)) current.inProgress = read(current, name, repository, source.hostId);
       await current.inProgress;
+    };
+    const state = (): DashboardProject => ({ id, name, repositoryName, lastReading: current.lastReading, readAt: current.readAt, failure: current.failure, closed: current.closed });
+    /** Lit les numéros fermés que demande le lecteur, puis ceux auxquels ils mènent. */
+    const readClosedNumbers = async (threads: DashboardThread[]) => {
+      const { closed, askedNumbers } = current;
+      const toRead = () => closedNumbersToRead(state(), threads).filter((number) => !askedNumbers.has(number));
+      // Après un échec, tout attend la prochaine lecture du projet, qui l'efface.
+      if (closed.inProgress || closed.failure !== null || toRead().length === 0) return;
+      closed.inProgress = true;
+      for (let numbers = toRead(); numbers.length > 0 && closed.failure === null; numbers = toRead()) {
+        for (const number of numbers) askedNumbers.add(number);
+        const reading = await orUnknownFailure(readNumbers(repository, numbers, source.hostId), `Numéros fermés de ${name} illisibles`);
+        if (reading.kind === "failed") closed.failure = reading.failure;
+        else closed.found.push(...reading.found.filter(({ closedAt }) => closedAt !== null));
+      }
+      closed.inProgress = false;
+      signal();
     };
     return {
       repository,
@@ -137,7 +173,8 @@ export function serveWorkstreams(
         await refresh();
         await refresh();
       },
-      state: (): DashboardProject => ({ id, name, repositoryName, lastReading: current.lastReading, readAt: current.readAt, failure: current.failure }),
+      readClosedNumbers,
+      state,
     };
   };
 
@@ -157,15 +194,10 @@ export function serveWorkstreams(
     closedSubTickets.set(key, current);
     if (!current.inProgress && current.projectReadAt !== projectReadAt) {
       Object.assign(current, { inProgress: true, projectReadAt });
-      void readClosedSubTickets(repository, mainTickets, hostId)
-        .catch((cause: unknown): ClosedSubTicketsReading => {
-          bb.log.warn(`Tickets fermés de ${key} illisibles : ${errorMessage(cause)}`);
-          return { kind: "failed", failure: "unknown" };
-        })
-        .then((reading) => {
-          Object.assign(current, { inProgress: false }, reading.kind === "failed" ? { failure: reading.failure } : { tickets: reading.tickets, failure: null });
-          signal();
-        });
+      void orUnknownFailure(readClosedSubTickets(repository, mainTickets, hostId), `Tickets fermés de ${key} illisibles`).then((reading) => {
+        Object.assign(current, { inProgress: false }, reading.kind === "failed" ? { failure: reading.failure } : { tickets: reading.tickets, failure: null });
+        signal();
+      });
     }
     return current;
   };
@@ -207,15 +239,19 @@ export function serveWorkstreams(
       const [projects, threads] = await Promise.all([bb.sdk.projects.list(), listThreads()]);
       for (const project of projects) void refreshRemote(project);
       const followed = projects.flatMap((project) => followProject(project) ?? []);
-      for (const { refresh } of followed) void refresh();
-      return readDashboard(followed.map(({ state }) => state()), threads);
+      for (const { refresh, readClosedNumbers } of followed) {
+        void refresh();
+        void readClosedNumbers(threads);
+      }
+      return readDashboard(followed.map(({ state }) => state()), threads, Date.now());
     },
     getWorkstreamPage: async ({ projectId, number }) => {
       const [project, threads] = await Promise.all([findProject(projectId), listThreads()]);
       if (project === null) return { kind: "gone" };
       void project.refresh();
+      void project.readClosedNumbers(threads);
       const state = project.state();
-      return readWorkstreamPage(state, threads, number, followClosedSubTickets(project, mainTicketsWithSubTickets(state, number)));
+      return readWorkstreamPage(state, threads, number, followClosedSubTickets(project, mainTicketsWithSubTickets(state, number)), Date.now());
     },
     // Un lancement à la fois par projet : le suivant voit le thread qu'a créé le précédent.
     launchStep: (request) => {

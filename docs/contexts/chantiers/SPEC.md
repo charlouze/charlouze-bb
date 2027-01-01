@@ -18,7 +18,7 @@ Chaque ticket ouvert d'un projet est un ticket principal et donne un chantier, s
 
 Une pull request ouverte appartient au chantier des tickets qu'elle ferme. Si ces tickets viennent de plusieurs chantiers, ces chantiers n'en font plus qu'un tant que la pull request est ouverte. Si elle ne ferme aucun ticket ouvert, elle est un chantier à elle seule.
 
-Un chantier quitte le dashboard quand son ticket principal est fermé ou, s'il n'a pas de ticket, quand sa pull request est fermée. Si la pull request est fermée mais que le ticket reste ouvert, le chantier revient à l'étape indiquée par le ticket.
+Un chantier est fini quand son ticket principal est fermé ou, s'il n'a pas de ticket, quand sa pull request est fermée. Il quitte alors l'accueil. Si la pull request est fermée mais que le ticket reste ouvert, le chantier revient à l'étape indiquée par le ticket.
 
 Un chantier est commencé dans l'un de ces cas : il a une pull request ouverte ; son ticket principal est une carte wayfinder ou une change spec ; un thread s'occupe de son étape ; un thread l'a déjà cadré, même si ce thread est archivé depuis. Un chantier à trier n'est jamais commencé. Les chantiers qui ne sont pas commencés forment le Backlog.
 
@@ -131,6 +131,10 @@ L'humain peut filtrer le Backlog par projet. Le filtre ne change pas l'accueil, 
 ### Page d'un chantier
 
 La page d'un chantier montre son étape, son action, le dernier message de l'agent, ses tickets, ses threads, même archivés, et ses liens vers GitHub. Les tickets où il manque une réponse de l'humain passent en premier. Le dernier message est celui du thread arrêté le plus récemment, même archivé.
+
+### Chantiers finis
+
+Un chantier fini qui a eu au moins un thread reste 15 jours dans une vue à part, du dernier fini au plus ancien. Sa page reste lisible, sans action à lancer.
 
 ### Fraîcheur
 

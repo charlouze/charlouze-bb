@@ -42,6 +42,11 @@ _Code_: `backlog`, « Backlog » dans l'interface
 La commande de l'étape du chantier que donne le dernier message d'un thread arrêté.
 _Code_: `nextCommand`
 
+**Chantier fini** :
+Un chantier dont le ticket principal est fermé ou, s'il n'a pas de ticket, dont la pull request est fermée.
+_Avoid_: terminé, qui se dit d'un grilling
+_Code_: `finishedWorkstream`, « Finis » dans l'interface
+
 ## Borrowed
 
 **Série en cours** (appartient à [Séances](../seances/GLOSSARY.md)) :
