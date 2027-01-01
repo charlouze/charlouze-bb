@@ -11,7 +11,7 @@ import { Backlog } from "./backlog";
 import { ActionButton, CARD, Empty, GroupTitle, Notice, UsageLimit, WHO_ACTS, WorkstreamOpening, WorkstreamSummary, WorkstreamTitle } from "./card";
 import { PROJECT_FAILURES } from "./failures";
 import { DASHBOARD_PATH, HeaderButtons, HeaderButtonsSlot, HeaderTitle, useDashboardAddress, useOpenPage, type DashboardAddress } from "./navigation";
-import type { DashboardCard, DashboardView, KanbanColumn, ThreadWithoutWorkstream, Workstream } from "./reader";
+import type { DashboardCard, DashboardView, KanbanColumn, ThreadWithoutStartedWorkstream, Workstream } from "./reader";
 import { useRefreshed } from "./refreshed";
 import type { workstreamsRpcContract } from "./rpc-contract";
 import { OpenedWorkstream } from "./workstream-page";
@@ -92,7 +92,7 @@ function PhoneHome({ view: { awaitingHuman, withoutHuman, projects, firstReading
   );
 }
 
-/** Combien de chantiers avancent sans l'humain ou patientent, threads sans chantier compris, et le chemin vers eux. */
+/** Combien de chantiers avancent sans l'humain ou patientent, threads sans chantier commencé compris, et le chemin vers eux. */
 function WithoutHumanBanner({ cards }: { cards: DashboardCard[] }) {
   const openPage = useOpenPage();
   const agentCount = cards.filter(({ whoActs }) => whoActs === "agent").length;
@@ -140,10 +140,10 @@ const CardList = ({ cards }: { cards: DashboardCard[] }) => (
 
 const keyOf = (card: DashboardCard) => ("threadId" in card ? card.threadId : card.id);
 /** `tag` : ce que dit l'étiquette, dont la couleur dit qui doit agir. */
-const HomeCard = ({ card, tag }: { card: DashboardCard; tag: string }) => ("threadId" in card ? <ThreadWithoutWorkstreamCard thread={card} tag={tag} /> : <WorkstreamCard workstream={card} tag={tag} />);
+const HomeCard = ({ card, tag }: { card: DashboardCard; tag: string }) => ("threadId" in card ? <ThreadWithoutStartedWorkstreamCard thread={card} tag={tag} /> : <WorkstreamCard workstream={card} tag={tag} />);
 
-/** Un thread sans chantier : sans page à ouvrir ni rien sur GitHub, il n'a que son action. */
-const ThreadWithoutWorkstreamCard = ({ thread: { projectName, title, whoActs, detail, usageLimitRetryAt, action }, tag }: { thread: ThreadWithoutWorkstream; tag: string }) => (
+/** Un thread sans chantier commencé : sans page à ouvrir ni lien GitHub, il n'a que son action. */
+const ThreadWithoutStartedWorkstreamCard = ({ thread: { projectName, title, whoActs, detail, usageLimitRetryAt, action }, tag }: { thread: ThreadWithoutStartedWorkstream; tag: string }) => (
   <li className={cn(CARD, "flex flex-col items-start gap-1.5 px-3 py-2.5")}>
     <div className="flex w-full items-center justify-between gap-2">
       <Tag tone="neutral" className="min-w-0 truncate">

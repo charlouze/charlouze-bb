@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NARROW_WINDOW_QUERY } from "../lib/narrow-window";
 import { DASHBOARD_CHANGED } from "./channel";
-import type { DashboardView, ProjectTriage, ThreadWithoutWorkstream, Workstream, WorkstreamPage, WorkstreamPageReading } from "./reader";
+import type { DashboardView, ProjectTriage, ThreadWithoutStartedWorkstream, Workstream, WorkstreamPage, WorkstreamPageReading } from "./reader";
 import type { LaunchResult } from "./rpc-contract";
 
 const app = await loadPluginApp(() => import("../app"));
@@ -179,8 +179,8 @@ it("montre sur bureau un kanban, colonnes vides comprises, où l'étiquette dit 
   expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "backlog", replace: false } }]);
 });
 
-describe("la carte d'un thread sans chantier", () => {
-  const thread = (facts: Partial<ThreadWithoutWorkstream> = {}): ThreadWithoutWorkstream => ({
+describe("la carte d'un thread sans chantier commencé", () => {
+  const thread = (facts: Partial<ThreadWithoutStartedWorkstream> = {}): ThreadWithoutStartedWorkstream => ({
     threadId: "thr_7",
     projectName: "rocca-ventura",
     title: "Cadrer une idée",
@@ -431,8 +431,8 @@ describe("l'heure où bb relancera un thread qui attend une limite d'usage", () 
     for (const row of await slot.findAllByRole("listitem")) expect(row.textContent).toContain(expected);
   });
 
-  it("se lit sur la carte d'un thread sans chantier", async () => {
-    const thread: ThreadWithoutWorkstream = { threadId: "thr_7", projectName: "rocca-ventura", title: "Une idée", whoActs: "agent", detail: null, usageLimitRetryAt, stepName: "En cadrage", action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_7", place: "conversation" } } };
+  it("se lit sur la carte d'un thread sans chantier commencé", async () => {
+    const thread: ThreadWithoutStartedWorkstream = { threadId: "thr_7", projectName: "rocca-ventura", title: "Une idée", whoActs: "agent", detail: null, usageLimitRetryAt, stepName: "En cadrage", action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_7", place: "conversation" } } };
     const slot = render(() => view({ withoutHuman: [thread] }), "en-cours");
 
     expect((await slot.findByRole("listitem")).textContent).toBe(`rocca-venturaEn cadrageUne idée${expected}Ouvrir le thread`);

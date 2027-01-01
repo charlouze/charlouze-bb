@@ -782,10 +782,16 @@ describe("le tri d'un projet", () => {
     expect(readLaunch(toTriage(1, 2), [], request)).toEqual({ kind: "allowed", message: "/mattpocock-skills:triage", threadTitle: "Tri · projet" });
   });
 
-  it("est aussi l'action d'un chantier commencé, à trier de nouveau", () => {
-    const framed = thread([human("/grill-with-docs 1")], { archived: true });
+  it("prend aussi les tickets qu'un thread de cadrage a créés ou cadrés : tous sont au Backlog, aucun à l'accueil", () => {
+    const create = (number: number) => shell("gh issue create", `https://github.com/moi/projet/issues/${number}`);
+    const creating = thread([human("/grill-with-docs une idée"), create(1), create(2)]);
+    const framed = thread([human("/grill-with-docs 3")], { id: "thr_2", archived: true });
+    const view = readDashboard([toTriage(1, 2, 3, 4)], [creating, framed]);
 
-    expect(readDashboard([toTriage(1, 2)], [framed]).awaitingHuman).toMatchObject([{ reference: "#1", action: launch("Trier les 2") }]);
+    expect(view).toMatchObject({ awaitingHuman: [], withoutHuman: [] });
+    expect(view.backlog).toMatchObject([
+      { projectTriages: [{ tickets: [{ reference: "#1" }, { reference: "#2" }, { reference: "#3" }, { reference: "#4" }], action: launch("Trier les 4") }] },
+    ]);
   });
 
   it("qui travaille se montre, mène à son thread et n'en laisse pas partir un autre", () => {
@@ -850,7 +856,6 @@ describe("l'accueil et le Backlog", () => {
       ["si c'est une carte wayfinder", project([ticket(1, { kind: "wayfinderMap" })]), []],
       ["si c'est une change spec", project([ticket(1, { kind: "changeSpec", subTicketCount: 2 })]), []],
       ["si un thread s'occupe de son étape", project([ticket(1)]), [thread([human("/implement 1")])]],
-      ["si un tri s'occupe de lui", project([ticket(1, { labelStep: "triage" })]), [thread([human("/triage 1")], working)]],
       ["si un thread l'a déjà cadré, même archivé depuis", project([ticket(1)]), [thread([human("/grill-with-docs 1")], { archived: true })]],
       ["si un thread l'a créé en le cadrant, puis est passé à la suite", project([ticket(1)]), [thread([human("/grill-with-docs une idée"), shell("gh issue create", "https://github.com/moi/projet/issues/1"), human("/implement 1", 2)], { archived: true })]],
     ])("%s", (_, project, threads) => {
@@ -865,6 +870,7 @@ describe("l'accueil et le Backlog", () => {
       ["un ticket développé par un thread qui a cadré autre chose", project([ticket(1)]), [thread([human("/grill-with-docs une idée"), human("/implement 1", 2)], { archived: true })]],
       ["un ticket de suite, créé par un thread qui en développe un autre", project([ticket(1)]), [thread([human("/grill-with-docs une idée"), human("/implement 2", 2), shell("gh issue create", "https://github.com/moi/projet/issues/1")], { archived: true })]],
       ["un ticket seulement trié par un thread qui en a cadré un autre", project([toFrame]), [thread([human("/triage 1 2"), human("/grill-with-docs 2", 2)], { archived: true })]],
+      ["un ticket à trier, même si un thread l'a trié", project([ticket(1, { labelStep: "triage" })]), [thread([human("/triage 1")])]],
     ])("mais pas %s", (_, project, threads) => {
       expect(backlog(view(project, ...threads))).toEqual(["#1"]);
       expect(view(project, ...threads)).toMatchObject({ awaitingHuman: [], withoutHuman: [] });
@@ -879,7 +885,7 @@ describe("l'accueil et le Backlog", () => {
   const alreadyFramed = thread([human("/grill-with-docs 2 3")], { archived: true });
 
   it("montre sur téléphone ce qui attend l'humain, du plus proche au plus loin de la fusion", () => {
-    expect(references(view(everyStep, alreadyFramed).awaitingHuman)).toEqual(["PR #13", "PR #12", "PR #11", "PR #10", "#4", "#1", "#3", "#2"]);
+    expect(references(view(everyStep, alreadyFramed).awaitingHuman)).toEqual(["PR #13", "PR #12", "PR #11", "PR #10", "#4", "#1", "#3"]);
   });
 
   it("met à part sur téléphone ce qui avance sans lui ou patiente", () => {
@@ -887,14 +893,14 @@ describe("l'accueil et le Backlog", () => {
 
     // #4 et PR #12 patientent : un développement travaille déjà sur le projet.
     expect(references(withoutHuman)).toEqual(["PR #12", "PR #10", "#4"]);
-    expect(references(awaitingHuman)).toEqual(["PR #13", "PR #11", "#1", "#3", "#2"]);
+    expect(references(awaitingHuman)).toEqual(["PR #13", "PR #11", "#1", "#3"]);
   });
 
-  it("range sur bureau tous les chantiers commencés, les reprises avec les revues, ceux à trier ou à préciser avec les cadrages", () => {
+  it("range sur bureau tous les chantiers commencés, les reprises avec les revues, ceux à préciser avec les cadrages", () => {
     const toDevelop = thread([human("/implement 10")], { id: "dev", ...working });
 
     expect(columns(view(everyStep, alreadyFramed, toDevelop))).toEqual({
-      Cadrage: ["#1", "#2", "#3"],
+      Cadrage: ["#1", "#3"],
       Prêt: ["#4"],
       Développement: ["PR #10"],
       Revue: ["PR #11", "PR #12"],
@@ -905,7 +911,7 @@ describe("l'accueil et le Backlog", () => {
   it("dit sur bureau l'étape que la colonne ne dit pas", () => {
     const details = view(everyStep, alreadyFramed).kanban.flatMap(({ cards }) => onlyWorkstreams(cards).map(({ reference, detail }) => [reference, detail]));
 
-    expect(Object.fromEntries(details)).toMatchObject({ "#1": "Carte wayfinder", "#2": "À trier", "PR #11": "À relire", "PR #12": "À reprendre", "PR #13": "Approuvée" });
+    expect(Object.fromEntries(details)).toMatchObject({ "#1": "Carte wayfinder", "#3": "À préciser", "PR #11": "À relire", "PR #12": "À reprendre", "PR #13": "Approuvée" });
   });
 
   describe("à une même étape", () => {
@@ -953,7 +959,7 @@ describe("l'accueil et le Backlog", () => {
   });
 });
 
-describe("un thread sans chantier", () => {
+describe("un thread sans chantier commencé", () => {
   const threadCards = (view: DashboardView) => [...view.awaitingHuman, ...view.withoutHuman].filter((card) => "threadId" in card);
   const columnsOf = ({ kanban }: DashboardView) => kanban.filter(({ cards }) => cards.some((card) => "threadId" in card)).map(({ name }) => name);
   const toConversation = (label: string) => ({ label, target: { kind: "thread", threadId: "thr_1", place: "conversation" } });
@@ -1012,6 +1018,20 @@ describe("un thread sans chantier", () => {
     expect(threadCards(view)).toMatchObject([{ whoActs: "agent", stepName: "Tri" }]);
     expect(columnsOf(view)).toEqual(["Cadrage"]);
     expect(view.kanban[0]!.cards).toMatchObject([{ detail: "Tri" }]);
+  });
+
+  it.each<[string, DashboardThread, string]>([
+    ["le tri d'un ticket", thread([human("/triage 1")], { working: true, hasPendingInteraction: true }), "Tri"],
+    [
+      "le cadrage qui a créé un ticket à trier",
+      thread([human("/grill-with-docs une idée"), shell("gh issue create", "https://github.com/moi/projet/issues/1")], { sittingExpectation: { currentSeries: { unansweredCount: 2 }, guidedReview: null } }),
+      "En cadrage",
+    ],
+  ])("se montre aussi quand son seul chantier est au Backlog, pour que l'humain voie ce qu'attend %s", (_, awaiting, stepName) => {
+    const view = readDashboard([project([ticket(1, { labelStep: "triage" })])], [awaiting]);
+
+    expect(view.awaitingHuman).toMatchObject([{ threadId: "thr_1", stepName, action: { label: "Répondre" } }]);
+    expect(columnsOf(view)).toEqual(["Cadrage"]);
   });
 });
 

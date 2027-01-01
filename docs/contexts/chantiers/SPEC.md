@@ -20,7 +20,7 @@ Une pull request ouverte appartient au chantier des tickets qu'elle ferme. Si ce
 
 Un chantier quitte le dashboard quand son ticket principal est fermé ou, s'il n'a pas de ticket, quand sa pull request est fermée. Si la pull request est fermée mais que le ticket reste ouvert, le chantier revient à l'étape indiquée par le ticket.
 
-Un chantier est commencé dans l'un de ces cas : il a une pull request ouverte ; son ticket principal est une carte wayfinder ou une change spec ; un thread s'occupe de son étape ; un thread l'a déjà cadré, même si ce thread est archivé depuis. Les chantiers qui ne sont pas commencés forment le Backlog.
+Un chantier est commencé dans l'un de ces cas : il a une pull request ouverte ; son ticket principal est une carte wayfinder ou une change spec ; un thread s'occupe de son étape ; un thread l'a déjà cadré, même si ce thread est archivé depuis. Un chantier à trier n'est jamais commencé. Les chantiers qui ne sont pas commencés forment le Backlog.
 
 ## Étapes
 
@@ -116,7 +116,7 @@ Sur téléphone, l'accueil ne montre que les chantiers commencés où c'est à l
 
 Un thread qui a reçu une commande d'étape mais n'a pas de chantier commencé se montre avec les chantiers de son étape, tant qu'il travaille ou attend une réponse de l'humain. Son action ouvre le thread.
 
-Sur bureau, l'accueil montre tous les chantiers commencés, rangés par étape. Les reprises y sont rangées avec les revues, et les chantiers à trier ou à préciser avec les cadrages.
+Sur bureau, l'accueil montre tous les chantiers commencés, rangés par étape. Les reprises y sont rangées avec les revues, et les chantiers à préciser et les threads de tri avec les cadrages.
 
 À une même étape, les chantiers où c'est à l'humain d'agir passent en premier, puis ceux de l'agent, puis ceux en attente. À égalité, celui qui n'a pas bougé depuis le plus longtemps passe devant.
 
