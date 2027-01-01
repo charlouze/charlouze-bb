@@ -2,7 +2,7 @@
 // ou s'il ne l'a pas encore lu quand une étape se lance, jamais pour afficher la page. Leur état, lui, se lit dans la liste de bb à chaque demande.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
-import { AGENT_WORKING } from "../lib/thread-status";
+import { AGENT_WORKING, type ThreadStatus } from "../lib/thread-status";
 import type { SittingExpectation } from "../sitting";
 import type { DashboardThread, ThreadEntry, ThreadSummary } from "./model";
 import { summarizeThread } from "./reader";
@@ -55,9 +55,11 @@ export function followThreads(
 
   const read = async (threadId: string) => {
     try {
+      // L'état d'abord : arrêté avant la lecture du timeline, le thread y a son dernier message.
+      const { status } = await bb.sdk.threads.get({ threadId });
       const entries = toEntries(await readTimeline(threadId));
       const firstMessage = launched.get(threadId);
-      const summary = summarizeThread(firstMessage === undefined || entries.some(({ kind }) => kind === "humanMessage") ? entries : [firstMessage, ...entries]);
+      const summary = summarizeThread(firstMessage === undefined || entries.some(({ kind }) => kind === "humanMessage") ? entries : [firstMessage, ...entries], { working: isWorking(status) });
       // Sans commande d'étape, il n'est rattaché à rien : ce qu'il attend ne se montre pas.
       known.set(threadId, { summary, sittingExpectation: summary.commands.length === 0 ? null : await readSittingExpectation(threadId) });
     } catch (cause) {
@@ -130,8 +132,7 @@ export function followThreads(
         projectId,
         parentId: parentThreadId,
         archived: archivedAt !== null,
-        // En attente d'une place dans bb, il partira seul.
-        working: status === "pending" || AGENT_WORKING.includes(status),
+        working: isWorking(status),
         hasPendingInteraction: hasPendingInteraction,
         lastActiveAt: latestAttentionAt,
         summary: null,
@@ -146,7 +147,7 @@ export function followThreads(
     threadLaunched: (threadId, message) => {
       const entry: ThreadEntry = { kind: "humanMessage", text: message, at: Date.now() };
       launched.set(threadId, entry);
-      known.set(threadId, { summary: summarizeThread([entry]), sittingExpectation: null });
+      known.set(threadId, { summary: summarizeThread([entry], { working: true }), sittingExpectation: null });
       onChange();
     },
     sittingChanged: async (threadId) => {
@@ -156,11 +157,18 @@ export function followThreads(
   };
 }
 
-/** Les messages de l'humain et les commandes shell de l'agent, sous-agents compris, dans l'ordre du thread. */
+/** En attente d'une place dans bb, un thread partira seul : il compte comme un thread qui travaille. */
+const isWorking = (status: ThreadStatus) => status === "pending" || AGENT_WORKING.includes(status);
+
+/** Les messages de l'humain et de l'agent, et les commandes shell de l'agent, dans l'ordre du thread. D'un sous-agent, seules comptent les commandes. */
 function toEntries(rows: TimelineRow[]): ThreadEntry[] {
   return rows.flatMap((row): ThreadEntry[] => {
-    if (row.kind === "conversation") return row.role === "user" && row.initiator === "user" ? [{ kind: "humanMessage", text: row.text ?? "", at: row.startedAt ?? 0 }] : [];
+    if (row.kind === "conversation") {
+      if (row.role === "assistant") return [{ kind: "agentMessage", text: row.text ?? "" }];
+      return row.role === "user" && row.initiator === "user" ? [{ kind: "humanMessage", text: row.text ?? "", at: row.startedAt ?? 0 }] : [];
+    }
     if (row.workKind === "command") return [{ kind: "shellCommand", command: row.command ?? "", output: row.output ?? "" }];
-    return toEntries(row.childRows ?? row.children ?? []);
+    const entries = toEntries(row.childRows ?? row.children ?? []);
+    return row.workKind === "delegation" ? entries.filter(({ kind }) => kind !== "agentMessage") : entries;
   });
 }

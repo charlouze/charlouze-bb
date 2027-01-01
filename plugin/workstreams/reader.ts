@@ -112,6 +112,8 @@ export interface WorkstreamPage {
   /** Son `detail` ne répète pas le genre du ticket principal, que dit `kindName`. */
   workstream: Workstream;
   kindName: string;
+  /** Le dernier message de l'agent dans son thread arrêté le plus récemment, même archivé, en Markdown ; `null` sans lui. */
+  lastAgentMessage: string | null;
   /** Ses sous-tickets, et ses tickets principaux s'il en a plusieurs : ceux où il manque une réponse de l'humain d'abord, les fermés à la fin. */
   tickets: PageTicket[];
   /** Si les sous-tickets fermés n'ont pas encore été lus. */
@@ -214,7 +216,9 @@ export function readWorkstreamPage(project: DashboardProject, threads: Dashboard
   const inPullRequest = ({ number }: Ticket) => pullRequests.some(({ closes }) => closes.includes(number));
   /** Ce qui attend l'humain, puis ce qui reste à faire, ce qui est bloqué, et ce qui est déjà dans la pull request. */
   const rank = (ticket: Ticket) => (awaitsAnswer(ticket) ? 0 : inPullRequest(ticket) ? 3 : openBlockers(ticket).length === 0 ? 1 : 2);
-  const attached = topThreads.filter((thread) => attachedNumbers(project, thread).some((known) => numbers.includes(known) || closedSubTickets.some(({ number }) => number === known)));
+  const attached = topThreads
+    .filter((thread) => attachedNumbers(project, thread).some((known) => numbers.includes(known) || closedSubTickets.some(({ number }) => number === known)))
+    .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
   const joined = mainTickets.length > 1;
   // Réunis par une pull request, les tickets principaux se lisent comme les autres : il peut y manquer une réponse.
   const openTickets = joined ? [...mainTickets, ...subTickets] : subTickets;
@@ -223,13 +227,14 @@ export function readWorkstreamPage(project: DashboardProject, threads: Dashboard
     page: {
       workstream: { ...toWorkstream(workstream), detail: reason },
       kindName: kindName(mainTickets),
+      lastAgentMessage: attached.find(({ working }) => !working)?.summary?.lastAgentMessage ?? null,
       tickets: [
         ...openTickets.sort((a, b) => rank(a) - rank(b)).map((ticket) => toPageTicket(ticket, inPullRequest(ticket))),
         ...closedSubTickets.map(({ number, title, url }): PageTicket => ({ reference: `#${number}`, title, url, state: "closed", detail: "fermé" })),
       ],
       closedSubTicketsPending: closed.tickets === null && closed.failure === null,
       closedSubTicketsFailure: closed.failure,
-      threads: attached.sort((a, b) => b.lastActiveAt - a.lastActiveAt).map(toPageThread),
+      threads: attached.map(toPageThread),
       links: [
         ...mainTickets.map(({ number, title, url, kind }) => ({ name: kind === null ? "Le ticket" : MAIN_TICKET_NAMES[kind], detail: joined ? `#${number} · ${title}` : `#${number}`, label: "Lire", url })),
         ...pullRequests.map(({ number, draft, url }) => ({ name: "La pull request", detail: `#${number} · ${draft ? "brouillon" : "prête"}`, label: "Voir", url })),
@@ -246,11 +251,13 @@ export const mainTicketsWithSubTickets = (project: DashboardProject, number: num
 export const needsDiscussion = ({ lastReview }: Pick<PullRequest, "lastReview">) => lastReview === "changesRequested";
 
 /** Le résumé d'un thread, d'après ce qui s'y est passé, dans l'ordre. */
-export function summarizeThread(entries: ThreadEntry[]): ThreadSummary {
-  const summary: ThreadSummary = { commands: [], created: [] };
+export function summarizeThread(entries: ThreadEntry[], { working }: Pick<DashboardThread, "working">): ThreadSummary {
+  const summary: ThreadSummary = { commands: [], created: [], lastAgentMessage: null };
   for (const entry of entries) {
     if (entry.kind === "shellCommand") summary.created.push(...readCreations(entry.command, entry.output));
-    else {
+    else if (entry.kind === "agentMessage") {
+      if (!working && entry.text.trim() !== "") summary.lastAgentMessage = entry.text;
+    } else {
       const command = readStepCommand(entry.text);
       if (command !== null) summary.commands.push({ ...command, at: entry.at });
     }

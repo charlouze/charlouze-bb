@@ -111,7 +111,7 @@ export interface GithubNumber {
   number: number;
 }
 /** Ce qui se passe dans un thread et sert à le résumer. */
-export type ThreadEntry = { kind: "humanMessage"; text: string; at: number } | { kind: "shellCommand"; command: string; output: string };
+export type ThreadEntry = { kind: "humanMessage"; text: string; at: number } | { kind: "agentMessage"; text: string } | { kind: "shellCommand"; command: string; output: string };
 /** Une commande d'étape qu'un thread a reçue. */
 export interface StepCommand {
   step: Step;
@@ -126,6 +126,8 @@ export interface ThreadSummary {
   commands: StepCommand[];
   /** Les tickets et les pull requests que l'agent y a créés. */
   created: GithubNumber[];
+  /** Le dernier message de l'agent, ou `null` s'il n'en a écrit aucun, ou tant que le thread travaille : le résumé changerait à chaque message. */
+  lastAgentMessage: string | null;
 }
 export interface DashboardThread {
   id: string;

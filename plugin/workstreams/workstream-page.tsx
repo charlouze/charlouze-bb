@@ -1,10 +1,11 @@
-// La page d'un chantier : son étape, son action, ses tickets, ses threads et ses liens vers GitHub.
+// La page d'un chantier : son étape, son action, le dernier message de l'agent, ses tickets, ses threads et ses liens vers GitHub.
 import { useState, type ReactNode } from "react";
 import { experimental_Icon as Icon, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { counted } from "@/lib/counted";
 import { cn } from "@/lib/utils";
+import { AgentMessage } from "../agent-message";
 import { useOpenThread } from "../thread-arrival";
 import { CARD, Empty, FoldButton, GithubLink, GroupTitle, Notice, RowFrame, WorkstreamSummary } from "./card";
 import { PROJECT_FAILURES } from "./failures";
@@ -75,7 +76,7 @@ export function OpenedWorkstream({ opened: { projectId, number }, address: { vie
   );
 }
 
-function WorkstreamPageContent({ page: { workstream, kindName, tickets, closedSubTicketsPending, closedSubTicketsFailure, threads, links } }: { page: WorkstreamPage }) {
+function WorkstreamPageContent({ page: { workstream, kindName, lastAgentMessage, tickets, closedSubTicketsPending, closedSubTicketsFailure, threads, links } }: { page: WorkstreamPage }) {
   const awaitingCount = tickets.filter(({ state }) => state === "awaitingAnswer").length;
   const closedCount = tickets.filter(({ state }) => state === "closed").length;
   const firstCount = Math.max(SHOWN_TICKETS, awaitingCount);
@@ -89,6 +90,11 @@ function WorkstreamPageContent({ page: { workstream, kindName, tickets, closedSu
           <h2 className="font-medium wrap-anywhere">{workstream.title}</h2>
         </WorkstreamSummary>
       </section>
+      {lastAgentMessage !== null && (
+        <PageSection name="Dernier message">
+          <AgentMessage text={lastAgentMessage} foldedLines={10} />
+        </PageSection>
+      )}
       {(tickets.length > 0 || closedSubTicketsPending || closedSubTicketsFailure !== null) && (
         <PageSection name="Tickets" count={closedSubTicketsPending || closedSubTicketsFailure !== null ? counted(tickets.length - closedCount, "ouvert", "ouverts") : `${closedCount} sur ${tickets.length}`}>
           {closedSubTicketsFailure !== null && <Notice role="status">Les tickets fermés ne se lisent pas : {PROJECT_FAILURES[closedSubTicketsFailure]}.</Notice>}

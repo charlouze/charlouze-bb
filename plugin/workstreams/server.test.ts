@@ -391,6 +391,26 @@ describe("les threads", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("ne donnent leur dernier message qu'à leur arrêt, sans ceux des sous-agents, et ne préviennent pas l'app à chaque message d'ici là", async () => {
+    const rows: Record<string, object[]> = { t: [human("/implement 1"), agent("Je commence")] };
+    const { getPage, settled, signals, summarizeAll, change } = await load([un], { un: () => read("Un") }, [thread("t", { status: "active" })], rows);
+    const lastAgentMessage = async () => {
+      const reading = await getPage(1);
+      return reading.kind === "read" ? reading.page.lastAgentMessage : reading.kind;
+    };
+    await summarizeAll();
+    await settled();
+    const before = signals();
+
+    rows.t!.push({ kind: "turn", children: [agent("Ticket livré"), { kind: "work", workKind: "delegation", childRows: [agent("Rien à redire")] }] });
+    await change("experimental_thread.events", "t");
+    expect(signals()).toBe(before);
+    expect(await lastAgentMessage()).toBeNull();
+
+    await change("thread.idle", "t", { status: "idle" });
+    expect(await lastAgentMessage()).toBe("Ticket livré");
+  });
+
   it("archivés, ne s'occupent plus de l'étape, et l'app est prévenue", async () => {
     const { getDashboard, settled, signals, summarizeAll, change } = await load([un], { un: () => read("Un") }, [thread("t", { status: "active" })], { t: [human("/implement 1")] });
     await summarizeAll();

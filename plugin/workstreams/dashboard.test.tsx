@@ -429,6 +429,7 @@ describe("la page d'un chantier", () => {
     page: {
       workstream: workstream({ stepName: "En développement" }),
       kindName: "Change spec",
+      lastAgentMessage: null,
       tickets: [],
       closedSubTicketsPending: false,
       closedSubTicketsFailure: null,
@@ -476,6 +477,44 @@ describe("la page d'un chantier", () => {
     expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_3" }]);
 
     expect(links(slot.getByRole("region", { name: "Sur GitHub" }))).toEqual([["Lire ↗", "u12"]]);
+  });
+
+  describe("le dernier message de l'agent", () => {
+    // Le nombre de lignes du message, que jsdom ne sait pas mesurer, et la place qu'il a, replié.
+    const measure = (lineCount: number) => {
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(lineCount);
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(Math.min(lineCount, 10));
+      vi.stubGlobal("ResizeObserver", class { constructor(private onResize: () => void) {} observe() { this.onResize(); } unobserve() {} disconnect() {} });
+      Element.prototype.scrollIntoView = () => {};
+    };
+
+    it("se lit en entier quand il est court, avant les tickets", async () => {
+      measure(10);
+      const slot = renderPage(() => page({ lastAgentMessage: "Découpée en 5 tickets", tickets: [ticket(1)] }));
+
+      const section = await slot.findByRole("region", { name: "Dernier message" });
+      expect(within(section).getByText("Découpée en 5 tickets")).toBeTruthy();
+      expect(within(section).queryByRole("button")).toBeNull();
+      expect(slot.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual(["Le boss de l'enjeu", "Dernier message", "Tickets", "Sur GitHub"]);
+    });
+
+    it("se replie quand il est long, se déplie et se replie à la demande", async () => {
+      measure(11);
+      const slot = renderPage(() => page({ lastAgentMessage: "Un long compte rendu" }));
+
+      const fold = await slot.findByRole("button", { name: "Lire la suite" });
+      expect(fold.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(fold);
+      fireEvent.click(slot.getByRole("button", { name: "Réduire", expanded: true }));
+      expect(slot.getByRole("button", { name: "Lire la suite", expanded: false })).toBeTruthy();
+    });
+
+    it("n'a pas de section sans thread arrêté", async () => {
+      const slot = renderPage(() => page());
+
+      await slot.findByRole("region", { name: "Sur GitHub" });
+      expect(slot.queryByRole("region", { name: "Dernier message" })).toBeNull();
+    });
   });
 
   it("montre tous les tickets où il manque une réponse, et n'en replie pas un seul", async () => {

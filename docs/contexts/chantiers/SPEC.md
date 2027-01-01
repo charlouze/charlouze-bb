@@ -124,7 +124,7 @@ L'humain peut filtrer le Backlog par projet. Le filtre ne change pas l'accueil, 
 
 ### Page d'un chantier
 
-La page d'un chantier montre son étape, son action, ses tickets, ses threads, même archivés, et ses liens vers GitHub. Les tickets où il manque une réponse de l'humain passent en premier.
+La page d'un chantier montre son étape, son action, le dernier message de l'agent, ses tickets, ses threads, même archivés, et ses liens vers GitHub. Les tickets où il manque une réponse de l'humain passent en premier. Le dernier message est celui du thread arrêté le plus récemment, même archivé.
 
 ### Fraîcheur
 

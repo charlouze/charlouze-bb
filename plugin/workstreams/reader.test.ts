@@ -51,6 +51,7 @@ const summary = (...projects: DashboardProject[]) => workstreams(...projects).ma
 /** Un message de l'humain, ou un appel d'outil de l'agent et sa sortie. */
 const human = (text: string, at = 1): ThreadEntry => ({ kind: "humanMessage", text, at });
 const shell = (command: string, output: string): ThreadEntry => ({ kind: "shellCommand", command, output });
+const agent = (text: string): ThreadEntry => ({ kind: "agentMessage", text });
 /** Un thread de premier niveau du projet, arrêté, résumé d'après ce qui s'y est passé. */
 const thread = (entries: ThreadEntry[], facts: Partial<DashboardThread> = {}): DashboardThread => ({
   id: "thr_1",
@@ -61,7 +62,7 @@ const thread = (entries: ThreadEntry[], facts: Partial<DashboardThread> = {}): D
   working: false,
   hasPendingInteraction: false,
   lastActiveAt: 1,
-  summary: summarizeThread(entries),
+  summary: summarizeThread(entries, { working: facts.working ?? false }),
   sittingExpectation: null,
   ...facts,
 });
@@ -1002,6 +1003,19 @@ describe("la page d'un chantier", () => {
     expect(shown[2]).toMatchObject({ title: "Développement", lastActiveAt: 3 });
   });
 
+  it("montre le dernier message de l'agent dans le thread arrêté le plus récemment, même archivé", () => {
+    const framing = thread([human("/to-spec 1"), agent("Première question"), agent("Change spec publiée"), shell("gh issue view 1", "")], { id: "cadrage", lastActiveAt: 2 });
+    const slicing = thread([human("/to-tickets 1"), agent("Découpée en **5** tickets")], { id: "découpage", archived: true, lastActiveAt: 3 });
+    const working = thread([human("/implement-spec 1"), agent("Je lis la spec")], { id: "développement", working: true, lastActiveAt: 4 });
+    const foreign = thread([human("/implement 8"), agent("Fini")], { id: "autre", lastActiveAt: 5 });
+    const lastAgentMessage = (...threads: DashboardThread[]) => page(project([changeSpec, ticket(8)]), 1, { threads }).lastAgentMessage;
+
+    expect(lastAgentMessage(framing, foreign)).toBe("Change spec publiée");
+    expect(lastAgentMessage(slicing, framing, working)).toBe("Découpée en **5** tickets");
+    expect(lastAgentMessage(working, foreign)).toBeNull();
+    expect(lastAgentMessage()).toBeNull();
+  });
+
   it("se retrouve par chacun de ses tickets et par sa pull request, pour qu'une adresse gardée serve encore", () => {
     const joined = project([ticket(1), ticket(2), ticket(3, { parent: 2 })], [pullRequest(9, { closes: [1, 2] })]);
 
@@ -1024,4 +1038,10 @@ describe("la page d'un chantier", () => {
     expect(mainTicketsWithSubTickets(project([ticket(1)]), 1)).toEqual([]);
     expect(mainTicketsWithSubTickets(read, 4)).toEqual([]);
   });
+});
+
+it("le résumé d'un thread qui travaille ne change pas à chaque message de l'agent", () => {
+  const entries = [human("/implement 1"), agent("Je commence")];
+
+  expect(summarizeThread([...entries, agent("Je continue")], { working: true })).toEqual(summarizeThread(entries, { working: true }));
 });
