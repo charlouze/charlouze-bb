@@ -9,11 +9,11 @@
   },
   "engines": {
     "bb": ">=0.50",
-    "bbPluginSdk": ">=0.6.157"
+    "bbPluginSdk": ">=0.6.231"
   },
   "bb": {
     "name": "Charlouze",
-    "description": "Met en lumière dans bb le flux du framework : le grilling, une question à la fois, et la revue guidée d'une pull request, élément par élément.",
+    "description": "Met en lumière dans bb le flux du framework : le grilling, une question à la fois, et la revue guidée d'une pull request, élément par élément, et montre les chantiers de tous les projets.",
     "branding": {
       "icon": "ListTodo"
     },

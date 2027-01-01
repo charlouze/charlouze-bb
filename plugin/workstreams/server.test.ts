@@ -1,0 +1,557 @@
+import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import plugin from "../server";
+import { DASHBOARD_CHANGED } from "./channel";
+import type { ClosedSubTicketsReading, ProjectReading, Step } from "./model";
+import type { DashboardView, WorkstreamPageReading } from "./reader";
+import type { LaunchResult } from "./rpc-contract";
+
+const QUESTIONS = [1, 2].map((number) => `❓ **Q${number}** - **Titre** : Corps ?\n\n➡️ Oui.`).join("\n\n---\n\n");
+
+let now: number;
+beforeEach(() => {
+  now = 1_000_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+});
+afterEach(() => vi.restoreAllMocks());
+
+const project = (id: string, gitRemoteUrl: string | null, sources = [{ hostId: "h1", path: `/${id}`, isDefault: true }]) => ({ id, name: `projet ${id}`, kind: "standard", gitRemoteUrl, sources });
+const read = (title: string): ProjectReading => ({
+  kind: "read",
+  tickets: [{ number: 1, title, url: "u", kind: null, labelStep: "triage", setAside: false, parent: null, subTicketCount: 0, blockers: [], lastCommentByHuman: false, openedAt: 1, updatedAt: 1 }],
+  pullRequests: [],
+});
+
+type ThreadFacts = NonNullable<Parameters<typeof makeThreadResponse>[0]>;
+const thread = (id: string, facts: ThreadFacts = {}) => makeThreadResponse({ id, projectId: "a", ...facts });
+const human = (text: string, at = 1) => ({ kind: "conversation", role: "user", initiator: "user", messageSeq: at, startedAt: at, sourceSeqStart: at, text });
+const agent = (text: string, at = 2) => ({ kind: "conversation", role: "assistant", messageSeq: at, startedAt: at, sourceSeqStart: at, text });
+const shell = (command: string, output: string) => ({ kind: "work", workKind: "command", command, output });
+
+/**
+ * Un plugin chargé sur un hôte factice, où GitHub répond `readings`, par nom de dépôt, et où chaque lecture se note.
+ * `threads` et `rows`, le timeline de chacun, peuvent changer en cours de test.
+ */
+async function load(projects: object[], readings: Record<string, () => ProjectReading | Promise<ProjectReading>>, threads: ReturnType<typeof thread>[] = [], rows: Record<string, object[]> = {}, closedSubTickets: () => ClosedSubTicketsReading | Promise<ClosedSubTicketsReading> = () => ({ kind: "read", tickets: [] })) {
+  const calls: string[] = [];
+  const timelines: string[] = [];
+  const metadata: Record<string, Record<string, unknown>> = {};
+  const stateFiles: Record<string, string> = {};
+  /** Ce qu'a reçu `threads.spawn`, qu'un test peut faire échouer ou retarder par `spawning`. */
+  const spawned: object[] = [];
+  const spawning = { before: async () => {} };
+  const { bb, harness } = createFakePluginHost({
+    experimental_callHostRpc: ({ method, input, hostId }) => {
+      if (method === "readClosedSubTickets") {
+        const { repository, mainTickets } = input as { repository: { owner: string; name: string }; mainTickets: number[] };
+        calls.push(`${method} ${mainTickets.join()} de ${repository.owner}/${repository.name} sur ${hostId}`);
+        return closedSubTickets();
+      }
+      const { owner, name } = input as { owner: string; name: string };
+      calls.push(`${method} ${owner}/${name} sur ${hostId}`);
+      return readings[name]!();
+    },
+    sdk: {
+      projects: { list: async () => projects as never },
+      threads: {
+        list: async () => threads as never,
+        spawn: async (args) => {
+          await spawning.before();
+          spawned.push(args);
+          // Comme dans bb, le thread est là avant que son timeline ne montre son message.
+          const created = thread(`lancé-${spawned.length}`, { projectId: args.projectId, status: "starting" });
+          threads.push(created);
+          rows[created.id] = [];
+          return created as never;
+        },
+        get: async ({ threadId }) => threads.find(({ id }) => id === threadId) as never,
+        getPluginMetadata: async ({ threadId }) => (metadata[threadId] ?? {}) as never,
+        updatePluginMetadata: async ({ threadId, set }) => void (metadata[threadId] = { ...metadata[threadId], ...set }) as never,
+        storageLocation: async ({ threadId }) => ({ hostId: "h1", storageRootPath: `/${threadId}` }) as never,
+        events: { list: async () => [] },
+        timeline: async ({ threadId, includeNestedRows }) => {
+          // Le résumé demande les lignes imbriquées, les séances non : chaque relecture compte une fois.
+          if (includeNestedRows) timelines.push(threadId);
+          if (rows[threadId] === undefined) throw new Error("thread illisible");
+          return { rows: [...rows[threadId]], timelinePage: { olderCursor: null } } as never;
+        },
+      },
+      files: {
+        read: async ({ path }) => {
+          const content = stateFiles[path.split("/")[1]!];
+          if (content === undefined) throw new Error("absent");
+          return { content, contentEncoding: "utf8" } as never;
+        },
+      },
+    },
+  });
+  await plugin(bb);
+  const getDashboard = async () => (await harness.callRpc("getDashboard", {})) as DashboardView;
+  const launch = async (step: Step, workstreamId = "a/1") => (await harness.callRpc("launchStep", { projectId: workstreamId.split("/")[0]!, workstreamId, step })) as LaunchResult;
+  const getPage = async (number: number, projectId = "a") => (await harness.callRpc("getWorkstreamPage", { projectId, number })) as WorkstreamPageReading;
+  const signals = () => harness.realtimeSignals.filter(({ channel }) => channel === DASHBOARD_CHANGED).length;
+  /** La vue une fois finies les lectures que sa demande lance. */
+  const settled = async (readingCount = 1) => {
+    const before = signals();
+    await getDashboard();
+    await vi.waitFor(() => expect(signals()).toBe(before + readingCount));
+    return getDashboard();
+  };
+  /** Résume les threads, comme au démarrage du plugin. */
+  const summarizeAll = () => harness.runService("thread-summaries").done;
+  /** Change un thread, puis le dit comme bb. */
+  const change = async (event: "interaction.pending" | "thread.active" | "thread.idle" | "thread.failed" | "thread.archived" | "experimental_thread.events", id: string, facts: ThreadFacts = {}) => {
+    const index = threads.findIndex((known) => known.id === id);
+    threads[index] = { ...threads[index]!, ...facts };
+    await harness.emitThreadEvent(event, { thread: threads[index], sequence: 1, lastAssistantText: null, error: null } as never);
+  };
+  return { harness, stateFiles, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
+}
+const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
+const titles = (view: DashboardView) => everyWorkstream(view).map(({ title }) => title);
+const later = (seconds: number) => (now += seconds * 1000);
+
+it("lit chaque projet de GitHub sur sa machine, et laisse les autres projets", async () => {
+  const { calls, settled } = await load(
+    [
+      project("a", "https://github.com/moi/un.git"),
+      project("b", "git@github.com:moi/deux.js.git", [
+        { hostId: "h1", path: "/b", isDefault: false },
+        { hostId: "h2", path: "/b", isDefault: true },
+      ]),
+      project("c", "ssh://git@github.com/moi/trois"),
+      project("d", "https://gitlab.com/moi/quatre.git"),
+      project("e", null),
+      project("f", "https://github.com/moi/six", []),
+      project("g", "https://evil.test/github.com/moi/sept"),
+    ],
+    { un: () => read("Un"), "deux.js": () => read("Deux"), trois: () => ({ kind: "withoutFramework" }) },
+  );
+
+  const view = await settled(3);
+
+  expect(titles(view)).toEqual(["Un", "Deux"]);
+  expect(calls).toEqual(["readProject moi/un sur h1", "readProject moi/deux.js sur h2", "readProject moi/trois sur h1"]);
+});
+
+it("répond sans attendre GitHub, dit ce qu'il lit encore, et prévient l'app quand c'est lu", async () => {
+  let answer!: (reading: ProjectReading) => void;
+  const { getDashboard, signals } = await load([project("a", "https://github.com/moi/un")], { un: () => new Promise((resolve) => (answer = resolve)) });
+
+  expect(await getDashboard()).toMatchObject({ projects: [], unreadable: [], firstReadingPending: true });
+  expect(signals()).toBe(0);
+
+  answer(read("Un"));
+  await vi.waitFor(() => expect(signals()).toBe(1));
+  expect(titles(await getDashboard())).toEqual(["Un"]);
+});
+
+it("partage une lecture entre plusieurs écrans, pendant qu'elle dure puis pendant 30 secondes", async () => {
+  let title = "Avant";
+  const { calls, getDashboard, settled } = await load([project("a", "https://github.com/moi/un")], { un: async () => read(title) });
+
+  await Promise.all([getDashboard(), getDashboard(), settled()]);
+  title = "Après";
+  later(30);
+  expect(titles(await getDashboard())).toEqual(["Avant"]);
+  expect(calls).toHaveLength(1);
+
+  later(1);
+  expect(titles(await settled())).toEqual(["Après"]);
+  expect(calls).toHaveLength(2);
+});
+
+it("ne lit rien tant qu'aucune page ne le demande", async () => {
+  const { calls } = await load([project("a", "https://github.com/moi/un")], { un: () => read("Un") });
+
+  expect(calls).toEqual([]);
+});
+
+it.each<[string, () => ProjectReading, string]>([
+  ["que gh ne lit pas", () => ({ kind: "failed", failure: "notConnected" }), "notConnected"],
+  [
+    "dont la machine ne répond pas",
+    () => {
+      throw new Error("machine éteinte");
+    },
+    "unknown",
+  ],
+])("garde la dernière lecture d'un projet %s, avec son heure et la raison, et relit les autres", async (_, fail, failure) => {
+  const answers = { un: () => read("Un"), deux: () => read("Deux") };
+  const { settled } = await load([project("a", "https://github.com/moi/un"), project("b", "https://github.com/moi/deux")], { un: () => answers.un(), deux: () => answers.deux() });
+  await settled(2);
+
+  answers.un = fail as never;
+  answers.deux = () => read("Deux, relu");
+  later(60);
+  const view = await settled(2);
+
+  expect(titles(view)).toEqual(["Un", "Deux, relu"]);
+  expect(view.unreadable).toEqual([{ id: "a", name: "projet a", failure, readAt: 1_000_000 }]);
+
+  answers.un = () => read("Un, relu");
+  later(60);
+  const reread = await settled(2);
+  expect(titles(reread)).toEqual(["Un, relu", "Deux, relu"]);
+  expect(reread.unreadable).toEqual([]);
+});
+
+describe("les threads", () => {
+  const un = project("a", "https://github.com/moi/un");
+  const stepNames = (view: DashboardView) => everyWorkstream(view).map(({ stepName }) => stepName);
+
+  it("se résument au démarrage, les non archivés d'abord, sans les enfants ni s'arrêter à un thread illisible", async () => {
+    const threads = [thread("vieux", { archivedAt: 5 }), thread("illisible"), thread("enfant", { parentThreadId: "b" }), thread("b")];
+    const { timelines, settled, summarizeAll, signals } = await load([un], { un: () => read("Un") }, threads, { vieux: [], enfant: [], b: [human("/grill-with-docs 1")] });
+
+    await summarizeAll();
+
+    expect(timelines).toEqual(["illisible", "b", "vieux"]);
+    expect(signals()).toBeGreaterThan(0);
+    expect(stepNames(await settled())).toEqual(["À trier"]);
+  });
+
+  it("ne se relisent pas pour afficher la page, dont l'étape suit pourtant leur état", async () => {
+    const threads = [thread("t", { status: "active" })];
+    const { timelines, getDashboard, settled, summarizeAll } = await load([un], { un: () => read("Un") }, threads, { t: [human("/grill-with-docs 1")] });
+    await summarizeAll();
+
+    expect(stepNames(await settled())).toEqual(["En cadrage"]);
+    threads[0] = thread("t", { status: "idle" });
+    expect(stepNames(await getDashboard())).toEqual(["À trier"]);
+    expect(timelines).toEqual(["t"]);
+  });
+
+  it("se relisent seuls quand ils changent, et préviennent l'app aussitôt si cela change le dashboard", async () => {
+    const rows = { t: [human("Bonjour")], autre: [human("/implement 1")] };
+    const { timelines, getDashboard, settled, signals, summarizeAll, change } = await load([un], { un: () => read("Un") }, [thread("t"), thread("autre", { projectId: "z" })], rows);
+    await summarizeAll();
+    await settled();
+    const before = signals();
+
+    await change("experimental_thread.events", "t");
+    expect(signals()).toBe(before);
+
+    rows.t.push(human("/grill-with-docs 1", 2));
+    await change("thread.active", "t", { status: "active" });
+    expect(signals()).toBe(before + 1);
+    expect(stepNames(await getDashboard())).toEqual(["En cadrage"]);
+    expect(timelines).toEqual(["t", "autre", "t", "t"]);
+  });
+
+  it("se voient dès qu'un ticket y est créé, avant même leur arrêt", async () => {
+    const rows: Record<string, object[]> = { t: [human("/to-spec")] };
+    const { getDashboard, settled, signals, summarizeAll, change } = await load([un], { un: () => read("Un") }, [thread("t", { status: "active" })], rows);
+    await summarizeAll();
+    await settled();
+    const before = signals();
+
+    rows.t!.push({ kind: "turn", children: [shell("gh issue create", "https://github.com/moi/un/issues/1\n")] });
+    await change("experimental_thread.events", "t");
+
+    expect(signals()).toBe(before + 1);
+    expect(stepNames(await getDashboard())).toEqual(["En cadrage"]);
+  });
+
+  it.each(["thread.idle", "thread.failed"] as const)("rattachés à un projet, le font relire sur GitHub quand eux ou un enfant s'arrêtent (%s), même lu il y a peu", async (event) => {
+    const deux = project("b", "https://github.com/moi/deux");
+    const threads = [thread("t", { status: "active" }), thread("enfant", { parentThreadId: "t", status: "active" }), thread("sans", { status: "active" })];
+    const { calls, getDashboard, settled, summarizeAll, change } = await load([un, deux], { un: () => read("Un"), deux: () => read("Deux") }, threads, { t: [human("/implement 1")], sans: [human("Bonjour")] });
+    await summarizeAll();
+    await settled(2);
+    calls.length = 0;
+
+    await change(event, "sans", { status: "idle" });
+    await getDashboard();
+    expect(calls).toEqual([]);
+
+    await change(event, "enfant", { status: "idle" });
+    expect(calls).toEqual([]);
+    await settled();
+    await change(event, "t", { status: "idle" });
+    await settled();
+    expect(calls).toEqual(["readProject moi/un sur h1", "readProject moi/un sur h1"]);
+  });
+
+  it("qui s'arrêtent pendant une lecture de GitHub en font faire une autre ensuite", async () => {
+    const answers: ((reading: ProjectReading) => void)[] = [];
+    const { calls, getDashboard, signals, summarizeAll, change } = await load([un], { un: () => new Promise((resolve) => answers.push(resolve)) }, [thread("t", { status: "active" })], { t: [human("/implement 1")] });
+    await summarizeAll();
+    await getDashboard();
+    await change("thread.idle", "t", { status: "idle" });
+    const before = signals();
+
+    answers[0]!(read("Avant"));
+    await vi.waitFor(() => expect(signals()).toBe(before + 1));
+    await getDashboard();
+
+    expect(calls).toHaveLength(2);
+  });
+
+  it("archivés, ne s'occupent plus de l'étape, et l'app est prévenue", async () => {
+    const { getDashboard, settled, signals, summarizeAll, change } = await load([un], { un: () => read("Un") }, [thread("t", { status: "active" })], { t: [human("/implement 1")] });
+    await summarizeAll();
+    expect(stepNames(await settled())).toEqual(["En développement"]);
+    const before = signals();
+
+    await change("thread.archived", "t", { status: "idle", archivedAt: 9 });
+
+    expect(signals()).toBe(before + 1);
+    expect(stepNames(await getDashboard())).toEqual(["À trier"]);
+  });
+
+  describe("qui attendent l'humain", () => {
+    /** Un ticket à cadrer, dont s'occupe un thread de cadrage même arrêté. */
+    const toFrame = (): ProjectReading => {
+      const reading = read("Un");
+      return reading.kind === "read" ? { ...reading, tickets: [{ ...reading.tickets[0]!, labelStep: "framing" }] } : reading;
+    };
+    const cards = (view: DashboardView) => everyWorkstream(view).map(({ whoActs, detail }) => [whoActs, detail]);
+
+    it("par une série le disent, et suivent les réponses que l'humain y donne avant de l'envoyer", async () => {
+      const { harness, getDashboard, settled, summarizeAll } = await load([un], { un: toFrame }, [thread("t")], { t: [human("/grill-with-docs 1"), agent(QUESTIONS)] });
+      await summarizeAll();
+      expect(cards(await settled())).toEqual([["human", "Une série de 2 questions t'attend"]]);
+
+      await harness.callRpc("saveAnswer", { threadId: "t", seriesId: "2", number: 1, answer: { kind: "yes" } });
+
+      await vi.waitFor(async () => expect(cards(await getDashboard())).toEqual([["human", "Une série de 1 question t'attend"]]));
+    });
+
+    it("ne le disent plus une fois le grilling fini, même sans réponse à toutes ses questions", async () => {
+      const { stateFiles, settled, summarizeAll } = await load([un], { un: toFrame }, [thread("t")], { t: [human("/grill-with-docs 1"), agent(QUESTIONS)] });
+      stateFiles.t = JSON.stringify({ version: 1, finishedAfter: 2 });
+      await summarizeAll();
+
+      expect(cards(await settled())).toEqual([["human", "Le thread s'est arrêté"]]);
+    });
+
+    it("par une question de l'outil le disent aussitôt, et de même quand elle a sa réponse", async () => {
+      const { getDashboard, settled, signals, summarizeAll, change } = await load([un], { un: toFrame }, [thread("t", { status: "active" })], { t: [human("/grill-with-docs 1")] });
+      await summarizeAll();
+      expect(cards(await settled())).toEqual([["agent", null]]);
+      const before = signals();
+
+      await change("interaction.pending", "t", { hasPendingInteraction: true } as never);
+      expect(signals()).toBe(before + 1);
+      expect(cards(await getDashboard())).toEqual([["human", "L'agent attend ta réponse"]]);
+
+      await change("experimental_thread.events", "t", { hasPendingInteraction: false } as never);
+      expect(signals()).toBe(before + 2);
+      expect(cards(await getDashboard())).toEqual([["agent", null]]);
+    });
+  });
+});
+
+describe("le lancement d'une étape", () => {
+  const un = project("a", "https://github.com/moi/un", [
+    { hostId: "h1", path: "/a", isDefault: false },
+    { hostId: "h2", path: "/a", isDefault: true },
+  ]);
+  const at = (labelStep: "framing" | "triage" | "development", numbers = [1]) => (): ProjectReading => {
+    const reading = read("Le titre");
+    return reading.kind === "read" ? { ...reading, tickets: numbers.map((number) => ({ ...reading.tickets[0]!, number, labelStep })) } : reading;
+  };
+  const stepNames = (view: DashboardView) => everyWorkstream(view).map(({ stepName }) => stepName);
+
+  it("crée un thread Claude Code dans le dépôt principal, qui ne reçoit que la commande, et compte aussitôt", async () => {
+    const { spawned, launch, getDashboard, signals, change } = await load([un], { un: at("framing") });
+
+    expect(await launch("framing")).toEqual({ kind: "launched", threadId: "lancé-1" });
+
+    expect(spawned).toEqual([
+      {
+        projectId: "a",
+        providerId: "claude-code",
+        model: "claude-opus-5-6",
+        reasoningLevel: "medium",
+        environment: { type: "host", hostId: "h2", workspace: { type: "unmanaged", path: null } },
+        title: "Cadrage · #1 Le titre",
+        prompt: "/mattpocock-skills:grill-with-docs 1",
+        // Ajoutés par le SDK.
+        origin: "plugin",
+        originPluginId: "test-plugin",
+      },
+    ]);
+    expect(signals()).toBeGreaterThan(0);
+    expect(stepNames(await getDashboard())).toEqual(["En cadrage"]);
+
+    // Son timeline, encore vide, ne fait pas oublier la commande.
+    await change("thread.active", "lancé-1", { status: "active" });
+    expect(stepNames(await getDashboard())).toEqual(["En cadrage"]);
+  });
+
+  it("ne crée qu'un thread pour deux demandes simultanées du même chantier, et dit pourquoi à la seconde", async () => {
+    const { spawned, launch } = await load([un], { un: at("framing") });
+
+    const results = await Promise.all([launch("framing"), launch("framing")]);
+
+    expect(results).toEqual([
+      { kind: "launched", threadId: "lancé-1" },
+      { kind: "refused", reason: "un thread s'occupe déjà de cette étape" },
+    ]);
+    expect(spawned).toHaveLength(1);
+  });
+
+  it("ne mène qu'un développement à la fois par projet, même demandés ensemble, et dit pourquoi au second", async () => {
+    const { spawned, launch, change } = await load([un, project("b", "https://github.com/moi/deux")], { un: at("development", [1, 2]), deux: at("development") });
+
+    const results = await Promise.all([launch("development", "a/1"), launch("development", "a/2"), launch("development", "b/1")]);
+
+    expect(results.map((result) => (result.kind === "refused" ? result.reason : result.kind))).toEqual(["launched", "développement de #1 en cours sur le projet", "launched"]);
+    expect(spawned).toHaveLength(2);
+
+    // Arrêté, il n'empêche plus rien, et se relance dans un nouveau thread.
+    const own = (spawned as { projectId: string }[]).findIndex(({ projectId }) => projectId === "a") + 1;
+    await change("thread.failed", `lancé-${own}`, { status: "idle" });
+    expect(await launch("development", "a/1")).toEqual({ kind: "launched", threadId: "lancé-3" });
+    expect(spawned[2]).toMatchObject({ prompt: "/mattpocock-skills:implement 1", title: "Développement · #1 Le titre" });
+  });
+
+  it("compte un développement qui attend une place dans bb : ni un autre, ni une relance ne partent", async () => {
+    const { spawned, launch } = await load([un], { un: at("development", [1, 2]) }, [thread("t", { status: "pending" })], { t: [human("/implement 1")] });
+
+    expect(await launch("development", "a/1")).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
+    expect(await launch("development", "a/2")).toEqual({ kind: "refused", reason: "développement de #1 en cours sur le projet" });
+    expect(spawned).toEqual([]);
+  });
+
+  it("attend le lancement précédent du même projet, pas celui d'un autre", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { spawned, spawning, launch } = await load([un, project("b", "https://github.com/moi/deux")], { un: at("framing", [1, 2]), deux: at("framing") });
+    let attempts = 0;
+    spawning.before = () => (++attempts === 1 ? held : Promise.resolve());
+
+    const first = launch("framing", "a/1");
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    const second = launch("framing", "a/2");
+    await launch("framing", "b/1");
+    expect(spawned).toMatchObject([{ projectId: "b" }]);
+
+    release();
+    await Promise.all([first, second]);
+    expect(spawned).toMatchObject([{ projectId: "b" }, { title: "Cadrage · #1 Le titre" }, { title: "Cadrage · #2 Le titre" }]);
+  });
+
+  it("voit un thread que le démarrage n'a pas encore résumé", async () => {
+    const { spawned, launch } = await load([un], { un: at("framing") }, [thread("t")], { t: [human("/grill-with-docs 1")] });
+
+    expect(await launch("framing")).toMatchObject({ kind: "refused" });
+    expect(spawned).toEqual([]);
+  });
+
+  it("relit GitHub si sa lecture n'est plus fraîche, et ne crée rien quand le chantier a changé d'étape", async () => {
+    const answers = { un: at("framing") };
+    const { spawned, launch, settled } = await load([un], { un: () => answers.un() });
+    await settled();
+    answers.un = at("triage");
+    later(31);
+
+    expect(await launch("framing")).toEqual({ kind: "refused", reason: "le chantier a changé d'étape, il est maintenant « À trier »" });
+    expect(spawned).toEqual([]);
+  });
+
+  it("ne crée rien dans un projet illisible, même s'il s'est déjà lu, ni dans un projet qui n'est plus là", async () => {
+    const answers = { un: at("framing") };
+    const { spawned, launch, settled } = await load([un], { un: () => answers.un() });
+    await settled();
+    answers.un = () => ({ kind: "failed", failure: "notConnected" });
+    later(31);
+
+    expect(await launch("framing")).toEqual({ kind: "refused", reason: "son projet ne se lit pas : gh n'est pas connecté sur la machine du projet" });
+    expect(await launch("framing", "z/1")).toEqual({ kind: "refused", reason: "son projet n'est plus au dashboard" });
+    expect(spawned).toEqual([]);
+  });
+
+  it("ne crée qu'un tri par projet pour deux demandes simultanées, puis relit GitHub dès qu'il s'arrête", async () => {
+    const answers = { un: at("triage", [1, 2]) };
+    const { harness, spawned, getDashboard, change } = await load([un], { un: () => answers.un() });
+    const triage = () => harness.callRpc("launchStep", { projectId: "a", step: "triage" });
+
+    expect(await Promise.all([triage(), triage()])).toEqual([
+      { kind: "launched", threadId: "lancé-1" },
+      { kind: "refused", reason: "un tri travaille déjà sur ce projet" },
+    ]);
+    expect(spawned).toMatchObject([{ title: "Tri · projet a", prompt: "/mattpocock-skills:triage" }]);
+    const section = async () => (await getDashboard()).backlog.find(({ name }) => name === "À trier");
+    expect((await section())?.projectTriages).toMatchObject([{ working: true, tickets: [{ reference: "#1" }, { reference: "#2" }] }]);
+
+    // bb le retient quand trop de threads travaillent déjà : il partira seul.
+    await change("experimental_thread.events", "lancé-1", { status: "pending" });
+    expect(await triage()).toMatchObject({ kind: "refused" });
+
+    answers.un = at("framing", [1, 2]);
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.waitFor(async () => expect(await section()).toBeUndefined());
+  });
+
+  it("dit pourquoi bb a refusé, sans empêcher un nouvel essai", async () => {
+    const { spawned, spawning, launch } = await load([un], { un: at("framing") });
+    spawning.before = async () => {
+      throw new Error("machine éteinte");
+    };
+
+    expect(await launch("framing")).toEqual({ kind: "refused", reason: "bb a refusé de créer le thread (machine éteinte)" });
+    expect(spawned).toEqual([]);
+
+    spawning.before = async () => {};
+    expect(await launch("framing")).toMatchObject({ kind: "launched" });
+  });
+});
+
+describe("la page d'un chantier", () => {
+  const un = project("a", "https://github.com/moi/un");
+  const batch = (): ProjectReading => {
+    const [ticket] = (read("Le lot") as Extract<ProjectReading, { kind: "read" }>).tickets;
+    return { kind: "read", tickets: [{ ...ticket!, kind: "batch", labelStep: "development", subTicketCount: 2 }], pullRequests: [] };
+  };
+  const closed = (...numbers: number[]): ClosedSubTicketsReading => ({ kind: "read", tickets: numbers.map((number) => ({ number, title: `Ticket ${number}`, url: "u", kind: null })) });
+
+  it("lit son projet, puis ses tickets fermés, et prévient l'app à chaque fois", async () => {
+    const { getPage, signals, calls } = await load([un], { un: batch }, [], {}, () => closed(2));
+
+    expect(await getPage(1)).toEqual({ kind: "unread", failure: null });
+    await vi.waitFor(() => expect(signals()).toBe(1));
+    expect(await getPage(1)).toMatchObject({ kind: "read", page: { workstream: { title: "Le lot" }, tickets: [], closedSubTicketsPending: true } });
+    await vi.waitFor(() => expect(signals()).toBe(2));
+    expect(await getPage(1)).toMatchObject({ page: { tickets: [{ reference: "#2", state: "closed" }], closedSubTicketsPending: false } });
+    expect(calls).toEqual(["readProject moi/un sur h1", "readClosedSubTickets 1 de moi/un sur h1"]);
+  });
+
+  it("ne relit les tickets fermés qu'après une nouvelle lecture du projet, et les garde si elle échoue", async () => {
+    let answer = (): ClosedSubTicketsReading => closed(2);
+    const { getPage, settled, signals, calls } = await load([un], { un: batch }, [], {}, () => answer());
+    await settled();
+    await getPage(1);
+    await vi.waitFor(() => expect(signals()).toBe(2));
+    await getPage(1);
+    expect(calls).toHaveLength(2);
+
+    answer = () => {
+      throw new Error("machine éteinte");
+    };
+    later(60);
+    await settled();
+    await getPage(1);
+    await vi.waitFor(() => expect(signals()).toBe(4));
+    expect(await getPage(1)).toMatchObject({ page: { tickets: [{ reference: "#2" }], closedSubTicketsFailure: "unknown" } });
+    expect(calls).toHaveLength(4);
+  });
+
+  it("ne lit rien de plus pour un ticket seul, et nomme ses threads comme bb", async () => {
+    const threads = [thread("t", { title: null, titleFallback: "/grill-with-docs 1" })];
+    const { getPage, settled, summarizeAll, calls } = await load([un], { un: () => read("Un") }, threads, { t: [human("/grill-with-docs 1")] });
+    await summarizeAll();
+    await settled();
+
+    expect(await getPage(1)).toMatchObject({ page: { threads: [{ id: "t", title: "/grill-with-docs 1" }], closedSubTicketsPending: false } });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("n'est plus là quand son projet n'est plus au dashboard", async () => {
+    const { getPage } = await load([un], { un: batch });
+
+    expect(await getPage(1, "disparu")).toEqual({ kind: "gone" });
+  });
+});

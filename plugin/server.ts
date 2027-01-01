@@ -1,4 +1,5 @@
-// Le serveur du plugin Charlouze : un adaptateur mince entre bb et ses deux lecteurs, celui du grilling et celui de la revue guidée.
+// Le serveur du plugin Charlouze : il branche le dashboard, que sert `workstreams/server.ts`, et sert lui-même les séances.
+// Pour elles, c'est un adaptateur mince entre bb et deux lecteurs, celui du grilling et celui de la revue guidée.
 // Il lit le transcript, le fichier d'état et les métadonnées du plugin pour le thread, les donne aux lecteurs, et stocke, sous
 // la forme que chaque lecteur lui rend, ce que l'app lui confie, la note de la fin du grilling et la review que l'entrée hôte lit.
 // Il sert tout thread, quel que soit son provider, y injecte la consigne du grilling, et ne tient que deux règles, parce qu'elles
@@ -34,7 +35,11 @@ import {
   type GuidedReviewInput,
   type GuidedReviewView,
 } from "./guided-review/reader";
+import { AGENT_WORKING, type ThreadStatus } from "./lib/thread-status";
+import { readSittingExpectation, type SittingExpectation } from "./sitting";
 import type { MetadataPatch, ThreadMessage } from "./thread";
+import { workstreamsRpcContract } from "./workstreams/rpc-contract";
+import { serveWorkstreams } from "./workstreams/server";
 
 const STATE_FILE = "grilling.json";
 
@@ -86,6 +91,7 @@ export const rpcContract = defineRpcContract({
   saveVerdictText: { input: threadInput.extend({ ...itemInput.shape, kind: verdictTextKindSchema, text: z.string() }).strict(), output: z.null() },
   /** L'événement choisi pour la review, et le message qui montre la soumission. */
   saveReviewEvent: { input: threadInput.extend({ messageId: z.string().min(1), event: reviewEventSchema }).strict(), output: z.null() },
+  ...workstreamsRpcContract,
 });
 
 interface ConversationRow {
@@ -135,13 +141,14 @@ export function finishedMessages(rows: ConversationRow[], agentWriting: boolean)
   return toMessages(rows.filter((row) => row !== writing));
 }
 
-async function readTimeline(bb: BbPluginApi, threadId: string): Promise<ConversationRow[]> {
+async function readTimeline(bb: BbPluginApi, threadId: string, options: { includeNestedRows?: "true" } = {}): Promise<ConversationRow[]> {
   const pages: ConversationRow[][] = [];
   let before = null as { anchorId: string; anchorSeq: number } | null;
   do {
     const page = await bb.sdk.threads.timeline({
       threadId,
       segmentLimit: "100",
+      ...options,
       ...(before === null ? {} : { beforeAnchorId: before.anchorId, beforeAnchorSeq: String(before.anchorSeq) }),
     });
     pages.unshift(page.rows as ConversationRow[]);
@@ -162,11 +169,6 @@ async function readStateFileContent(bb: BbPluginApi, threadId: string): Promise<
     return null;
   }
 }
-
-type ThreadStatus = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>["status"];
-// Les statuts où l'agent travaille, sous-agents en arrière-plan compris : la vue le dit.
-// thread.idle et thread.failed, abonnés plus bas, en signalent la fin.
-const AGENT_WORKING: readonly ThreadStatus[] = ["active", "starting", "stopping"];
 
 // Les événements de tour qui disent si l'agent principal écrit ; `turn/mainRun/updated` n'est documenté que par son schéma.
 const TURN_EVENTS = ["turn/started", "turn/input/accepted", "turn/mainRun/updated"] as const;
@@ -228,6 +230,13 @@ async function readInput(bb: BbPluginApi, threadId: string): Promise<GrillingInp
   return { ...thread, stateFileContent };
 }
 
+/** Ce qu'une séance attend de l'humain dans ce thread. Seule la fin d'un grilling demande le fichier d'état : sans série en cours, il ne se lit pas. */
+async function readThreadExpectation(bb: BbPluginApi, threadId: string): Promise<SittingExpectation> {
+  const thread = await readThread(bb, threadId);
+  const expectation = readSittingExpectation(thread);
+  return expectation.currentSeries === null ? expectation : readSittingExpectation({ ...thread, stateFileContent: await readStateFileContent(bb, threadId) });
+}
+
 export default async function plugin(bb: BbPluginApi) {
   const host = bb.hosts.experimental_client({ contract: hostContract });
   /** La lecture de GitHub en cours, par thread : l'agent vient de s'y arrêter. */
@@ -238,8 +247,19 @@ export default async function plugin(bb: BbPluginApi) {
   const patchMetadata = async (threadId: string, patch: MetadataPatch) => {
     await bb.sdk.threads.updatePluginMetadata({ threadId, ...patch });
     signal(threadId);
+    void workstreams.sittingChanged(threadId);
     return null;
   };
+  const workstreams = serveWorkstreams(
+    bb,
+    {
+      readProject: (repository, hostId) => host.call("readProject", repository, { hostId }),
+      readClosedSubTickets: (repository, mainTickets, hostId) => host.call("readClosedSubTickets", { repository, mainTickets }, { hostId }),
+    },
+    // Codex replie ses tours terminés, et avec eux les commandes de l'agent.
+    (threadId) => readTimeline(bb, threadId, { includeNestedRows: "true" }),
+    (threadId) => readThreadExpectation(bb, threadId),
+  );
 
   bb.rpc.register(rpcContract, {
     getView: async ({ threadId }) => readGrilling(await readInput(bb, threadId)),
@@ -249,6 +269,7 @@ export default async function plugin(bb: BbPluginApi) {
     saveVerdicts: ({ threadId, verdicts }) => patchMetadata(threadId, unsentVerdictsPatch(verdicts)),
     saveVerdictText: ({ threadId, key, kind, messageId, text }) => patchMetadata(threadId, verdictTextPatch(key, kind, messageId, text)),
     saveReviewEvent: ({ threadId, messageId, event }) => patchMetadata(threadId, reviewEventPatch({ messageId, event })),
+    ...workstreams.handlers,
   });
 
   bb.agents.configure(() => ({ tools: [], skills: [], instructions: GRILLING_INSTRUCTIONS }));

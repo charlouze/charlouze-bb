@@ -1,14 +1,15 @@
-// L'entrée hôte du plugin : elle lit les reviews d'une pull request sur GitHub, par le `gh` de l'humain, sur la machine du thread. Elle ne
-// fait que lire, et traduit les états de GitHub : aucun n'en sort tel quel.
-import { execFile } from "node:child_process";
+// L'entrée hôte du plugin : elle lit GitHub par le `gh` de l'humain, les reviews d'une pull request sur la machine du thread, et un projet,
+// pour le dashboard, sur la sienne. Elle ne fait que lire, et traduit les états de GitHub : aucun n'en sort tel quel.
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { GithubReading, ReadFailure } from "./guided-review/reader";
 import { hostContract } from "./host-contract";
+import { runGh } from "./lib/gh";
+import { readClosedSubTickets, readProject } from "./workstreams/github";
 
 /** Sous les 30 secondes que bb laisse à l'appel : au-delà, il échouerait sans dire pourquoi. */
 const ANSWER_TIMEOUT_MS = 20_000;
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+const withTimeout = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(ANSWER_TIMEOUT_MS)]);
 
 const EVENT_BY_STATE = { COMMENTED: "comment", CHANGES_REQUESTED: "requestChanges", APPROVED: "approve", DISMISSED: "dismissed" } as const;
 
@@ -38,38 +39,17 @@ export default experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
     readReviews: async ({ pullRequestUrl }, { signal }) => {
-      const { error, stdout, stderr } = await runGh(pullRequestUrl, signal);
-      return readResponse(stdout) ?? failed(failureOf(error, stderr));
+      // `-f` et non `-F`, qui interpréterait le lien.
+      const args = ["api", "graphql", "-f", `query=${QUERY}`, "-f", `url=${pullRequestUrl}`];
+      const { stdout, failureIfUnreadable } = await runGh(args, withTimeout(signal));
+      return readResponse(stdout) ?? failed(failureIfUnreadable);
     },
+    readProject: (repository, { signal }) => readProject(repository, withTimeout(signal)),
+    readClosedSubTickets: ({ repository, mainTickets }, { signal }) => readClosedSubTickets(repository, mainTickets, withTimeout(signal)),
   },
 });
 
 const failed = (failure: ReadFailure): GithubReading => ({ kind: "failed", failure });
-
-type GhError = { code?: number | string | null };
-
-function runGh(pullRequestUrl: string, signal: AbortSignal) {
-  // Le compte est celui de l'humain : un jeton de l'environnement serait celui de l'agent.
-  const { GH_TOKEN: _, GITHUB_TOKEN: __, ...env } = process.env;
-  // `-f` et non `-F`, qui interpréterait le lien.
-  const args = ["api", "graphql", "-f", `query=${QUERY}`, "-f", `url=${pullRequestUrl}`];
-  return new Promise<{ error: GhError | null; stdout: string; stderr: string }>((resolve) =>
-    execFile(
-      "gh",
-      args,
-      { env, signal: AbortSignal.any([signal, AbortSignal.timeout(ANSWER_TIMEOUT_MS)]), maxBuffer: MAX_OUTPUT_BYTES },
-      (error, stdout, stderr) => resolve({ error, stdout, stderr }),
-    ),
-  );
-}
-
-function failureOf(error: GhError | null, stderr: string): ReadFailure {
-  if (error?.code === "ENOENT") return "ghMissing";
-  if (error?.code === "ABORT_ERR") return "noAnswer";
-  // 4 : `gh` n'a aucun compte ; 401 : son jeton ne vaut plus.
-  if (error?.code === 4 || /HTTP 401/.test(stderr)) return "notConnected";
-  return /error connecting to|timeout|timed out/i.test(stderr) ? "noAnswer" : "unknown";
-}
 
 /** La réponse de GitHub, ou `null` quand elle ne se lit pas ou porte une erreur. */
 function readResponse(stdout: string): GithubReading | null {

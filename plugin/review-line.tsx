@@ -29,6 +29,8 @@ function ThreadReviewLine({ threadId, view, refetch }: { threadId: string; view:
   const nothingPosted = submission?.posting.kind === "toPost" && !inProgress;
   return (
     <FoldableBanner
+      threadId={threadId}
+      place="guidedReview"
       status={(expanded) => (
         <SendingStatus
           threadId={threadId}

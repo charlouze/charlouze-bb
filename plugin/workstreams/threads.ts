@@ -1,0 +1,166 @@
+// Les threads de bb pour le dashboard : le serveur en garde le résumé en mémoire, et le relit quand bb dit que le thread a changé,
+// ou s'il ne l'a pas encore lu quand une étape se lance, jamais pour afficher la page. Leur état, lui, se lit dans la liste de bb à chaque demande.
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { errorMessage } from "../lib/error-message";
+import { AGENT_WORKING } from "../lib/thread-status";
+import type { SittingExpectation } from "../sitting";
+import type { DashboardThread, ThreadEntry, ThreadSummary } from "./model";
+import { summarizeThread } from "./reader";
+
+/** Une ligne du timeline de bb, réduite à ce qui sert au résumé. */
+export interface TimelineRow {
+  kind: string;
+  role?: string;
+  initiator?: string;
+  startedAt?: number;
+  text?: string;
+  workKind?: string;
+  command?: string;
+  output?: string;
+  childRows?: TimelineRow[] | null;
+  children?: TimelineRow[] | null;
+}
+
+type BbThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
+
+export interface FollowedThreads {
+  /** Les threads de bb, sans en relire aucun. */
+  list: () => Promise<DashboardThread[]>;
+  /** Résume les threads que le démarrage n'a pas encore lus, et attend les relectures en cours : de quoi décider d'un lancement. Un thread qui ne se lit pas reste sans résumé, et ne retient rien. */
+  allSummarized: () => Promise<void>;
+  /** À dire quand le dashboard vient de créer un thread avec ce message : il compte aussitôt, sans attendre que bb le montre dans son timeline. */
+  threadLaunched: (threadId: string, message: string) => void;
+  /** À dire quand ce que Séances sait d'un thread a changé sans que bb le dise : une réponse gardée, une review notée comme postée. */
+  sittingChanged: (threadId: string) => Promise<void>;
+}
+
+/**
+ * Suit les threads de bb. `onChange` dit que le dashboard peut avoir changé, et `onStop` qu'un thread vient de s'arrêter, une fois
+ * son résumé à jour.
+ */
+export function followThreads(
+  bb: BbPluginApi,
+  readTimeline: (threadId: string) => Promise<TimelineRow[]>,
+  readSittingExpectation: (threadId: string) => Promise<SittingExpectation>,
+  { onChange, onStop }: { onChange: () => void; onStop: (threadId: string) => Promise<void> },
+): FollowedThreads {
+  const known = new Map<string, { summary: ThreadSummary; sittingExpectation: SittingExpectation | null }>();
+  /** Le premier message des threads que le dashboard a lancés. */
+  const launched = new Map<string, ThreadEntry>();
+  /** Les threads qui posaient une question : bb ne dit pas qu'elle a sa réponse, seulement que le thread a changé. */
+  let asking = new Set<string>();
+  /** Par thread, la fin de sa dernière lecture demandée, et celle qui attend encore son tour. */
+  const readings = new Map<string, Promise<void>>();
+  const waiting = new Map<string, Promise<void>>();
+
+  const read = async (threadId: string) => {
+    try {
+      const entries = toEntries(await readTimeline(threadId));
+      const firstMessage = launched.get(threadId);
+      const summary = summarizeThread(firstMessage === undefined || entries.some(({ kind }) => kind === "humanMessage") ? entries : [firstMessage, ...entries]);
+      // Sans commande d'étape, il n'est rattaché à rien : ce qu'il attend ne se montre pas.
+      known.set(threadId, { summary, sittingExpectation: summary.commands.length === 0 ? null : await readSittingExpectation(threadId) });
+    } catch (cause) {
+      bb.log.warn(`Thread ${threadId} illisible : ${errorMessage(cause)}`);
+    }
+  };
+  /** Relit le résumé d'un thread. Les demandes faites pendant une lecture n'en font qu'une de plus, après elle. */
+  const refresh = (threadId: string): Promise<void> => {
+    const next =
+      waiting.get(threadId) ??
+      (readings.get(threadId) ?? Promise.resolve()).then(() => {
+        waiting.delete(threadId);
+        return read(threadId);
+      });
+    waiting.set(threadId, next);
+    readings.set(threadId, next);
+    return next;
+  };
+  /** Relit un thread qui a changé, sauf un enfant, dont seul l'état compte ; dit si son résumé a changé. */
+  const refreshChanged = async ({ id, parentThreadId }: Pick<BbThread, "id" | "parentThreadId">) => parentThreadId === null && refreshTopThread(id);
+  const refreshTopThread = async (id: string) => {
+    const before = JSON.stringify(known.get(id));
+    await refresh(id);
+    return JSON.stringify(known.get(id)) !== before;
+  };
+
+  bb.background.service("thread-summaries", {
+    start: async (signal) => {
+      const threads = (await bb.sdk.threads.list()).filter(({ parentThreadId }) => parentThreadId === null);
+      for (const archived of [false, true]) {
+        for (const { id } of threads.filter(({ archivedAt }) => (archivedAt !== null) === archived)) {
+          if (signal.aborted) return;
+          if (!known.has(id)) await refresh(id);
+        }
+        onChange();
+      }
+    },
+  });
+
+  bb.events.on("experimental_thread.events", async ({ thread }) => {
+    if ((await refreshChanged(thread)) || asking.has(thread.id)) onChange();
+  });
+  bb.events.on("interaction.pending", onChange);
+  for (const event of ["thread.created", "thread.active", "thread.archived", "thread.unarchived", "experimental_thread.parentChanged"] as const) {
+    bb.events.on(event, async ({ thread }) => {
+      await refreshChanged(thread);
+      onChange();
+    });
+  }
+  for (const event of ["thread.idle", "thread.failed"] as const) {
+    bb.events.on(event, async ({ thread }) => {
+      await refreshChanged(thread);
+      await onStop(thread.id);
+      onChange();
+    });
+  }
+  bb.events.on("thread.deleted", ({ thread }) => {
+    known.delete(thread.id);
+    launched.delete(thread.id);
+    onChange();
+  });
+
+  return {
+    list: async () => {
+      const threads = await bb.sdk.threads.list();
+      asking = new Set(threads.filter(({ hasPendingInteraction }) => hasPendingInteraction).map(({ id }) => id));
+      return threads.map(({ id, title, titleFallback, projectId, parentThreadId, archivedAt, status, hasPendingInteraction, latestAttentionAt }) => ({
+        id,
+        title: title ?? titleFallback ?? "Thread sans nom",
+        projectId,
+        parentId: parentThreadId,
+        archived: archivedAt !== null,
+        // En attente d'une place dans bb, il partira seul.
+        working: status === "pending" || AGENT_WORKING.includes(status),
+        hasPendingInteraction: hasPendingInteraction,
+        lastActiveAt: latestAttentionAt,
+        summary: null,
+        sittingExpectation: null,
+        ...known.get(id),
+      }));
+    },
+    allSummarized: async () => {
+      for (const { id, parentThreadId } of await bb.sdk.threads.list()) if (parentThreadId === null && !known.has(id)) await refresh(id);
+      await Promise.all(readings.values());
+    },
+    threadLaunched: (threadId, message) => {
+      const entry: ThreadEntry = { kind: "humanMessage", text: message, at: Date.now() };
+      launched.set(threadId, entry);
+      known.set(threadId, { summary: summarizeThread([entry]), sittingExpectation: null });
+      onChange();
+    },
+    sittingChanged: async (threadId) => {
+      if (!known.get(threadId)?.sittingExpectation) return;
+      if (await refreshTopThread(threadId)) onChange();
+    },
+  };
+}
+
+/** Les messages de l'humain et les commandes shell de l'agent, sous-agents compris, dans l'ordre du thread. */
+function toEntries(rows: TimelineRow[]): ThreadEntry[] {
+  return rows.flatMap((row): ThreadEntry[] => {
+    if (row.kind === "conversation") return row.role === "user" && row.initiator === "user" ? [{ kind: "humanMessage", text: row.text ?? "", at: row.startedAt ?? 0 }] : [];
+    if (row.workKind === "command") return [{ kind: "shellCommand", command: row.command ?? "", output: row.output ?? "" }];
+    return toEntries(row.childRows ?? row.children ?? []);
+  });
+}
