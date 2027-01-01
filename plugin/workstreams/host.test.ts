@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -82,6 +83,51 @@ const pullRequest = (number: number, facts: object = {}) => ({
 const labels = (...names: string[]) => ({ labels: { nodes: names.map((name) => ({ name })) } });
 const ci = (state: string | null) => ({ commits: { nodes: [{ commit: { statusCheckRollup: state && { state } } }] } });
 const reviews = (...states: [author: object | null, state: string][]) => ({ reviews: { nodes: states.map(([author, state]) => ({ author, state })) } });
+
+describe("la lecture du remote d'un dépôt", () => {
+  const systemPath = process.env.PATH;
+  const readRemote = (repositoryPath: string) => experimental_createHostEntryHarness(hostEntry).experimental_call("readRemote", { path: repositoryPath });
+  const git = (...args: string[]) => execFileSync("git", ["-C", directory, ...args]);
+  beforeEach(() => {
+    vi.stubEnv("PATH", systemPath);
+    // Le dossier temporaire ne dépend ni d'un dépôt qui le contiendrait, ni des réglages de qui lance les tests.
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", tmpdir());
+    vi.stubEnv("GIT_CONFIG_GLOBAL", "/dev/null");
+  });
+
+  it("rend celui qui s'appelle origin", async () => {
+    git("init", "-q");
+    git("remote", "add", "autre", "https://github.com/moi/autre.git");
+    expect(await readRemote(directory)).toEqual({ kind: "read", url: null });
+
+    git("remote", "add", "origin", "git@github.com:moi/un.git");
+    expect(await readRemote(directory)).toEqual({ kind: "read", url: "git@github.com:moi/un.git" });
+  });
+
+  it("n'en trouve pas dans un dossier sans dépôt, quelle que soit la langue de git", async () => {
+    vi.stubEnv("LC_ALL", "fr_FR.UTF-8");
+
+    expect(await readRemote(directory)).toEqual({ kind: "read", url: null });
+  });
+
+  it("dit pourquoi elle échoue : dossier absent, git absent", async () => {
+    expect(await readRemote(join(directory, "absent"))).toEqual({ kind: "failed", reason: expect.stringContaining("absent") });
+
+    vi.stubEnv("PATH", directory);
+    expect(await readRemote(directory)).toEqual({ kind: "failed", reason: expect.stringContaining("ENOENT") });
+  });
+
+  it("n'attend pas sans fin un git qui ne répond pas", async () => {
+    writeFileSync(join(directory, "git"), `#!${process.execPath}\nsetInterval(() => {}, 1000);`);
+    chmodSync(join(directory, "git"), 0o755);
+    vi.stubEnv("PATH", directory);
+    const timeout = AbortSignal.timeout;
+    const shortened = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => timeout.call(AbortSignal, 200));
+
+    expect(await readRemote(directory)).toEqual({ kind: "failed", reason: "git n'a pas répondu" });
+    shortened.mockRestore();
+  });
+});
 
 describe("la lecture d'un projet", () => {
   it("dit si la CI échoue sur le dernier commit d'une pull request, et non qu'elle tourne ou manque", async () => {

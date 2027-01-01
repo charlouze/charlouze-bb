@@ -253,6 +253,7 @@ export default async function plugin(bb: BbPluginApi) {
   const workstreams = serveWorkstreams(
     bb,
     {
+      readRemote: (path, hostId) => host.call("readRemote", { path }, { hostId }),
       readProject: (repository, hostId) => host.call("readProject", repository, { hostId }),
       readClosedSubTickets: (repository, mainTickets, hostId) => host.call("readClosedSubTickets", { repository, mainTickets }, { hostId }),
     },

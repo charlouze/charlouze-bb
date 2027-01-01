@@ -7,7 +7,20 @@ const repositorySchema = z.object({ owner: z.string().min(1), name: z.string().m
 /** Un dépôt de GitHub. */
 export type Repository = z.infer<typeof repositorySchema>;
 
+const remoteReadingSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("read"), url: z.string().nullable() }).strict(),
+  z.object({ kind: z.literal("failed"), reason: z.string() }).strict(),
+]);
+/** L'adresse du remote d'un dépôt, `null` s'il n'en a pas, ou ce que dit l'échec de sa lecture. */
+export type RemoteReading = z.infer<typeof remoteReadingSchema>;
+
 export const workstreamsHostContract = defineRpcContract({
+  /** Le remote `origin` du dépôt qui est à ce chemin. */
+  readRemote: {
+    input: z.object({ path: z.string().min(1) }).strict(),
+    output: remoteReadingSchema,
+    experimental_retryable: true,
+  },
   /** Les tickets et les pull requests ouverts d'un dépôt de GitHub, dans les mots du glossaire. */
   readProject: {
     input: repositorySchema,

@@ -2,6 +2,7 @@ import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/tes
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "../server";
 import { DASHBOARD_CHANGED } from "./channel";
+import type { RemoteReading } from "./host-contract";
 import type { ClosedSubTicketsReading, ProjectReading, Step } from "./model";
 import type { DashboardView, WorkstreamPageReading } from "./reader";
 import type { LaunchResult } from "./rpc-contract";
@@ -37,11 +38,18 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
   const timelines: string[] = [];
   const metadata: Record<string, Record<string, unknown>> = {};
   const stateFiles: Record<string, string> = {};
+  /** Le remote qu'a le dépôt sur la machine du projet, par chemin, sans que bb le connaisse. */
+  const remotes: Record<string, () => RemoteReading | Promise<RemoteReading>> = {};
   /** Ce qu'a reçu `threads.spawn`, qu'un test peut faire échouer ou retarder par `spawning`. */
   const spawned: object[] = [];
   const spawning = { before: async () => {} };
   const { bb, harness } = createFakePluginHost({
     experimental_callHostRpc: ({ method, input, hostId }) => {
+      if (method === "readRemote") {
+        const { path } = input as { path: string };
+        calls.push(`${method} ${path} sur ${hostId}`);
+        return remotes[path]?.() ?? { kind: "read", url: null };
+      }
       if (method === "readClosedSubTickets") {
         const { repository, mainTickets } = input as { repository: { owner: string; name: string }; mainTickets: number[] };
         calls.push(`${method} ${mainTickets.join()} de ${repository.owner}/${repository.name} sur ${hostId}`);
@@ -105,7 +113,7 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
     threads[index] = { ...threads[index]!, ...facts };
     await harness.emitThreadEvent(event, { thread: threads[index], sequence: 1, lastAssistantText: null, error: null } as never);
   };
-  return { harness, stateFiles, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
+  return { harness, stateFiles, remotes, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
 }
 const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
 const titles = (view: DashboardView) => everyWorkstream(view).map(({ title }) => title);
@@ -131,7 +139,7 @@ it("lit chaque projet de GitHub sur sa machine, et laisse les autres projets", a
   const view = await settled(3);
 
   expect(titles(view)).toEqual(["Un", "Deux"]);
-  expect(calls).toEqual(["readProject moi/un sur h1", "readProject moi/deux.js sur h2", "readProject moi/trois sur h1"]);
+  expect(calls).toEqual(["readRemote /e sur h1", "readProject moi/un sur h1", "readProject moi/deux.js sur h2", "readProject moi/trois sur h1"]);
 });
 
 it("répond sans attendre GitHub, dit ce qu'il lit encore, et prévient l'app quand c'est lu", async () => {
@@ -194,6 +202,101 @@ it.each<[string, () => ProjectReading, string]>([
   const reread = await settled(2);
   expect(titles(reread)).toEqual(["Un, relu", "Deux, relu"]);
   expect(reread.unreadable).toEqual([]);
+});
+
+describe("un projet dont bb ne connaît pas le remote", () => {
+  const un = project("a", "https://github.com/moi/un");
+  const sansRemote = project("b", null);
+  const found = (url: string | null) => (): RemoteReading => ({ kind: "read", url });
+  const remoteCall = "readRemote /b sur h1";
+
+  it("est au dashboard si son dépôt a un remote GitHub, lu une seule fois", async () => {
+    const { remotes, calls, getDashboard, settled } = await load([sansRemote], { deux: () => read("Deux") });
+    remotes["/b"] = found("git@github.com:moi/deux.git");
+
+    await settled();
+    expect(titles(await settled())).toEqual(["Deux"]);
+    later(60);
+    await settled();
+    await getDashboard();
+
+    expect(calls).toEqual([remoteCall, "readProject moi/deux sur h1", "readProject moi/deux sur h1"]);
+  });
+
+  it("y apparaît quand le remote arrive après une première lecture, qui reste fraîche 30 secondes", async () => {
+    const { remotes, calls, getDashboard, getPage, signals, settled } = await load([sansRemote], { deux: () => read("Deux") });
+    // La page d'un chantier attend le remote, l'accueil non.
+    await getPage(1, "b");
+    remotes["/b"] = found("https://github.com/moi/deux.git");
+
+    later(30);
+    await getDashboard();
+    expect(calls).toHaveLength(1);
+    expect(signals()).toBe(0);
+
+    later(1);
+    await settled();
+    expect(titles(await settled())).toEqual(["Deux"]);
+  });
+
+  it.each([
+    ["sans remote", null],
+    ["hors de GitHub", "https://gitlab.com/moi/deux.git"],
+  ])("reste absent %s, sans rien dire", async (_, url) => {
+    const { harness, remotes, calls, getPage, getDashboard } = await load([sansRemote], {});
+    remotes["/b"] = found(url);
+
+    expect(await getPage(1, "b")).toEqual({ kind: "gone" });
+
+    expect(await getDashboard()).toMatchObject({ projects: [], unreadable: [], firstReadingPending: false });
+    expect(calls).toEqual([remoteCall]);
+    expect(harness.logEntries.filter(({ level }) => level === "warn")).toEqual([]);
+  });
+
+  it.each<[string, () => RemoteReading, string]>([
+    ["que git refuse de lire", () => ({ kind: "failed", reason: "dossier absent" }), "dossier absent"],
+    [
+      "dont la machine ne répond pas",
+      () => {
+        throw new Error("machine éteinte");
+      },
+      "machine éteinte",
+    ],
+  ])("et %s reste absent, le dit dans les logs, et se retente plus tard", async (_, fail, reason) => {
+    const { harness, remotes, getDashboard, settled } = await load([un, sansRemote], { un: () => read("Un"), deux: () => read("Deux") });
+    remotes["/b"] = fail;
+
+    const view = await settled();
+    expect(titles(view)).toEqual(["Un"]);
+    expect(view.unreadable).toEqual([]);
+    expect(harness.logEntries.filter(({ level }) => level === "warn")).toEqual([expect.objectContaining({ message: `Remote de projet b illisible : ${reason}` })]);
+
+    remotes["/b"] = found("https://github.com/moi/deux");
+    later(31);
+    await settled(2);
+    await settled();
+    expect(titles(await getDashboard())).toEqual(["Un", "Deux"]);
+  });
+
+  it("ne retarde pas les autres projets quand son remote tarde à se lire", async () => {
+    const { remotes, calls, settled } = await load([sansRemote, un], { un: () => read("Un") });
+    remotes["/b"] = () => new Promise(() => {});
+
+    expect(titles(await settled())).toEqual(["Un"]);
+    later(31);
+    await settled();
+    expect(calls.filter((call) => call === remoteCall)).toHaveLength(1);
+  });
+
+  it("voit ses étapes se lancer, et sa page s'ouvre, même sans que l'accueil ait été affiché depuis le démarrage", async () => {
+    const reading = read("Deux") as Extract<ProjectReading, { kind: "read" }>;
+    const { remotes, spawned, launch, getPage } = await load([sansRemote], { deux: () => ({ ...reading, tickets: [{ ...reading.tickets[0]!, labelStep: "framing" }] }) });
+    remotes["/b"] = found("https://github.com/moi/deux");
+
+    expect(await getPage(1, "b")).toEqual({ kind: "unread", failure: null });
+    expect(await launch("framing", "b/1")).toMatchObject({ kind: "launched" });
+    expect(spawned).toMatchObject([{ projectId: "b", environment: { hostId: "h1" } }]);
+  });
 });
 
 describe("les threads", () => {

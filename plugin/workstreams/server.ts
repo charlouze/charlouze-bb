@@ -5,7 +5,7 @@ import type { BbPluginApi, PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
 import type { SittingExpectation } from "../sitting";
 import { DASHBOARD_CHANGED } from "./channel";
-import type { Repository } from "./host-contract";
+import type { RemoteReading, Repository } from "./host-contract";
 import type { ClosedSubTickets, ClosedSubTicketsReading, DashboardProject, LaunchRequest, ProjectReading } from "./model";
 import {
   concernsProject,
@@ -42,8 +42,18 @@ interface CachedClosedSubTickets extends ClosedSubTickets {
   projectReadAt: number | null;
 }
 
-/** Ce que rend GitHub d'un dépôt, lu sur la machine `hostId`. */
-interface Github {
+/** Le remote d'un dépôt dont bb n'en connaît pas. */
+interface CachedRemote {
+  url: string | null;
+  /** Sa lecture en cours, ou `null`. */
+  inProgress: Promise<void> | null;
+  /** La fin de la dernière tentative, réussie ou non. */
+  triedAt: number;
+}
+
+/** Ce que l'entrée hôte lit sur la machine `hostId` : le remote du dépôt qui est à ce chemin, et ce que GitHub rend d'un dépôt. */
+interface ProjectHost {
+  readRemote: (path: string, hostId: string) => Promise<RemoteReading>;
   readProject: (repository: Repository, hostId: string) => Promise<ProjectReading>;
   readClosedSubTickets: (repository: Repository, mainTickets: number[], hostId: string) => Promise<ClosedSubTicketsReading>;
 }
@@ -51,10 +61,12 @@ interface Github {
 /** `readTimeline` lit tout le timeline d'un thread, et `readSittingExpectation` ce qu'une séance y attend. */
 export function serveWorkstreams(
   bb: BbPluginApi,
-  { readProject, readClosedSubTickets }: Github,
+  { readRemote, readProject, readClosedSubTickets }: ProjectHost,
   readTimeline: (threadId: string) => Promise<TimelineRow[]>,
   readSittingExpectation: (threadId: string) => Promise<SittingExpectation>,
 ): Pick<FollowedThreads, "sittingChanged"> & { handlers: PluginRpcHandlers<typeof workstreamsRpcContract> } {
+  /** Par source d'un projet. */
+  const remotes = new Map<string, CachedRemote>();
   const readings = new Map<string, CachedProject>();
   /** Par projet et tickets principaux. */
   const closedSubTickets = new Map<string, CachedClosedSubTickets>();
@@ -83,11 +95,32 @@ export function serveWorkstreams(
     signal();
   };
 
-  /** Ce que le serveur sait d'un projet de bb, ou `null` s'il n'est pas sur GitHub ; `refresh` attend sa lecture en cours, sinon le relit si la dernière n'est plus fraîche. */
+  /** Attend le remote d'un projet dont bb n'en connaît pas, relu s'il n'est plus frais : `followProject` ne voit que celui déjà lu. Une fois sur GitHub il ne se relit plus : comme celui que connaît bb, il est tenu pour stable. */
+  const refreshRemote = async ({ name, gitRemoteUrl, sources }: BbProject) => {
+    const source = mainSource(sources);
+    if (gitRemoteUrl !== null || source === undefined) return;
+    const current = remotes.get(remoteKey(source)) ?? { url: null, inProgress: null, triedAt: -Infinity };
+    remotes.set(remoteKey(source), current);
+    if (githubRepository(current.url) !== null) return;
+    const readUrl = async () => {
+      const reading = await readRemote(source.path, source.hostId).catch((cause: unknown): RemoteReading => ({ kind: "failed", reason: errorMessage(cause) }));
+      if (reading.kind === "failed") bb.log.warn(`Remote de ${name} illisible : ${reading.reason}`);
+      else current.url = reading.url;
+      current.inProgress = null;
+      current.triedAt = Date.now();
+      // Le projet vient d'arriver au dashboard : l'app le redemande, et le fait lire.
+      if (githubRepository(current.url) !== null) signal();
+    };
+    if (current.inProgress === null && Date.now() - current.triedAt > FRESH_MS) current.inProgress = readUrl();
+    await current.inProgress;
+  };
+
+  /** Ce que le serveur sait d'un projet de bb, ou `null` s'il n'est pas sur GitHub, ou pas encore connu pour y être (`refreshRemote`) ; `refresh` attend sa lecture en cours, sinon le relit si la dernière n'est plus fraîche. */
   const followProject = ({ id, name, gitRemoteUrl, sources }: BbProject) => {
-    const repository = githubRepository(gitRemoteUrl);
-    const source = sources.find(({ isDefault }) => isDefault) ?? sources[0];
-    if (repository === null || source === undefined) return null;
+    const source = mainSource(sources);
+    if (source === undefined) return null;
+    const repository = githubRepository(gitRemoteUrl ?? remotes.get(remoteKey(source))?.url ?? null);
+    if (repository === null) return null;
     const repositoryName = `${repository.owner}/${repository.name}`;
     const current = readings.get(id) ?? { repositoryName, lastReading: null, readAt: null, failure: null, inProgress: null, outdated: false, triedAt: -Infinity };
     readings.set(id, current);
@@ -110,7 +143,9 @@ export function serveWorkstreams(
 
   const findProject = async (projectId: string) => {
     const bbProject = (await bb.sdk.projects.list()).find(({ id }) => id === projectId);
-    return bbProject === undefined ? null : followProject(bbProject);
+    if (bbProject === undefined) return null;
+    await refreshRemote(bbProject);
+    return followProject(bbProject);
   };
 
   /** Ce que le serveur sait des sous-tickets fermés de ces tickets principaux ; les relit, sans attendre, quand leur projet a été relu depuis. */
@@ -170,6 +205,7 @@ export function serveWorkstreams(
     // La vue part sans attendre GitHub : chaque lecture finie prévient l'app, qui la redemande.
     getDashboard: async () => {
       const [projects, threads] = await Promise.all([bb.sdk.projects.list(), listThreads()]);
+      for (const project of projects) void refreshRemote(project);
       const followed = projects.flatMap((project) => followProject(project) ?? []);
       for (const { refresh } of followed) void refresh();
       return readDashboard(followed.map(({ state }) => state()), threads);
@@ -191,6 +227,11 @@ export function serveWorkstreams(
   };
   return { handlers, sittingChanged };
 }
+
+/** La source où travaille le dashboard. */
+const mainSource = (sources: BbProject["sources"]) => sources.find(({ isDefault }) => isDefault) ?? sources[0];
+/** Une source qui change de machine ou de chemin mène à un autre dépôt. */
+const remoteKey = ({ hostId, path }: BbProject["sources"][number]) => `${hostId}:${path}`;
 
 /** Le dépôt de GitHub auquel mène ce remote, en HTTPS ou en SSH, ou `null` s'il est ailleurs. shortcut: ni GitHub Enterprise, ni alias SSH ; à étendre si un projet en a besoin. */
 function githubRepository(remoteUrl: string | null): Repository | null {
