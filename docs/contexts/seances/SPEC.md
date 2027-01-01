@@ -102,7 +102,9 @@ Le fichier d'état ne reprend ni les questions posées ni leurs réponses : le t
 
 Un élément est ce que l'agent présente au format de la revue guidée. Présenté en entier, il va de son en-tête `🔎 **E<n>** - **titre**`, ou `🔎 **V<n>** - **titre**` pour une vérification manuelle, à la fin de son verdict proposé `➡️ …`. Un élément trivial tient sur une ligne de liste, du même en-tête à la raison qui suit `➡️ ok :`. Un en-tête cité dans un bloc de code ne présente aucun élément.
 
-Après le titre, l'en-tête donne ce que l'élément a parmi trois choses, après un deux-points et séparées par ` · ` : la mention `réponse à ton commentaire`, ses tickets en liens, puis le fichier et les lignes qu'il vise. Un ticket cité ailleurs dans l'élément n'est pas l'un des siens.
+Après le titre, l'en-tête donne ce que l'élément a parmi quatre choses, après un deux-points et séparées par ` · ` : la mention `réponse à ton commentaire`, la mention `choix de conception`, ses tickets en liens, puis le fichier et les lignes qu'il vise. Un ticket cité ailleurs dans l'élément n'est pas l'un des siens.
+
+Un élément porte sur un choix de conception quand son en-tête en a la mention. Elle nomme ensuite, après des virgules, les ADR puis les choix validés que le choix applique : `choix de conception, ADR 0001, C3`.
 
 Le premier élément ou la première soumission d'un thread y ouvre la revue guidée, quelle que soit la façon dont elle a été lancée. Les messages de l'agent s'y lisent une fois terminés, comme ceux du grilling.
 
@@ -117,6 +119,8 @@ La dernière présentation d'un élément remplace les précédentes. Un éléme
 Une note se montre sous la dernière ligne qu'elle commente quand l'extrait donne les numéros de ses lignes, et sous l'extrait sinon.
 
 Un élément montre ses tickets et, une fois ouvert, mène à chacun sur GitHub. Une réponse à un commentaire se montre comme telle.
+
+Un élément qui porte sur un choix de conception montre les ADR et les choix validés que nomme son en-tête, en texte sans lien. Une fois ouvert, il se montre aussi comme choix de conception ; un trivial dont l'en-tête n'en nomme aucun le fait même replié.
 
 Les éléments jugés sur le diff forment trois paquets : les demandes proposées, les « ok » proposés et les triviaux. Un élément sans verdict proposé rejoint les demandes proposées, et une réponse à un commentaire le paquet de son verdict proposé. Les vérifications manuelles forment une liste à part.
 

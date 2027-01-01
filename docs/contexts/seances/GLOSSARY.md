@@ -123,6 +123,16 @@ Un élément que l'agent propose d'accepter parce qu'il n'y reste rien à tranch
 _Avoid_: élément mineur
 _Code_: `trivialItem`, « Triviaux » dans l'interface
 
+**Choix de conception** :
+Un choix de structure dont un autre module dépend, et auquel il existait une autre solution crédible. À ne pas confondre avec un choix, que l'agent propose à une question.
+_Avoid_: décision technique, choix seul
+_Code_: `designChoice`, « choix de conception » dans l'interface
+
+**Choix validé** :
+Un choix de conception que l'humain a accepté avant le développement, et que le framework numérote `C<n>`.
+_Avoid_: choix approuvé, décision validée
+_Code_: `validatedChoice`, « C<n> » dans l'interface
+
 **Vérification manuelle** :
 L'élément que l'humain juge en essayant le produit lancé, et non en lisant le code.
 _Avoid_: test, recette

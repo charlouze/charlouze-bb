@@ -141,6 +141,7 @@ const PROPOSED_TAGS: Record<ProposedVerdict["kind"], ReactNode> = {
 };
 const ON_HOLD_TAG = <Tag tone="neutral">en suspens</Tag>;
 const COMMENT_REPLY_TAG = <Tag tone="neutral">réponse à ton commentaire</Tag>;
+const DESIGN_CHOICE_TAG = <Tag tone="accent">choix de conception</Tag>;
 
 /** Le verdict de l'élément, envoyé ou non. */
 const verdictOf = ({ sentVerdict, unsentVerdict }: ReviewItem) => sentVerdict ?? unsentVerdict;
@@ -168,7 +169,11 @@ function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; 
     card.current?.scrollIntoView({ block: "nearest" });
     header.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
-  const { title, tickets, commentReply } = item.kind === "unreadable" ? { title: "Élément illisible", tickets: [], commentReply: false } : item;
+  const { title, tickets, commentReply, designChoice } =
+    item.kind === "unreadable" ? { title: "Élément illisible", tickets: [], commentReply: false, designChoice: null } : item;
+  const references = designChoice === null ? "" : [...designChoice.adrs, ...designChoice.validatedChoices].join(" · ");
+  // L'agent aurait dû nommer ce qui couvre le choix de conception d'un trivial : sans rien de nommé, l'étiquette le signale même replié.
+  const showsFoldedDesignChoiceTag = item.kind === "trivial" && designChoice !== null && references === "";
   return (
     <div
       ref={card}
@@ -195,12 +200,17 @@ function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; 
             {mark}
           </span>
         )}
-        {/* Sur un téléphone, l'étiquette ne tient pas à côté des tickets et du verdict : elle passe sous toute la ligne. */}
+        {/* Sur un téléphone, ce qui suit le titre ne tient pas à côté des tickets et du verdict : il passe sous toute la ligne. */}
         <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 max-md:contents">
           <span className={cn("max-w-full min-w-0 max-md:flex-1 leading-(--text-sm--line-height)", open ? "font-semibold break-words" : "truncate")}>
             {item.key} · {title}
           </span>{" "}
-          {!open && commentReply && <span className="flex max-md:order-last max-md:basis-full max-md:pl-[22px]">{COMMENT_REPLY_TAG}</span>}
+          {!open && (commentReply || showsFoldedDesignChoiceTag || references !== "") && (
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground max-md:order-last max-md:basis-full max-md:pl-[22px]">
+              {commentReply && COMMENT_REPLY_TAG} {showsFoldedDesignChoiceTag && DESIGN_CHOICE_TAG}
+              {references}
+            </span>
+          )}
         </span>{" "}
         {!open && tickets.length > 0 && (
           <span className="max-w-2/5 shrink-0 text-right text-xs text-muted-foreground">{tickets.map(({ number }) => `#${number}`).join(" ")}</span>
@@ -208,9 +218,11 @@ function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; 
         {!open && <span className="flex shrink-0">{tag}</span>}
       </button>
       {/* Hors du bouton, qui ne peut pas contenir de lien. */}
-      {open && (commentReply || tickets.length > 0) && (
+      {open && (commentReply || designChoice !== null || tickets.length > 0) && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {commentReply && COMMENT_REPLY_TAG}
+          {designChoice !== null && DESIGN_CHOICE_TAG}
+          {references !== "" && <span>{references}</span>}
           {tickets.map((ticket, index) => (
             <TicketLink key={index} ticket={ticket} />
           ))}

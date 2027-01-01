@@ -246,6 +246,36 @@ describe("en-tête", () => {
     expect(view.manualChecks).toMatchObject([{ key: "V1", kind: "full", title: "Titre", ...expected }]);
   });
 
+  it.each([
+    ["", null],
+    [" : réponse à ton commentaire", null],
+    [" : choix de conception", { adrs: [], validatedChoices: [] }],
+    [" : choix de conception, ADR 0001", { adrs: ["ADR 0001"], validatedChoices: [] }],
+    [" : choix de conception, ADR 0001, ADR 0007", { adrs: ["ADR 0001", "ADR 0007"], validatedChoices: [] }],
+    [" : choix de conception, C3, C12", { adrs: [], validatedChoices: ["C3", "C12"] }],
+    [` : choix de conception, ADR 0001, ADR 0007, C3 · ${link(14)} · \`src/a.ts:10-18\``, { adrs: ["ADR 0001", "ADR 0007"], validatedChoices: ["C3"] }],
+    [` : réponse à ton commentaire · choix de conception, C3 · ${link(14)}`, { adrs: [], validatedChoices: ["C3"] }],
+    [" : choix de conception, ADR 12, spec #142, D4, C3", { adrs: [], validatedChoices: ["C3"] }],
+    [" : choix de conception, la règle du dépôt", { adrs: [], validatedChoices: [] }],
+  ])("lit le choix de conception et ce qu'il applique dans « %s », sur un élément en entier comme sur un trivial", (rest, designChoice) => {
+    const view = read(["agent", `- 🔎 **E1** - **Titre**${rest} ➡️ ok : rien.\n\n🔎 **E2** - **Titre**${rest}\n\n**Enjeu** : x\n\n➡️ ok`]);
+    const expected = {
+      designChoice,
+      commentReply: rest.includes("réponse à ton commentaire"),
+      tickets: rest.includes(link(14)) ? [ticket(14)] : [],
+      location: rest.includes("src/a.ts") ? "src/a.ts:10-18" : null,
+    };
+
+    expect(view.trivialItems).toMatchObject([{ key: "E1", kind: "trivial", ...expected }]);
+    expect(view.proposedOks).toMatchObject([{ key: "E2", kind: "full", ...expected }]);
+  });
+
+  it("ne prend pas pour la mention un choix de conception que cite le titre ou la raison", () => {
+    const view = read(["agent", `- 🔎 **E1** - **Un choix de conception, C3** : ${link(12)} ➡️ ok : suit · choix de conception, C4.`]);
+
+    expect(view.trivialItems).toMatchObject([{ key: "E1", designChoice: null }]);
+  });
+
   it("ne compte pas parmi les tickets de l'élément celui que cite son titre, un de ses textes ou la raison d'un trivial", () => {
     const view = read(["agent", `- 🔎 **E1** - **Titre** : ${link(12)} ➡️ ok : suit ${link(99)}.\n\n🔎 **E2** - **Suit ${link(98)}** : ${link(12)}\n\n**Enjeu** : ${link(99)}\n\n➡️ ok`]);
 

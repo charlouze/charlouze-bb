@@ -271,6 +271,44 @@ describe.each([
     expect(commentReplies()).toEqual(["E3", "E25"]);
   });
 
+  it("montre l'étiquette d'un choix de conception et ce qu'il applique une fois ouvert, et seulement ce qu'il applique replié", async () => {
+    const ticket = "[#14](https://github.com/r/issues/14)";
+    const marked = (source: string, mention: string) => source.replace("**Titre**", `**Titre** : ${mention} · ${ticket}`);
+    const slot = await open([
+      agent(
+        "1",
+        [
+          request("E0"),
+          marked(proposedOk("E1"), "choix de conception, ADR 0001, C3"),
+          marked(proposedOk("E2"), "choix de conception"),
+          marked(proposedOk("E3"), "réponse à ton commentaire · choix de conception, C4"),
+          marked(trivial("E4"), "choix de conception, ADR 0007"),
+          marked(trivial("E5"), "choix de conception"),
+        ].join("\n\n"),
+      ),
+    ]);
+    fireEvent.click(slot.getByRole("button", { name: /^Triviaux/ }));
+    const folded = (key: string) => card(slot, key).textContent;
+    const opened = (key: string) => {
+      fireEvent.click(card(slot, key));
+      return contentOf(slot, key).textContent;
+    };
+
+    expect(["E1", "E2", "E3", "E4", "E5"].map(folded)).toEqual([
+      "○E1 · Titre  ADR 0001 · C3 #14 ok proposé",
+      "○E2 · Titre  #14 ok proposé",
+      "○E3 · Titre réponse à ton commentaire C4 #14 ok proposé",
+      "○E4 · Titre  ADR 0007 #14 trivial",
+      "○E5 · Titre  choix de conception #14 trivial",
+    ]);
+    expect(opened("E1")).toContain("choix de conceptionADR 0001 · C3#14 ↗");
+    expect(slot.getAllByRole("link").map((link) => link.textContent)).toEqual(["#14 ↗"]);
+    expect(opened("E2")).toContain("choix de conception#14 ↗");
+    expect(opened("E3")).toContain("réponse à ton commentairechoix de conceptionC4#14 ↗");
+    expect(opened("E4")).toContain("choix de conceptionADR 0007#14 ↗");
+    expect(opened("E5")).toContain("choix de conception#14 ↗");
+  });
+
   it("double du signe la couleur d'une ligne de diff", async () => {
     const slot = await open([presentation]);
 
