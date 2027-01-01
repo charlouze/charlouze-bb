@@ -133,6 +133,11 @@ Un choix de conception que l'humain a accepté avant le développement, et que l
 _Avoid_: choix approuvé, décision validée
 _Code_: `validatedChoice`, « C<n> » dans l'interface
 
+**Choix de conception couvert** :
+Un élément trivial qui porte sur un choix de conception et dont l'en-tête nomme au moins une ADR ou un choix validé.
+_Avoid_: choix couvert
+_Code_: `coveredDesignChoice`, « Choix de conception couverts » dans l'interface
+
 **Vérification manuelle** :
 L'élément que l'humain juge en essayant le produit lancé, et non en lisant le code.
 _Avoid_: test, recette

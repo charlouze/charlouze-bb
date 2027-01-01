@@ -125,6 +125,8 @@ export interface Judging {
   verdictTexts: Record<VerdictTextKind, string>;
   /** L'élément à ouvrir une fois celui-ci jugé, ou `null`. */
   openedByVerdict: string | null;
+  /** L'élément à ouvrir une fois celui-ci adopté avec tous les « ok » de son paquet, ou `null`. */
+  openedByAdoption: string | null;
 }
 
 /** Un élément présenté en entier. */
@@ -134,6 +136,10 @@ export interface FullItem extends ReviewItemBase, PresentedFullItem {}
 export interface TrivialItem extends ReviewItemBase, PresentedTrivialItem {
   /** Vrai quand l'humain l'a rouvert : les verdicts attendent que l'agent le présente en entier. */
   reopened: boolean;
+  /** Vrai quand l'envoi des verdicts l'accepte : ni jugé, ni rouvert, ni en suspens. */
+  acceptedBySending: boolean;
+  /** Vrai quand son en-tête nomme ce qui couvre son choix de conception. */
+  coveredDesignChoice: boolean;
 }
 
 /** Un élément dont seul le numéro se lit, montré en texte brut. */
@@ -162,6 +168,8 @@ export interface VerdictSending {
   unsentCount: number;
   /** Combien de triviaux l'envoi accepte. */
   acceptedTrivialCount: number;
+  /** Combien d'entre eux portent sur un choix de conception, couvert ou non. */
+  acceptedDesignChoiceCount: number;
   /** Vrai tant qu'un message de verdicts peut encore arriver : l'agent travaille, ou le message attend dans la file. */
   canArrive: boolean;
   /** Vrai quand le message de ces verdicts attend dans la file, même si l'app ne le sait plus ou si un autre message de verdicts est arrivé avant. */
@@ -211,23 +219,36 @@ export type GuidedReviewStage = { kind: "notOpened" } | { kind: "judging"; revie
 /** La vue de la revue guidée d'un thread. Chaque liste suit l'ordre où l'agent a présenté ses éléments pour la première fois. */
 export interface GuidedReviewView {
   stage: GuidedReviewStage;
-  /** Les demandes proposées, et les éléments sans verdict proposé. */
+  /** Les choix de conception présentés en entier, quel que soit leur verdict proposé. */
+  fullDesignChoices: FullItem[];
+  /** Les autres demandes proposées, et les éléments sans verdict proposé. */
   proposedChangeRequests: (FullItem | UnreadableItem)[];
   proposedOks: FullItem[];
-  /** Les « ok » proposés sans verdict, que l'humain peut adopter ensemble. */
-  adoptableOks: FullItem[];
-  trivialItems: TrivialItem[];
+  /** Par paquet, les « ok » proposés sans verdict, que l'humain peut adopter ensemble. */
+  adoptableOks: Record<"fullDesignChoices" | "proposedOks", FullItem[]>;
+  coveredDesignChoices: TrivialItem[];
+  /** Les triviaux qui ne sont pas des choix de conception couverts. */
+  otherTrivialItems: TrivialItem[];
   manualChecks: (FullItem | UnreadableItem)[];
-  /** L'élément à ouvrir quand l'humain ouvre la revue : le premier, demande proposée puis vérification manuelle, qui attend un verdict. */
+  /** L'élément à ouvrir quand l'humain ouvre la revue : le premier, choix de conception présenté en entier, puis demande proposée, puis vérification manuelle, qui attend un verdict. */
   firstOpened: string | null;
   sending: VerdictSending;
 }
 
 /** Tous les éléments de la vue, liste après liste. */
-export const itemsOf = ({ proposedChangeRequests, proposedOks, trivialItems, manualChecks }: GuidedReviewView): ReviewItem[] => [
+export const itemsOf = ({
+  fullDesignChoices,
+  proposedChangeRequests,
+  proposedOks,
+  coveredDesignChoices,
+  otherTrivialItems,
+  manualChecks,
+}: GuidedReviewView): ReviewItem[] => [
+  ...fullDesignChoices,
   ...proposedChangeRequests,
   ...proposedOks,
-  ...trivialItems,
+  ...coveredDesignChoices,
+  ...otherTrivialItems,
   ...manualChecks,
 ];
 
@@ -269,24 +290,18 @@ export function readGuidedReview({
   const activity = { agentWorking, queuedMessages, readingReviews };
   const items = histories.map((history) => reviewItemOf(history, threadHistories, stored, activity));
   const trivialItems = items.filter((item) => item.kind === "trivial");
-  const nonTrivialItems = items.filter((item) => item.kind !== "trivial");
-  const manualChecks = nonTrivialItems.filter(isManualCheck);
-  const proposedOks = nonTrivialItems.filter((item): item is FullItem => !isManualCheck(item) && item.kind === "full" && item.proposedVerdict.kind === "ok");
-  const proposedChangeRequests = nonTrivialItems.filter((item) => !isManualCheck(item) && !proposedOks.some((ok) => ok === item));
-  for (const list of [proposedChangeRequests, manualChecks])
-    list.forEach(({ judging }, position) => {
-      const others = [...list.slice(position + 1), ...list.slice(0, position)];
-      if (judging !== null) judging.openedByVerdict = others.find(isMissingVerdict)?.key ?? null;
-    });
+  const lists = listsOf(items);
+  const designChoicesThenChangeRequests = [...lists.fullDesignChoices, ...lists.proposedChangeRequests];
+  linkToNext(designChoicesThenChangeRequests, lists.adoptableOks);
+  linkToNext(lists.manualChecks, lists.adoptableOks);
 
   const open = items.filter((_, index) => !histories[index]!.closedBySubmission);
   const notOnHold = open.filter(({ onHold }) => !onHold);
   const expected = notOnHold.filter(({ kind }) => kind !== "trivial");
   const missingCount = expected.filter(isMissingVerdict).length;
   const unsent = items.filter(({ unsentVerdict }) => unsentVerdict !== null);
-  const unjudgedTrivials = trivialItems.filter(({ judged, onHold }) => !judged && !onHold);
-  const acceptable = unjudgedTrivials.filter(({ reopened }) => !reopened);
-  const reopenedTrivialCount = unjudgedTrivials.length - acceptable.length;
+  const acceptable = trivialItems.filter(({ acceptedBySending }) => acceptedBySending);
+  const reopenedTrivialCount = trivialItems.filter(({ judged, onHold }) => !judged && !onHold).length - acceptable.length;
   const lines = composeVerdictLines(unsent, acceptable);
   const reviewLine = {
     verdictCount: expected.length - missingCount,
@@ -302,12 +317,8 @@ export function readGuidedReview({
         : submission !== null
           ? { kind: "submission", submission: submissionOf(submission, threadHistories, stored, activity) }
           : { kind: "notOpened" },
-    proposedChangeRequests,
-    proposedOks,
-    adoptableOks: proposedOks.filter(isMissingVerdict),
-    trivialItems,
-    manualChecks,
-    firstOpened: [...proposedChangeRequests, ...manualChecks].find(isMissingVerdict)?.key ?? null,
+    ...lists,
+    firstOpened: [...designChoicesThenChangeRequests, ...lists.manualChecks].find(isMissingVerdict)?.key ?? null,
     sending: {
       sendingId: `verdicts-after/${threadHistories.lastVerdictMessageId ?? threadHistories.openingMessageId}`,
       message: missingCount > 0 || reopenedTrivialCount > 0 || lines.length === 0 ? null : lines.join("\n"),
@@ -315,16 +326,49 @@ export function readGuidedReview({
       reopenedTrivialCount,
       unsentCount: unsent.length,
       acceptedTrivialCount: acceptable.length,
+      acceptedDesignChoiceCount: acceptable.filter(({ designChoice }) => designChoice !== null).length,
       canArrive: agentWorking || queuedMessages.some((text) => verdictLines(text).length > 0),
       queued: lines.length > 0 && queuedMessages.some((text) => lines.every((line) => text.split("\n").includes(line))),
     },
   };
 }
 
+/** Range les éléments : ceux jugés sur le diff dans le premier paquet qui leur convient, les vérifications manuelles à part. */
+function listsOf(items: ReviewItem[]): Omit<GuidedReviewView, "stage" | "firstOpened" | "sending"> {
+  const trivialItems = items.filter((item) => item.kind === "trivial");
+  const nonTrivialItems = items.filter((item) => item.kind !== "trivial");
+  const diffItems = nonTrivialItems.filter((item) => !isManualCheck(item));
+  const fullDesignChoices = diffItems.filter((item) => item.kind === "full").filter(({ designChoice }) => designChoice !== null);
+  const otherDiffItems = diffItems.filter((item) => item.kind === "unreadable" || item.designChoice === null);
+  const proposedOks = otherDiffItems.filter(isProposedOk);
+  return {
+    fullDesignChoices,
+    proposedChangeRequests: otherDiffItems.filter((item) => !isProposedOk(item)),
+    proposedOks,
+    adoptableOks: {
+      fullDesignChoices: fullDesignChoices.filter(isProposedOk).filter(isMissingVerdict),
+      proposedOks: proposedOks.filter(isMissingVerdict),
+    },
+    coveredDesignChoices: trivialItems.filter(({ coveredDesignChoice }) => coveredDesignChoice),
+    otherTrivialItems: trivialItems.filter(({ coveredDesignChoice }) => !coveredDesignChoice),
+    manualChecks: nonTrivialItems.filter(isManualCheck),
+  };
+}
+
+/** Écrit, dans chaque élément à juger de la liste, ceux qu'ouvrent son verdict et son adoption : le suivant sans verdict, ou à défaut le premier laissé. */
+function linkToNext(list: ReviewItem[], adoptableOks: GuidedReviewView["adoptableOks"]) {
+  list.forEach(({ judging }, position) => {
+    if (judging === null) return;
+    const missing = [...list.slice(position + 1), ...list.slice(0, position)].filter(isMissingVerdict);
+    judging.openedByVerdict = missing[0]?.key ?? null;
+    judging.openedByAdoption = missing.find((item) => !adoptableOks.fullDesignChoices.some((ok) => ok === item))?.key ?? null;
+  });
+}
+
 /** Ce qui se passe dans le thread au-delà de ses messages. */
 type ThreadActivity = Required<Pick<GuidedReviewInput, "agentWorking" | "queuedMessages" | "readingReviews">>;
 
-/** L'élément tel que la vue le montre ; `readGuidedReview` y ajoute celui que son verdict ouvre, qui dépend des autres. */
+/** L'élément tel que la vue le montre ; `linkToNext` y ajoute ceux qu'ouvrent son verdict et son adoption, qui dépendent des autres. */
 function reviewItemOf(
   history: ItemHistory,
   { openingMessageId }: Histories,
@@ -347,7 +391,9 @@ function reviewItemOf(
     return { message, sendingId: `${kind}/${presented.key}/after/${lastExchangeMessageId ?? openingMessageId}`, canArrive: agentWorking || queued, queued };
   };
   return {
-    ...(presented.kind === "trivial" ? { ...presented, reopened } : presented),
+    ...(presented.kind === "trivial"
+      ? { ...presented, reopened, acceptedBySending: !judged && !onHold && !reopened, coveredDesignChoice: isCoveredDesignChoice(presented) }
+      : presented),
     sentVerdict,
     unsentVerdict: given && readWrittenVerdict(composeVerdict(given, presented), presented),
     judged,
@@ -358,6 +404,7 @@ function reviewItemOf(
           verdictTextMessageId: verdictTextMessageId!,
           verdictTexts: verdictTextsOf(stored, history, given),
           openedByVerdict: null,
+          openedByAdoption: null,
         }
       : null,
     exchanges: {
@@ -407,6 +454,12 @@ function submissionOf(
     },
   };
 }
+
+/** Vrai quand l'en-tête du trivial nomme ce qui couvre son choix de conception. */
+const isCoveredDesignChoice = ({ designChoice }: PresentedTrivialItem) =>
+  designChoice !== null && designChoice.adrs.length + designChoice.validatedChoices.length > 0;
+
+const isProposedOk = (item: ReviewItem): item is FullItem => item.kind === "full" && item.proposedVerdict.kind === "ok";
 
 const isMissingVerdict = ({ judged, onHold, unsentVerdict }: ReviewItem) => !judged && !onHold && unsentVerdict === null;
 

@@ -85,8 +85,10 @@ function ThreadGuidedReview({ threadId, view, refetch, itemsClassName, footerCla
   };
   const adoptOks = async (oks: ReviewItem[]) => {
     if (!(await judge(oks, { kind: "adopted" }))) return;
-    setFocusTarget({ key: oks[0]!.key });
-    if (oks.some(({ key }) => key === openedNow.current)) open(null);
+    const openedOk = oks.find(({ key }) => key === openedNow.current);
+    const next = openedOk?.judging!.openedByAdoption ?? null;
+    setFocusTarget({ key: next ?? oks[0]!.key });
+    if (openedOk !== undefined) open(next);
   };
 
   const openedItem = frozen ? undefined : itemsOf(view).find(({ key, judging }) => key === opened && judging !== null);
@@ -372,11 +374,12 @@ function SendVerdicts({
   reopeningCount: number;
   onSent?: () => void;
 }) {
-  const { sendingId, message, missingCount, unsentCount, acceptedTrivialCount } = sending;
+  const { sendingId, message, missingCount, unsentCount, acceptedTrivialCount, acceptedDesignChoiceCount } = sending;
   const awaitedTrivialCount = sending.reopenedTrivialCount + reopeningCount;
   const toSend = [
     ...(unsentCount > 0 ? [counted(unsentCount, "verdict", "verdicts")] : []),
     ...(acceptedTrivialCount > 0 ? [counted(acceptedTrivialCount, "trivial accepté", "triviaux acceptés")] : []),
+    ...(acceptedDesignChoiceCount > 0 ? [`dont ${acceptedDesignChoiceCount} choix de conception`] : []),
   ];
   return (
     <MessageSending

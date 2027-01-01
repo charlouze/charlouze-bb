@@ -271,23 +271,116 @@ describe.each([
     expect(commentReplies()).toEqual(["E3", "E25"]);
   });
 
+  const marked = (source: string, mention = "choix de conception") => source.replace("**Titre**", `**Titre** : ${mention}`);
+  const COVERED = "choix de conception, ADR 0001";
+  const designChoiceItems = agent(
+    "1",
+    [
+      request("E1"),
+      proposedOk("E2"),
+      marked(proposedOk("E3")),
+      marked(request("E4")),
+      marked(proposedOk("E5"), COVERED),
+      trivial("E6"),
+      marked(trivial("E7")),
+      marked(trivial("E8"), COVERED),
+      marked(trivial("E9"), COVERED),
+      proposedOk("V1"),
+    ].join("\n\n"),
+  );
+
+  it("montre les choix de conception d'abord, et les couverts entre les ok et les autres triviaux, chaque section repliée à part", async () => {
+    const slot = await open([designChoiceItems]);
+    expect(openCards(slot)).toEqual(["E3"]);
+    expect(slot.getAllByRole("heading").map(({ textContent }) => textContent)).toEqual([
+      "Choix de conception 3",
+      "Demandes proposées 1",
+      "Proposés ok 1",
+      "Choix de conception couverts 2 · acceptés à l'envoi›",
+      "Triviaux 2 · acceptés à l'envoi›",
+      "Vérifications manuelles 1",
+    ]);
+
+    fireEvent.click(slot.getByRole("button", { name: /^Choix de conception couverts/ }));
+    expect(listNames(slot)).toEqual(["Choix de conception", "Demandes proposées", "Proposés ok", "Choix de conception couverts", "Vérifications manuelles"]);
+    fireEvent.click(slot.getByRole("button", { name: /^Triviaux/ }));
+    fireEvent.click(slot.getByRole("button", { name: /^Choix de conception couverts/ }));
+    expect(listNames(slot)).toEqual(["Choix de conception", "Demandes proposées", "Proposés ok", "Triviaux", "Vérifications manuelles"]);
+  });
+
+  it("n'adopte que les ok de la section, ouvre le choix de conception qui reste, puis les demandes, et compte à l'envoi les choix de conception acceptés", async () => {
+    const slot = await open([designChoiceItems]);
+    const adoptButtons = () => slot.queryAllByRole("button", { name: /^Adopter/ }).map((button) => button.textContent);
+    const verdictsOf = (...itemKeys: string[]) => itemKeys.map((key) => card(slot, key).textContent!.match(/(ok|demande|proposée?)$/)![0]);
+    expect(adoptButtons()).toEqual(["Adopter les 2 ok", "Adopter l'ok"]);
+
+    await gesture(slot, "Adopter les 2 ok");
+    await waitFor(() => expect(openCards(slot)).toEqual(["E4"]));
+    await waitFor(() => expect(document.activeElement).toBe(card(slot, "E4")));
+    expect(adoptButtons()).toEqual(["Adopter l'ok"]);
+    fireEvent.click(card(slot, "E4"));
+    expect(verdictsOf("E3", "E5", "E4", "E1", "E2")).toEqual(["ok", "ok", "proposée", "proposée", "proposé"]);
+
+    fireEvent.click(card(slot, "E4"));
+    await gesture(slot, "ok, ne rien demander");
+    await waitFor(() => expect(openCards(slot)).toEqual(["E1"]));
+    await gesture(slot, "Demander");
+    await waitFor(() => expect(openCards(slot)).toEqual([]));
+    await gesture(slot, "Adopter l'ok");
+    await slot.findByText("Il manque 1 verdict");
+    fireEvent.click(card(slot, "V1"));
+    await gesture(slot, "OK");
+
+    await slot.findByText("6 verdicts, 4 triviaux acceptés, dont 3 choix de conception");
+    // Tous « ok » : la section garde pourtant son titre.
+    expect(listNames(slot)).toEqual(["Choix de conception", "Demandes", "ok", "Vérifications manuelles"]);
+    expect(adoptButtons()).toEqual([]);
+  });
+
+  it("rouvre un choix de conception couvert, que sa section ne dit plus accepté, et bloque l'envoi jusqu'à ce qu'il rejoigne la première", async () => {
+    const messages = [agent("1", [trivial("E1"), marked(trivial("E2"), COVERED), marked(trivial("E3"), COVERED), proposedOk("E4")].join("\n\n"))];
+    const slot = await open(serverOf(messages, { agentWorking: true }));
+    await gesture(slot, "Adopter l'ok");
+    await slot.findByText("1 verdict, 3 triviaux acceptés, dont 2 choix de conception");
+    fireEvent.click(slot.getByRole("button", { name: /^Choix de conception couverts/ }));
+    fireEvent.click(card(slot, "E2"));
+    expect(contentOf(slot, "E2").textContent).toContain("Raisonrien.");
+
+    await gesture(slot, "Rouvrir");
+    await slot.findByText("1 trivial rouvert, pas encore présenté");
+    expect(sendButton(slot).disabled).toBe(true);
+    await waitFor(() => expect(slot.inspection.composer.submits).toHaveLength(1));
+    messages.push(human("2", "Je rouvre E2"));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await slot.findByRole("heading", { name: /^Choix de conception couverts 2 · 1 accepté à l'envoi/ });
+    expect(slot.getByRole("heading", { name: /^Triviaux/ }).textContent).toContain("1 · accepté à l'envoi");
+    expect(sendButton(slot).disabled).toBe(true);
+
+    messages.push(agent("3", marked(proposedOk("E2"), COVERED)));
+    await slot.behavior.emitRealtime(VIEW_CHANGED, { threadId });
+    await waitFor(() => expect(listNames(slot)).toEqual(["Choix de conception", "Proposés ok", "Choix de conception couverts"]));
+    expect(within(slot.getByRole("list", { name: "Choix de conception" })).getByRole("button", { name: /^E2 · / })).toBeTruthy();
+  });
+
   it("montre l'étiquette d'un choix de conception et ce qu'il applique une fois ouvert, et seulement ce qu'il applique replié", async () => {
     const ticket = "[#14](https://github.com/r/issues/14)";
-    const marked = (source: string, mention: string) => source.replace("**Titre**", `**Titre** : ${mention} · ${ticket}`);
     const slot = await open([
       agent(
         "1",
         [
           request("E0"),
-          marked(proposedOk("E1"), "choix de conception, ADR 0001, C3"),
-          marked(proposedOk("E2"), "choix de conception"),
-          marked(proposedOk("E3"), "réponse à ton commentaire · choix de conception, C4"),
-          marked(trivial("E4"), "choix de conception, ADR 0007"),
-          marked(trivial("E5"), "choix de conception"),
+          marked(proposedOk("E1"), `choix de conception, ADR 0001, C3 · ${ticket}`),
+          marked(proposedOk("E2"), `choix de conception · ${ticket}`),
+          marked(proposedOk("E3"), `réponse à ton commentaire · choix de conception, C4 · ${ticket}`),
+          marked(trivial("E4"), `choix de conception, ADR 0007 · ${ticket}`),
+          marked(trivial("E5"), `choix de conception · ${ticket}`),
         ].join("\n\n"),
       ),
     ]);
+    fireEvent.click(slot.getByRole("button", { name: /^Choix de conception couverts/ }));
     fireEvent.click(slot.getByRole("button", { name: /^Triviaux/ }));
+    // Le premier choix de conception est ouvert d'emblée.
+    fireEvent.click(card(slot, "E1"));
     const folded = (key: string) => card(slot, key).textContent;
     const opened = (key: string) => {
       fireEvent.click(card(slot, key));
