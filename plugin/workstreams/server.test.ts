@@ -1405,6 +1405,96 @@ describe("la page d'un chantier", () => {
   });
 });
 
+describe("l'archivage d'un chantier fini", () => {
+  const un = project("a", "https://github.com/moi/un");
+  const ready = (numbers: number[]) => readTickets("development", numbers);
+  const closedTicket = (number: number): TicketOrPullRequest => ({ type: "ticket", number, title: `Ticket ${number}`, url: `u${number}`, kind: null, parent: null, closedAt: 999_000 });
+  /** Un développement de #1 au travail, dans `t`, et plus aucune page ouverte. `finish` ferme son ticket, puis arrête ce thread. */
+  const loadWorking = async () => {
+    const answers = { un: ready([1, 2]) };
+    const loaded = await load([un], { un: () => answers.un }, [thread("t", { status: "active" })], { t: [human("/implement 1")] });
+    loaded.numbers.known = [closedTicket(1)];
+    await loaded.summarizeAll();
+    const finish = async () => {
+      answers.un = ready([2]);
+      await loaded.change("thread.idle", "t", { status: "idle" });
+    };
+    return { ...loaded, finish };
+  };
+
+  it("suit l'arrêt d'un thread rattaché, page fermée", async () => {
+    const { finish, archiving } = await loadWorking();
+
+    await finish();
+
+    await vi.waitFor(() => expect(archiving.archived).toEqual(["t"]));
+  });
+
+  it("suit aussi l'arrêt d'un thread d'un projet dont bb ne connaît pas le remote, et que rien n'a encore lu", async () => {
+    const loaded = await load([project("b", null)], { deux: () => ready([2]) }, [thread("t", { projectId: "b", status: "active" })], { t: [human("/implement 1")] });
+    loaded.remotes["/b"] = () => ({ kind: "read", url: "https://github.com/moi/deux" });
+    loaded.numbers.known = [closedTicket(1)];
+    await loaded.summarizeAll();
+
+    await loaded.change("thread.idle", "t", { status: "idle" });
+
+    await vi.waitFor(() => expect(loaded.archiving.archived).toEqual(["t"]));
+  });
+
+  it("précède le départ de la file", async () => {
+    const { finish, launch, spawning, archiving } = await loadWorking();
+    expect(await launch("development", "a/2")).toEqual({ kind: "queued" });
+    const archivedAtDeparture: string[][] = [];
+    spawning.before = async () => void archivedAtDeparture.push([...archiving.archived]);
+
+    await finish();
+
+    await vi.waitFor(() => expect(archivedAtDeparture).toEqual([["t"]]));
+  });
+
+  it("plus long que la fraîcheur d'une lecture ne la fait pas refaire avant le départ qui l'attend", async () => {
+    const loaded = await load([un], { un: () => ready([2]) }, [thread("t")], { t: [human("/implement 1")] });
+    loaded.numbers.known = [closedTicket(1)];
+    await loaded.summarizeAll();
+    loaded.archiving.refuse = () => {
+      later(31);
+      return false;
+    };
+
+    expect(await loaded.launch("development", "a/2")).toMatchObject({ kind: "launched" });
+
+    expect(loaded.archiving.archived).toEqual(["t"]);
+    expect(loaded.calls).toEqual(["readProject moi/un sur h1"]);
+  });
+
+  it("qui échoue ne retient pas la file, et se reprend à la lecture suivante", async () => {
+    const { finish, launch, spawned, archiving, getDashboard } = await loadWorking();
+    expect(await launch("development", "a/2")).toEqual({ kind: "queued" });
+    archiving.refuse = (threadId) => threadId === "t";
+
+    await finish();
+
+    await vi.waitFor(() => expect(spawned).toHaveLength(1));
+    expect(archiving.archived).toEqual([]);
+    archiving.refuse = () => false;
+    later(31);
+    await getDashboard();
+    await vi.waitFor(() => expect(archiving.archived).toEqual(["t"]));
+  });
+
+  it("épargne le thread que l'humain a désarchivé après la fin du chantier", async () => {
+    const { finish, archiving, change, settled } = await loadWorking();
+    await finish();
+    await vi.waitFor(() => expect(archiving.archived).toEqual(["t"]));
+
+    await change("thread.unarchived", "t", { archivedAt: null });
+    later(31);
+    await settled();
+
+    expect(archiving.archived).toEqual(["t"]);
+  });
+});
+
 describe("les chantiers finis", () => {
   const un = project("a", "https://github.com/moi/un");
   const ticket = (number: number, facts: { parent?: number; closedAt?: number | null } = {}): TicketOrPullRequest => ({ type: "ticket", number, title: `Ticket ${number}`, url: `u${number}`, kind: null, parent: null, closedAt: 999_000, ...facts });
@@ -1419,7 +1509,9 @@ describe("les chantiers finis", () => {
     /** La vue une fois relus le projet, puis les numéros fermés. */
     const reread = async () => {
       later(31);
-      await loaded.settled();
+      const before = loaded.signals();
+      await loaded.getDashboard();
+      await vi.waitFor(() => expect(loaded.signals()).toBeGreaterThan(before));
       await vi.waitFor(async () => expect((await loaded.getDashboard()).finishedWorkstreams.pending).toBe(false));
       return loaded.getDashboard();
     };

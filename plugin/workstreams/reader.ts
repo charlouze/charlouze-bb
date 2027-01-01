@@ -304,16 +304,35 @@ export function readLaunchQueue(project: DashboardProject, threads: DashboardThr
  */
 export function threadsLeftByLaunch(projects: DashboardProject[], threads: DashboardThread[], { projectId, workstreamId }: WorkstreamLaunchRequest, launchedThreadId: string): ArchiveCandidate[] {
   const topThreads = readTopThreads(threads, projects);
-  const finders = projects.map((project) => ({ project, unfinishedWorkstreamsOf: unfinishedWorkstreamFinder(project, topThreads) }));
-  const unfinishedWorkstreams = (thread: TopThread) => finders.flatMap(({ project, unfinishedWorkstreamsOf }) => attachedNumbers(project, thread).flatMap(unfinishedWorkstreamsOf));
-  const [launchedWorkstream] = finders.find(({ project }) => project.id === projectId)?.unfinishedWorkstreamsOf(Number(workstreamId.split("/").at(-1))) ?? [];
+  const { unfinishedWorkstreamsOf, unfinishedWorkstreamsOfThread } = finderAcrossProjects(projects, topThreads);
+  const [launchedWorkstream] = unfinishedWorkstreamsOf(projectId, Number(workstreamId.split("/").at(-1)));
   if (launchedWorkstream === undefined || launchedWorkstream === UNKNOWN_WORKSTREAM) return [];
   return topThreads
     .filter((thread) => {
-      const workstreams = unfinishedWorkstreams(thread);
+      const workstreams = unfinishedWorkstreamsOfThread(thread);
       return thread.id !== launchedThreadId && workstreams.length > 0 && workstreams.every((id) => id === launchedWorkstream);
     })
     .flatMap((thread) => toArchiveCandidate(thread, threads) ?? []);
+}
+
+/**
+ * Les threads à archiver parce qu'un chantier de ce projet est fini : les siens, si anciennement qu'il le soit, sauf ceux à laisser ouverts.
+ * Restent à lire leurs worktrees et la marque de l'humain, avant `threadsToArchive`. `projects` : tous ceux du dashboard.
+ */
+export function threadsOfFinishedWorkstreams(projects: DashboardProject[], threads: DashboardThread[], projectId: string): ArchiveCandidate[] {
+  const topThreads = readTopThreads(threads, projects);
+  const { unfinishedWorkstreamsOfThread } = finderAcrossProjects(projects, topThreads);
+  const ofFinished = new Set(projects.filter(({ id }) => id === projectId).flatMap((project) => readFinishedWorkstreams(project, topThreads)).flatMap((finished) => finished.threads));
+  return topThreads.filter((thread) => ofFinished.has(thread) && unfinishedWorkstreamsOfThread(thread).length === 0).flatMap((thread) => toArchiveCandidate(thread, threads) ?? []);
+}
+
+/** De quoi trouver les chantiers pas finis auxquels mène un numéro d'un de ces projets, ou un thread, tous projets confondus. */
+function finderAcrossProjects(projects: DashboardProject[], topThreads: TopThread[]) {
+  const finders = projects.map((project) => ({ project, unfinishedWorkstreamsOf: unfinishedWorkstreamFinder(project, topThreads) }));
+  return {
+    unfinishedWorkstreamsOf: (projectId: string, number: number) => finders.find(({ project }) => project.id === projectId)?.unfinishedWorkstreamsOf(number) ?? [],
+    unfinishedWorkstreamsOfThread: (thread: TopThread) => finders.flatMap(({ project, unfinishedWorkstreamsOf }) => attachedNumbers(project, thread).flatMap(unfinishedWorkstreamsOf)),
+  };
 }
 
 /** Parmi ces candidats, ceux à archiver, d'après ce qui vient de s'en lire : tout doute laisse le thread ouvert, comme un enfant arrivé depuis. */

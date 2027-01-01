@@ -128,6 +128,8 @@ Un redémarrage de bb vide les files.
 
 Quand le dashboard lance une étape d'un chantier, il archive les autres threads de ce chantier. Une mise en file n'archive rien avant le départ.
 
+Quand un chantier est fini, le dashboard archive tous ses threads, que l'humain ait lu leur dernier message ou non.
+
 Restent ouverts un thread qui travaille, un thread que bb peut encore relancer, un thread qui attend une réponse de l'humain, un thread épinglé, un thread que l'humain a désarchivé, un thread rattaché aussi à un autre chantier qui n'est pas fini, et un thread dont le worktree créé par bb, ou celui d'un de ses enfants, a des modifications non commitées ou est en HEAD détachée.
 
 Le dashboard ne supprime aucun thread et n'archive jamais un thread sans chantier.

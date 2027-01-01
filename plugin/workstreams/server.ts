@@ -1,8 +1,8 @@
 // Le serveur du dashboard : il dit quels projets de bb lire, garde en mémoire la dernière lecture de chacun, et décide quand GitHub se
-// relit, page fermée comprise ; `threads.ts` suit les threads, et `launch-queue.ts` tient les files. Lire un projet peut donc lancer
-// une étape que l'humain y a mise en file, et tout lancement archive les autres threads de son chantier. Il ne tient aucune règle des
-// chantiers, que le lecteur porte, lancements et archivage compris, et ne stocke l'état d'aucun : un redémarrage relit tout,
-// mais vide les files ; seule reste, dans bb, la marque des threads que l'humain a désarchivés.
+// relit, page fermée comprise ; `threads.ts` suit les threads, et `launch-queue.ts` tient les files. Lire un projet peut donc archiver
+// les threads de ses chantiers finis, puis lancer une étape que l'humain y a mise en file ; et tout lancement archive les autres threads de
+// son chantier. Il ne tient aucune règle des chantiers, que le lecteur porte, lancements et archivage compris, et ne stocke l'état
+// d'aucun : un redémarrage relit tout, mais vide les files ; seule reste, dans bb, la marque des threads que l'humain a désarchivés.
 import type { BbPluginApi, PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
 import type { SittingExpectation } from "../sitting";
@@ -18,6 +18,7 @@ import {
   readDashboard,
   readWorkstreamPage,
   threadsLeftByLaunch,
+  threadsOfFinishedWorkstreams,
   type AllowedLaunch,
 } from "./reader";
 import type { workstreamsRpcContract } from "./rpc-contract";
@@ -37,10 +38,12 @@ interface CachedProject extends LastReading, Pick<DashboardProject, "outdated"> 
   inProgress: Promise<void> | null;
   /** Un thread rattaché s'est arrêté depuis le début de la dernière lecture, même si elle a échoué : la prochaine demande le relit. */
   toReread: boolean;
-  /** La fin de la dernière tentative, réussie ou non : un projet qui met longtemps à échouer ne se relit pas aussitôt. */
+  /** La fin de la dernière tentative, réussie ou non, archivage compris : un projet qui met longtemps à échouer ou à archiver ne se relit pas aussitôt. */
   triedAt: number;
   /** Ce qui est lu comme fermé le reste d'une lecture du projet à l'autre, tant que rien ne se rouvre. */
   closed: ClosedNumbers;
+  /** La lecture de numéros fermés en cours, ou `null`. */
+  closedNumbersInProgress: Promise<void> | null;
   /** Les numéros demandés depuis la dernière lecture du projet : introuvables ou en échec, ils attendent la suivante. */
   askedNumbers: Set<number>;
 }
@@ -127,11 +130,9 @@ export function serveWorkstreams(
   const read = async (current: CachedProject, { id: projectId, name: projectName }: Pick<BbProject, "id" | "name">, repository: Repository, hostId: string) => {
     current.toReread = false;
     const reading = await orUnknownFailure(readProject(repository, hostId), `Projet ${projectName} illisible`);
-    current.inProgress = null;
-    current.triedAt = Date.now();
     if (reading.kind === "failed") current.failure = reading.failure;
     else {
-      Object.assign(current, { lastReading: reading, readAt: current.triedAt, failure: null, outdated: current.toReread });
+      Object.assign(current, { lastReading: reading, readAt: Date.now(), failure: null, outdated: current.toReread });
       if (reading.kind === "read") {
         // Un ticket rouvert se relira s'il se referme. shortcut: rouvert et refermé entre deux lectures, il garde sa première date ; à relire si cela gêne.
         const open = openNumbers(reading);
@@ -140,9 +141,14 @@ export function serveWorkstreams(
       current.closed.failure = null;
       current.askedNumbers.clear();
     }
+    signal();
+    // Avant la file, et avant que la lecture soit finie : ce qui l'attend, un départ compris, passe après l'archivage, un seul à la fois par projet.
+    if (reading.kind !== "failed") await archiveFinished(projectId).catch(warnUnfinished);
+    // La fraîcheur se compte d'ici : un long archivage ferait sinon relire GitHub à ce qui l'attendait.
+    current.triedAt = Date.now();
+    current.inProgress = null;
     // Après un échec aussi : rien ne part, mais la file saura réessayer.
     void launchQueues.advance(projectId);
-    signal();
   };
 
   /** Attend le remote d'un projet dont bb n'en connaît pas, relu s'il n'est plus frais : `followProject` ne voit que celui déjà lu. Une fois sur GitHub il ne se relit plus : comme celui que connaît bb, il est tenu pour stable. */
@@ -165,14 +171,14 @@ export function serveWorkstreams(
     await current.inProgress;
   };
 
-  /** Ce que le serveur sait d'un projet de bb, ou `null` s'il n'est pas sur GitHub, ou pas encore connu pour y être (`refreshRemote`) ; `refresh` attend sa lecture en cours, sinon le relit si la dernière n'est plus fraîche. */
+  /** Ce que le serveur sait d'un projet de bb, ou `null` s'il n'est pas sur GitHub, ou pas encore connu pour y être (`refreshRemote`) ; `refresh` attend sa lecture en cours et l'archivage qui la suit, sinon le relit si la dernière n'est plus fraîche. */
   const followProject = ({ id, name, gitRemoteUrl, sources }: BbProject) => {
     const source = mainSource(sources);
     if (source === undefined) return null;
     const repository = githubRepository(gitRemoteUrl ?? remotes.get(remoteKey(source))?.url ?? null);
     if (repository === null) return null;
     const repositoryName = `${repository.owner}/${repository.name}`;
-    const current = readings.get(id) ?? { repositoryName, lastReading: null, readAt: null, failure: null, inProgress: null, toReread: false, outdated: false, triedAt: -Infinity, closed: { found: [], inProgress: false, failure: null }, askedNumbers: new Set<number>() };
+    const current = readings.get(id) ?? { repositoryName, lastReading: null, readAt: null, failure: null, inProgress: null, toReread: false, outdated: false, triedAt: -Infinity, closed: { found: [], inProgress: false, failure: null }, closedNumbersInProgress: null, askedNumbers: new Set<number>() };
     readings.set(id, current);
     const refresh = async () => {
       if (current.inProgress === null && (current.toReread || Date.now() - current.triedAt > FRESH_MS)) current.inProgress = read(current, { id, name }, repository, source.hostId);
@@ -181,19 +187,25 @@ export function serveWorkstreams(
     const state = (): DashboardProject => ({ id, name, repositoryName, lastReading: current.lastReading, readAt: current.readAt, failure: current.failure, outdated: current.outdated, closed: current.closed, queuedLaunches: launchQueues.of(id) });
     /** Lit les numéros fermés que demande le lecteur, puis ceux auxquels ils mènent. */
     const readClosedNumbers = async (threads: DashboardThread[]) => {
+      // Une lecture en cours peut venir d'une liste de threads plus ancienne : la suivante la complète.
+      while (current.closedNumbersInProgress !== null) await current.closedNumbersInProgress;
       const { closed, askedNumbers } = current;
       const toRead = () => closedNumbersToRead(state(), threads).filter((number) => !askedNumbers.has(number));
       // Après un échec, tout attend la prochaine lecture du projet, qui l'efface.
-      if (closed.inProgress || closed.failure !== null || toRead().length === 0) return;
+      if (closed.failure !== null || toRead().length === 0) return;
       closed.inProgress = true;
-      for (let numbers = toRead(); numbers.length > 0 && closed.failure === null; numbers = toRead()) {
-        for (const number of numbers) askedNumbers.add(number);
-        const reading = await orUnknownFailure(readNumbers(repository, numbers, source.hostId), `Numéros fermés de ${name} illisibles`);
-        if (reading.kind === "failed") closed.failure = reading.failure;
-        else closed.found.push(...reading.found.filter(({ closedAt }) => closedAt !== null));
-      }
-      closed.inProgress = false;
-      signal();
+      current.closedNumbersInProgress = (async () => {
+        for (let numbers = toRead(); numbers.length > 0 && closed.failure === null; numbers = toRead()) {
+          for (const number of numbers) askedNumbers.add(number);
+          const reading = await orUnknownFailure(readNumbers(repository, numbers, source.hostId), `Numéros fermés de ${name} illisibles`);
+          if (reading.kind === "failed") closed.failure = reading.failure;
+          else closed.found.push(...reading.found.filter(({ closedAt }) => closedAt !== null));
+        }
+        closed.inProgress = false;
+        current.closedNumbersInProgress = null;
+        signal();
+      })();
+      await current.closedNumbersInProgress;
     };
     return {
       repository,
@@ -270,11 +282,22 @@ export function serveWorkstreams(
     if ("workstreamId" in request) void archiveAfterLaunch(request, threadId).catch(warnUnfinished);
     return { kind: "launched", threadId };
   };
-  const archiveAfterLaunch = async (request: WorkstreamLaunchRequest, launchedThreadId: string) => {
+  /** Tous les projets suivis et les threads, les numéros fermés auxquels ils mènent lus : page fermée, personne d'autre ne les fait lire. */
+  const readForArchiving = async () => {
     const followed = (await bb.sdk.projects.list()).flatMap((project) => followProject(project) ?? []);
     const threads = await listThreads();
     await Promise.all(followed.map(({ readClosedNumbers }) => readClosedNumbers(threads)));
-    await archiveThreads((current) => threadsLeftByLaunch(followed.map(({ state }) => state()), current, request, launchedThreadId));
+    return () => followed.map(({ state }) => state());
+  };
+  const archiveAfterLaunch = async (request: WorkstreamLaunchRequest, launchedThreadId: string) => {
+    const projects = await readForArchiving();
+    await archiveThreads((current) => threadsLeftByLaunch(projects(), current, request, launchedThreadId));
+  };
+  const archiveFinished = async (projectId: string) => {
+    // Après un redémarrage, un thread pas encore lu ne serait d'aucun chantier.
+    await allSummarized();
+    const projects = await readForArchiving();
+    await archiveThreads((current) => threadsOfFinishedWorkstreams(projects(), current, projectId));
   };
   const launchQueues = keepLaunchQueues(readUpToDate, { onChange: signal, onError: warnUnfinished });
   bb.onDispose(() => {

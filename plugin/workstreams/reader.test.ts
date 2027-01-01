@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ArrivalPlace } from "../sitting";
 import type { ArchiveCheck, ClosedSubTickets, DashboardProject, DashboardThread, PullRequest, QueuedLaunch, Step, ThreadEntry, Ticket, TicketOrPullRequest } from "./model";
-import { closedNumbersToRead, mainTicketsWithSubTickets, readDashboard as readDashboardAt, readLaunch, readLaunchQueue, readWorkstreamPage, summarizeThread, threadsLeftByLaunch, threadsToArchive, type DashboardCard, type DashboardView, type Workstream } from "./reader";
+import { closedNumbersToRead, mainTicketsWithSubTickets, readDashboard as readDashboardAt, readLaunch, readLaunchQueue, readWorkstreamPage, summarizeThread, threadsLeftByLaunch, threadsOfFinishedWorkstreams, threadsToArchive, type DashboardCard, type DashboardView, type Workstream } from "./reader";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   number,
@@ -1834,5 +1834,36 @@ describe("l'archivage après un lancement", () => {
   it("laisse ouvert un candidat dont rien ne s'est lu, ou qui emporterait un enfant arrivé depuis", () => {
     expect(threadsToArchive([{ threadId: "thr_1", archivedTogether: ["thr_1", "enfant"] }], [check()])).toEqual([]);
     expect(threadsToArchive([{ threadId: "thr_1", archivedTogether: ["thr_1"] }], [])).toEqual([]);
+  });
+});
+
+describe("l'archivage d'un chantier fini", () => {
+  // #1 est fini depuis 90 jours, #5 est le sous-ticket fermé de #3, encore ouvert, et la pull request #8 n'avait pas de ticket.
+  const closed = { found: [closedTicket(1, { closedAt: NOW - 90 * DAY }), closedTicket(5, { parent: 3 }), closedPullRequest(8)], inProgress: false, failure: null };
+  const opened = project([ticket(3, { kind: "changeSpec", subTicketCount: 2 })], [], { closed });
+  const left = (...threads: DashboardThread[]) => threadsOfFinishedWorkstreams([opened], threads, "proj_1").map(({ threadId }) => threadId);
+
+  it("prend les threads arrêtés d'un chantier fini, même depuis plus de 15 jours, fini par son ticket ou par sa pull request", () => {
+    expect(left(thread([human("/implement 1")], { id: "ticket" }), thread([human("/guided-review 8")], { id: "revue" }))).toEqual(["ticket", "revue"]);
+  });
+
+  it("laisse ouvert un thread rattaché aussi à un chantier qui n'est pas fini, ou à aucun chantier fini", () => {
+    expect(left(thread([human("/implement 1 3")]), thread([human("/implement 1 5")]), thread([human("/implement 3")]), thread([human("/triage")]))).toEqual([]);
+  });
+
+  it("laisse ouvert ce qu'un lancement épargne aussi", () => {
+    expect(left(thread([human("/implement 1")], { pinned: true }))).toEqual([]);
+    expect(left(thread([human("/implement 1")], { working: true }))).toEqual([]);
+  });
+
+  it("ne prend que les chantiers finis du projet demandé", () => {
+    expect(threadsOfFinishedWorkstreams([opened], [thread([human("/implement 1")])], "proj_2")).toEqual([]);
+  });
+
+  it("prend le thread d'une revue guidée jamais postée une fois sa pull request fusionnée", () => {
+    const merged = project([], [], { closed, readAt: 10 });
+    const review = thread([human("/guided-review 8", 5)], { sittingExpectation: { currentSeries: null, guidedReview: { unjudgedCount: 3, reviewPosted: false } } });
+
+    expect(threadsOfFinishedWorkstreams([merged], [review], "proj_1")).toHaveLength(1);
   });
 });
