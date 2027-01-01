@@ -68,6 +68,8 @@ C'est à l'humain d'agir si un thread qui s'occupe de l'étape du chantier atten
 
 Un thread attend une réponse de l'humain s'il a une série en cours, une revue guidée dont la review n'est pas postée, ou une question que l'agent a posée avec l'outil de bb. D'un thread enfant, seule une question posée avec l'outil de bb compte. Une série en cours ne compte plus une fois le grilling signalé comme fini, ni une revue guidée une fois sa pull request fermée.
 
+Un thread attend une limite d'usage si bb doit le relancer seul quand cette limite sera levée. Il compte comme un thread qui travaille, et le dashboard montre l'heure où bb le relancera.
+
 ## Aller où l'humain doit agir
 
 Si un thread s'occupe de l'étape, l'action du chantier ouvre ce thread, ou son thread enfant si c'est lui qui a posé une question. S'il y en a plusieurs, elle ouvre celui qui attend une réponse de l'humain, sinon celui qui travaille, sinon le dernier actif.

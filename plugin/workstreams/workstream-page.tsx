@@ -7,7 +7,7 @@ import { counted } from "@/lib/counted";
 import { cn } from "@/lib/utils";
 import { AgentMessage } from "../agent-message";
 import { useOpenThread } from "../thread-arrival";
-import { CARD, Empty, FoldButton, GithubLink, GroupTitle, Notice, RowFrame, WorkstreamSummary } from "./card";
+import { CARD, Empty, FoldButton, GithubLink, GroupTitle, Notice, RowFrame, UsageLimit, WorkstreamSummary } from "./card";
 import { PROJECT_FAILURES } from "./failures";
 import { HeaderTitleContent, PageTitle, type ReadAddress } from "./navigation";
 import type { PageThread, PageTicket, WorkstreamPage } from "./reader";
@@ -193,7 +193,7 @@ function ThreadRows({ threads }: { threads: PageThread[] }) {
   const openThread = useOpenThread();
   return (
     <Rows>
-      {threads.map(({ id, title, state, lastActiveAt, place }) => (
+      {threads.map(({ id, title, state, usageLimitRetryAt, lastActiveAt, place }) => (
         <RowFrame
           key={id}
           title={title}
@@ -203,7 +203,9 @@ function ThreadRows({ threads }: { threads: PageThread[] }) {
             </Button>
           }
         >
-          <p className="text-muted-foreground">{threadDetail(state, lastActiveAt)}</p>
+          {/* Une réponse attendue se dit aussi : l'humain n'a pas à attendre bb pour la donner. */}
+          {(usageLimitRetryAt === null || state === "awaitingHuman") && <p className="text-muted-foreground">{threadDetail(state, lastActiveAt)}</p>}
+          <UsageLimit retryAt={usageLimitRetryAt} />
         </RowFrame>
       ))}
     </Rows>

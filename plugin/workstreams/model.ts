@@ -138,6 +138,8 @@ export interface DashboardThread {
   working: boolean;
   /** Si l'agent y attend la réponse à une question posée avec l'outil de bb, comme bb le nomme. */
   hasPendingInteraction: boolean;
+  /** L'heure où bb le relancera seul, s'il attend une limite d'usage, sinon `null`. Il compte alors comme un thread qui travaille, même si `working` dit que non. */
+  usageLimitRetryAt: number | null;
   lastActiveAt: number;
   /** `null` tant qu'il n'est pas résumé, et pour un thread enfant, dont seul l'état compte. */
   summary: ThreadSummary | null;

@@ -81,7 +81,7 @@ export const Counted = ({ name, count }: { name: string; count?: ReactNode }) =>
 
 /** Ce que disent d'un chantier sa carte et sa page. `heading` : à gauche de l'étiquette ; `children` : son titre. */
 export function WorkstreamSummary({ workstream, tag, heading, children }: { workstream: Workstream; tag: string; heading: ReactNode; children: ReactNode }) {
-  const { reference, detail, whoActs, action, relaunch, url } = workstream;
+  const { reference, detail, usageLimitRetryAt, whoActs, action, relaunch, url } = workstream;
   return (
     <>
       <div className="flex w-full items-center gap-2">
@@ -91,6 +91,7 @@ export function WorkstreamSummary({ workstream, tag, heading, children }: { work
         </span>
       </div>
       {children}
+      <UsageLimit retryAt={usageLimitRetryAt} />
       {detail !== null && <p className="text-muted-foreground">{detail}</p>}
       <HoldingTickets workstream={workstream} />
       <div className="relative mt-auto flex flex-wrap gap-2">
@@ -105,6 +106,17 @@ export function WorkstreamSummary({ workstream, tag, heading, children }: { work
     </>
   );
 }
+
+/** « 14 h 30 », et le jour si ce n'est pas aujourd'hui. */
+function formatRetryAt(retryAt: number): string {
+  const date = new Date(retryAt);
+  const time = date.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }).replace(":", " h ");
+  return date.toDateString() === new Date().toDateString() ? `à ${time}` : `le ${date.toLocaleDateString("fr-FR", { day: "numeric", month: "long" })} à ${time}`;
+}
+
+/** Qu'un thread attend une limite d'usage, et l'heure où bb le relancera ; rien s'il n'attend pas. */
+export const UsageLimit = ({ retryAt }: { retryAt: number | null }) =>
+  retryAt !== null && <p className="text-muted-foreground">Limite d'usage atteinte · bb relance {formatRetryAt(retryAt)}</p>;
 
 /** Les tickets qui bloquent un chantier, et ceux où il manque une réponse de l'humain. */
 export const HoldingTickets = ({ workstream: { blockedBy, awaitingAnswer } }: { workstream: Workstream }) => (

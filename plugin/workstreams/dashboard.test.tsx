@@ -34,6 +34,7 @@ const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
   title: "Le boss de l'enjeu",
   whoActs: "human",
   detail: null,
+  usageLimitRetryAt: null,
   action: null,
   relaunch: null,
   stepName: "Prêt à développer",
@@ -186,6 +187,7 @@ describe("la carte d'un thread sans chantier", () => {
     whoActs: "human",
     detail: "Une série de 2 questions t'attend",
     action: { label: "Répondre", target: { kind: "thread", threadId: "thr_7", place: "currentSeries" } },
+    usageLimitRetryAt: null,
     stepName: "En cadrage",
     ...facts,
   });
@@ -281,6 +283,7 @@ describe("le Backlog", () => {
       projectName: "rocca-ventura",
       tickets: [{ reference: "#1", url: "u1" }, { reference: "#4", url: "u4" }],
       working: false,
+      usageLimitRetryAt: null,
       whoActs: "human",
       action: { label: "Trier les 2", target: { kind: "launch", request: { projectId: "proj_1", step: "triage" }, inactive: false } },
       ...facts,
@@ -397,6 +400,54 @@ it("garde ce qu'elle montrait quand le serveur ne répond plus, et le dit", asyn
   expect(slot.queryByRole("alert")).toBeNull();
 });
 
+describe("l'heure où bb relancera un thread qui attend une limite d'usage", () => {
+  beforeEach(() => void vi.setSystemTime(new Date(2027, 0, 1, 12)));
+  const usageLimitRetryAt = new Date(2027, 0, 1, 14, 5).getTime();
+  const expected = "Limite d'usage atteinte · bb relance à 14 h 05";
+  const usageLimited = workstream({ whoActs: "agent", stepName: "En reprise", detail: "Change spec", usageLimitRetryAt });
+
+  it("se lit sur la carte du chantier, avant son détail, et disparaît quand bb le relance", async () => {
+    let current = view({ withoutHuman: [usageLimited] });
+    const slot = render(() => current, "en-cours");
+
+    expect((await slot.findByRole("listitem")).textContent).toBe(`rocca-ventura#12En repriseLe boss de l'enjeu${expected}Change specGitHub ↗`);
+
+    current = view({ withoutHuman: [{ ...usageLimited, usageLimitRetryAt: null }] });
+    await act(() => slot.behavior.emitRealtime(DASHBOARD_CHANGED, {}));
+    await waitFor(() => expect(slot.queryByText(expected)).toBeNull());
+  });
+
+  it("donne aussi le jour quand ce n'est pas aujourd'hui", async () => {
+    const tomorrow = workstream({ usageLimitRetryAt: new Date(2027, 0, 2, 2, 5).getTime() });
+
+    await render(() => view({ awaitingHuman: [tomorrow] })).findByText("Limite d'usage atteinte · bb relance le 2 janvier à 02 h 05");
+  });
+
+  it("se lit dans le Backlog, sur un chantier et sur le tri d'un projet", async () => {
+    setWidth("desktop");
+    const triage: ProjectTriage = { projectId: "proj_1", projectName: "rocca-ventura", tickets: [], working: true, usageLimitRetryAt, whoActs: "agent", action: null };
+    const slot = render(() => view({ backlog: [{ name: "À trier", workstreams: [], projectTriages: [triage] }, { name: "À cadrer", workstreams: [usageLimited] }] }), "backlog");
+
+    for (const row of await slot.findAllByRole("listitem")) expect(row.textContent).toContain(expected);
+  });
+
+  it("se lit sur la carte d'un thread sans chantier", async () => {
+    const thread: ThreadWithoutWorkstream = { threadId: "thr_7", projectName: "rocca-ventura", title: "Une idée", whoActs: "agent", detail: null, usageLimitRetryAt, stepName: "En cadrage", action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_7", place: "conversation" } } };
+    const slot = render(() => view({ withoutHuman: [thread] }), "en-cours");
+
+    expect((await slot.findByRole("listitem")).textContent).toBe(`rocca-venturaEn cadrageUne idée${expected}Ouvrir le thread`);
+  });
+
+  it("se lit sur la page du chantier, sur sa carte et à la ligne du thread", async () => {
+    const thread = { id: "thr_1", title: "Reprise", state: "working" as const, usageLimitRetryAt, lastActiveAt: 1, place: "conversation" as const };
+    const page: WorkstreamPage = { workstream: usageLimited, kindName: "Change spec", tickets: [], closedSubTicketsPending: false, closedSubTicketsFailure: null, lastAgentMessage: null, threads: [thread], links: [] };
+    const slot = render(() => view(), "proj_1/12", undefined, undefined, () => ({ kind: "read", page }));
+
+    expect((await slot.findByRole("region", { name: "Le boss de l'enjeu" })).textContent).toContain(expected);
+    expect(within(slot.getByRole("region", { name: "Threads" })).getByRole("listitem").textContent).toBe(`Reprise${expected}Ouvrir`);
+  });
+});
+
 describe("lancer une étape", () => {
   const request = { projectId: "proj_1", workstreamId: "proj_1/12", step: "framing" as const };
   const toFrame = () => view({ awaitingHuman: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request, inactive: false } } })] });
@@ -492,9 +543,9 @@ describe("la page d'un chantier", () => {
         workstream: workstream({ stepName: "En développement", detail: "Le thread s'est arrêté", action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } } }),
         tickets: [ticket(401, "awaitingAnswer", "il manque ta réponse"), ticket(400, "inPullRequest", "dans la pull request"), ticket(402, "open", "après #400"), ticket(403), ticket(404, "closed", "fermé")],
         threads: [
-          { id: "thr_1", title: "Développement", state: "stopped", lastActiveAt: now - 2 * 3_600_000, place: "conversation" },
-          { id: "thr_2", title: "Revue", state: "awaitingHuman", lastActiveAt: now - 20 * 60_000, place: "guidedReview" },
-          { id: "thr_3", title: "Grilling", state: "archived", lastActiveAt: 1, place: "conversation" },
+          { id: "thr_1", title: "Développement", state: "stopped", usageLimitRetryAt: null, lastActiveAt: now - 2 * 3_600_000, place: "conversation" },
+          { id: "thr_2", title: "Revue", state: "awaitingHuman", usageLimitRetryAt: null, lastActiveAt: now - 20 * 60_000, place: "guidedReview" },
+          { id: "thr_3", title: "Grilling", state: "archived", usageLimitRetryAt: null, lastActiveAt: 1, place: "conversation" },
         ],
       }),
     );

@@ -1,4 +1,4 @@
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeQueueEntry, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "../server";
 import { DASHBOARD_CHANGED } from "./channel";
@@ -43,6 +43,8 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
   /** Ce qu'a reçu `threads.spawn`, qu'un test peut faire échouer ou retarder par `spawning`. */
   const spawned: object[] = [];
   const spawning = { before: async () => {} };
+  /** Les messages que bb garde en attente, tous threads confondus. */
+  const queue: ReturnType<typeof makeQueueEntry>[] = [];
   const { bb, harness } = createFakePluginHost({
     experimental_callHostRpc: ({ method, input, hostId }) => {
       if (method === "readRemote") {
@@ -63,6 +65,7 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
       projects: { list: async () => projects as never },
       threads: {
         list: async () => threads as never,
+        queue: { list: async () => [...queue] },
         spawn: async (args) => {
           await spawning.before();
           spawned.push(args);
@@ -113,7 +116,7 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
     threads[index] = { ...threads[index]!, ...facts };
     await harness.emitThreadEvent(event, { thread: threads[index], sequence: 1, lastAssistantText: null, error: null } as never);
   };
-  return { harness, stateFiles, remotes, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
+  return { harness, queue, stateFiles, remotes, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
 }
 const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
 const titles = (view: DashboardView) => everyWorkstream(view).map(({ title }) => title);
@@ -421,6 +424,68 @@ describe("les threads", () => {
 
     expect(signals()).toBe(before + 1);
     expect(stepNames(await getDashboard())).toEqual(["À trier"]);
+  });
+
+  describe("qui attendent une limite d'usage", () => {
+    type QueueEntry = ReturnType<typeof makeQueueEntry>;
+    /** La relance que bb met en attente quand une limite d'usage arrête un thread. */
+    const retry = (facts: Partial<QueueEntry> = {}) =>
+      makeQueueEntry({ threadId: "t", payload: { kind: "retry", attempt: 1, reason: "Rate limited", retryOfTurnRequestId: "req" } as QueueEntry["payload"], sendAt: 9_000_000, state: "scheduled", waitingOn: { kind: "time" } as QueueEntry["waitingOn"], ...facts });
+    const implementing = async () => {
+      const loaded = await load([un], { un: () => read("Un") }, [thread("t", { status: "error" })], { t: [human("/implement 1")] });
+      await loaded.summarizeAll();
+      return loaded;
+    };
+    const waits = (view: DashboardView) => everyWorkstream(view).map(({ whoActs, usageLimitRetryAt }) => [whoActs, usageLimitRetryAt]);
+
+    it("le disent dès que bb programme leur relance, avec son heure, jusqu'à ce qu'il les relance", async () => {
+      const { harness, queue, getDashboard, settled, signals, change } = await implementing();
+      expect(waits(await settled())).toEqual([["human", null]]);
+      const before = signals();
+
+      queue.push(retry());
+      await harness.emitThreadEvent("message.queued", { entry: queue[0]! });
+      expect(signals()).toBe(before + 1);
+      expect(waits(await getDashboard())).toEqual([["agent", 9_000_000]]);
+
+      queue.pop();
+      await harness.emitThreadEvent("message.dispatched", { entry: retry() });
+      expect(signals()).toBe(before + 2);
+      await change("thread.active", "t", { status: "active" });
+      expect(waits(await getDashboard())).toEqual([["agent", null]]);
+    });
+
+    it("comptent encore comme au travail, sans heure, quand la limite est levée mais que bb retient leur relance faute de place", async () => {
+      const { queue, settled } = await implementing();
+      queue.push(retry({ sendAt: null, state: "waiting", waitingOn: { kind: "plugin" } as QueueEntry["waitingOn"] }));
+
+      expect(waits(await settled())).toEqual([["agent", null]]);
+    });
+
+    it("ne l'attendent plus quand l'humain annule la relance", async () => {
+      const { harness, queue, getDashboard, settled, signals } = await implementing();
+      queue.push(retry());
+      expect(waits(await settled())).toEqual([["agent", 9_000_000]]);
+      const before = signals();
+
+      queue.pop();
+      await harness.emitThreadEvent("message.cancelled", { entry: retry() });
+
+      expect(signals()).toBe(before + 1);
+      expect(waits(await getDashboard())).toEqual([["human", null]]);
+    });
+
+    it.each<[string, Partial<QueueEntry>]>([
+      ["un message que l'humain a programmé", { payload: { kind: "inline" } as QueueEntry["payload"] }],
+      ["une relance après une panne du fournisseur", { payload: { kind: "retry", attempt: 1, reason: "Provider overloaded", retryOfTurnRequestId: "req" } as QueueEntry["payload"] }],
+      ["une relance doublée par un message plus récent", { waitingOn: { kind: "superseded" } as QueueEntry["waitingOn"] }],
+      ["une relance que bb a renoncé à envoyer", { state: "failed_exhausted" }],
+    ])("ne comptent pas %s", async (_, facts) => {
+      const { queue, settled } = await implementing();
+      queue.push(retry(facts));
+
+      expect(waits(await settled())).toEqual([["human", null]]);
+    });
   });
 
   describe("qui attendent l'humain", () => {

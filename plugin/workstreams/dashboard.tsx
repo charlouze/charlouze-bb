@@ -8,7 +8,7 @@ import { counted } from "@/lib/counted";
 import { useNarrowWindow } from "@/lib/narrow-window";
 import { cn } from "@/lib/utils";
 import { Backlog } from "./backlog";
-import { ActionButton, CARD, Empty, GroupTitle, Notice, WHO_ACTS, WorkstreamOpening, WorkstreamSummary, WorkstreamTitle } from "./card";
+import { ActionButton, CARD, Empty, GroupTitle, Notice, UsageLimit, WHO_ACTS, WorkstreamOpening, WorkstreamSummary, WorkstreamTitle } from "./card";
 import { PROJECT_FAILURES } from "./failures";
 import { DASHBOARD_PATH, HeaderButtons, HeaderButtonsSlot, HeaderTitle, useDashboardAddress, useOpenPage, type DashboardAddress } from "./navigation";
 import type { DashboardCard, DashboardView, KanbanColumn, ThreadWithoutWorkstream, Workstream } from "./reader";
@@ -143,7 +143,7 @@ const keyOf = (card: DashboardCard) => ("threadId" in card ? card.threadId : car
 const HomeCard = ({ card, tag }: { card: DashboardCard; tag: string }) => ("threadId" in card ? <ThreadWithoutWorkstreamCard thread={card} tag={tag} /> : <WorkstreamCard workstream={card} tag={tag} />);
 
 /** Un thread sans chantier : sans page à ouvrir ni rien sur GitHub, il n'a que son action. */
-const ThreadWithoutWorkstreamCard = ({ thread: { projectName, title, whoActs, detail, action }, tag }: { thread: ThreadWithoutWorkstream; tag: string }) => (
+const ThreadWithoutWorkstreamCard = ({ thread: { projectName, title, whoActs, detail, usageLimitRetryAt, action }, tag }: { thread: ThreadWithoutWorkstream; tag: string }) => (
   <li className={cn(CARD, "flex flex-col items-start gap-1.5 px-3 py-2.5")}>
     <div className="flex w-full items-center justify-between gap-2">
       <Tag tone="neutral" className="min-w-0 truncate">
@@ -154,6 +154,7 @@ const ThreadWithoutWorkstreamCard = ({ thread: { projectName, title, whoActs, de
       </span>
     </div>
     <h3 className="font-medium wrap-anywhere">{title}</h3>
+    <UsageLimit retryAt={usageLimitRetryAt} />
     {detail !== null && <p className="text-muted-foreground">{detail}</p>}
     <div className="mt-auto">
       <ActionButton action={action} reference={title} variant={whoActs === "human" ? "default" : "outline"} />

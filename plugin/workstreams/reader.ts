@@ -38,6 +38,8 @@ export interface Workstream {
   whoActs: WhoActs;
   /** Pourquoi c'est à l'humain, ou pourquoi il est en attente, puis le genre de son ticket principal et le nombre de ses sous-tickets. */
   detail: string | null;
+  /** L'heure où bb relancera celui de ses threads qui attend une limite d'usage, la plus proche s'il y en a plusieurs ; `null` si aucun n'attend. */
+  usageLimitRetryAt: number | null;
   /** `null` quand son étape ne se lance pas d'ici ; un lancement que retient un autre développement reste, inactif. */
   action: Action | null;
   /** De quoi relancer, à côté de l'action, l'étape dont le thread s'est arrêté ; `null` si elle ne se relance pas. */
@@ -51,7 +53,7 @@ export interface Workstream {
   awaitingAnswer: TicketLink[];
 }
 /** Un thread qui a reçu une commande d'étape mais n'a pas de chantier, tant qu'il travaille ou attend l'humain. */
-export interface ThreadWithoutWorkstream extends Pick<Workstream, "projectName" | "title" | "whoActs" | "detail" | "stepName"> {
+export interface ThreadWithoutWorkstream extends Pick<Workstream, "projectName" | "title" | "whoActs" | "detail" | "usageLimitRetryAt" | "stepName"> {
   threadId: string;
   /** Ouvre le thread, là où il attend l'humain. */
   action: Action;
@@ -74,6 +76,8 @@ export interface ProjectTriage {
   tickets: TicketLink[];
   /** Si un thread trie le projet. */
   working: boolean;
+  /** L'heure où bb relancera ce thread, s'il attend une limite d'usage. */
+  usageLimitRetryAt: number | null;
   whoActs: WhoActs;
   /** Ouvre le thread qui trie le projet, ou lance le tri ; `null` quand le dashboard ne le peut pas. */
   action: Action | null;
@@ -109,6 +113,8 @@ export interface PageThread {
   id: string;
   title: string;
   state: "awaitingHuman" | "working" | "stopped" | "archived";
+  /** L'heure où bb le relancera, s'il attend une limite d'usage. */
+  usageLimitRetryAt: number | null;
   lastActiveAt: number;
   /** Où l'ouvrir. */
   place: ArrivalPlace;
@@ -318,8 +324,11 @@ const toThreadWithoutWorkstream = ({ step, underway, lastMovedAt, ...thread }: P
 const toCard = (placed: PlacedCard): DashboardCard => ("threadId" in placed ? toThreadWithoutWorkstream(placed) : toWorkstream(placed));
 /** L'humain, puis l'agent, puis l'attente ; à égalité, celui qui n'a pas bougé depuis le plus longtemps. */
 const byTurn = (a: PlacedCard, b: PlacedCard) => TURNS.indexOf(a.whoActs) - TURNS.indexOf(b.whoActs) || a.lastMovedAt - b.lastMovedAt;
-/** Le détail d'une carte dans une colonne : il dit aussi son étape quand le nom de la colonne ne la dit pas, ou quand il n'y a rien d'autre à dire. */
-const columnDetail = ({ step, stepName, detail }: PlacedCard, columnStep: Step) => (detail === null ? stepName : step === columnStep ? detail : `${stepName} · ${detail}`);
+/** Le détail d'une carte dans une colonne : il dit aussi son étape quand le nom de la colonne ne la dit pas, ou quand il n'y a rien d'autre à dire, pas même une limite d'usage. */
+function columnDetail({ step, stepName, detail, usageLimitRetryAt }: PlacedCard, columnStep: Step): string | null {
+  if (detail === null) return step === columnStep && usageLimitRetryAt !== null ? null : stepName;
+  return step === columnStep ? detail : `${stepName} · ${detail}`;
+}
 
 const findWorkstream = (project: DashboardProject, topThreads: TopThread[], number: number) => readWorkstreams(project, topThreads).find(({ contents }) => contents.numbers.includes(number));
 
@@ -341,10 +350,10 @@ function kindName(mainTickets: Ticket[]): string {
 }
 
 function toPageThread(thread: TopThread): PageThread {
-  const { id, title, archived, working, lastActiveAt } = thread;
+  const { id, title, archived, working, usageLimitRetryAt, lastActiveAt } = thread;
   const expectation = archived ? null : expectationOf(thread);
   const state = archived ? "archived" : expectation !== null ? "awaitingHuman" : working ? "working" : "stopped";
-  return { id, title, state, lastActiveAt, place: expectation?.place ?? "conversation" };
+  return { id, title, state, usageLimitRetryAt, lastActiveAt, place: expectation?.place ?? "conversation" };
 }
 
 function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): PlacedWorkstream[] {
@@ -396,6 +405,7 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
       title: subject.title,
       whoActs: whoActsOn(threads, attending, awaiting !== undefined, blockedBy.length > 0 || (attending === null && otherWork !== null)),
       detail: joinDetails(reason, mainTickets.length === 1 ? kindDetail(mainTicket!) : null),
+      usageLimitRetryAt: earliestRetryAt(threads),
       action:
         actionOf(step, attending, pullRequest, [...mainTickets, ...subTickets].find(awaitsAnswer)) ??
         (subTicketsClosed ? { label: "Voir le ticket", target: { kind: "github", url: mainTicket!.url } } : launchAction),
@@ -439,6 +449,7 @@ function readThreadsWithoutWorkstream(projects: DashboardProject[], topThreads: 
       title: thread.title,
       whoActs: whoActsOn([thread], thread, false, false),
       detail: expectation?.reason ?? null,
+      usageLimitRetryAt: thread.usageLimitRetryAt,
       action: openingOf(thread),
       stepName: withThread,
       step: command.step,
@@ -455,12 +466,13 @@ function readProjectTriages(projects: DashboardProject[], topThreads: TopThread[
     .filter(({ lastReading }) => lastReading !== null)
     .map((project) => {
       const ofProject = ({ projectId }: PlacedWorkstream) => projectId === project.id;
-      const { working, whoActs, action } = readProjectTriage(project, topThreads, workstreams.filter(ofProject));
+      const { working, usageLimitRetryAt, whoActs, action } = readProjectTriage(project, topThreads, workstreams.filter(ofProject));
       return {
         projectId: project.id,
         projectName: project.name,
         tickets: toTriage.filter(ofProject).map(({ reference, url }) => ({ reference, url })),
         working,
+        usageLimitRetryAt,
         whoActs,
         action,
       };
@@ -474,14 +486,20 @@ function readProjectTriage(
   project: DashboardProject,
   topThreads: TopThread[],
   workstreams: PlacedWorkstream[],
-): Pick<ProjectTriage, "working" | "whoActs" | "action"> & Pick<LaunchDecision, "launchPermission"> {
+): Pick<ProjectTriage, "working" | "usageLimitRetryAt" | "whoActs" | "action"> & Pick<LaunchDecision, "launchPermission"> {
   const thread = leadingThread(topThreads.filter((thread) => thread.working && triagesProject(project, thread)));
   if (thread !== null)
-    return { working: true, whoActs: whoActsOn([thread], thread, false, false), action: openingOf(thread), launchPermission: { kind: "refused", reason: "un tri travaille déjà sur ce projet" } };
+    return {
+      working: true,
+      usageLimitRetryAt: thread.usageLimitRetryAt,
+      whoActs: whoActsOn([thread], thread, false, false),
+      action: openingOf(thread),
+      launchPermission: { kind: "refused", reason: "un tri travaille déjà sur ce projet" },
+    };
   const count = workstreams.filter(({ step }) => step === "triage").length;
   const launch = count === 0 ? { refusal: "il n'y a plus de ticket à trier" } : { label: count === 1 ? "Trier" : `Trier les ${count}`, command: LAUNCHED_COMMANDS.triage };
   const { launchAction, launchPermission } = decideLaunch(project, launch, { request: { projectId: project.id, step: "triage" }, subject: project.name, otherWork: null });
-  return { working: false, whoActs: "human", action: launchAction, launchPermission };
+  return { working: false, usageLimitRetryAt: null, whoActs: "human", action: launchAction, launchPermission };
 }
 
 /** De quoi trouver le thread de premier niveau d'un thread, lui-même compris. */
@@ -493,7 +511,7 @@ function topThreadFinder(threads: DashboardThread[]) {
   };
 }
 
-/** Un thread de premier niveau, qui travaille si lui ou l'un de ses enfants travaille. Son `hasPendingInteraction`, lui, ne dit rien de ses enfants : lire `askingThreadId`. */
+/** Un thread de premier niveau, qui travaille si lui ou l'un de ses enfants travaille ou attend une limite d'usage. Son `usageLimitRetryAt` est l'heure la plus proche, et `null` tant que l'un d'eux travaille vraiment. Son `hasPendingInteraction`, lui, ne dit rien de ses enfants : lire `askingThreadId`. */
 interface TopThread extends DashboardThread {
   /** Celui qui pose une question à l'humain, lui-même ou l'un de ses enfants, ou `null`. */
   askingThreadId: string | null;
@@ -502,14 +520,27 @@ interface TopThread extends DashboardThread {
 function readTopThreads(threads: DashboardThread[], projects: DashboardProject[]): TopThread[] {
   const topThreadOf = topThreadFinder(threads);
   const working = new Set(threads.filter((thread) => thread.working).map(topThreadOf));
+  const retryAtOf = (topThread: DashboardThread) => (working.has(topThread) ? null : earliestRetryAt(threads.filter((thread) => topThreadOf(thread) === topThread)));
   const asking = threads.filter((thread) => thread.hasPendingInteraction);
   const askingIn = (topThread: DashboardThread) => (topThread.hasPendingInteraction ? topThread : asking.find((thread) => topThreadOf(thread) === topThread));
-  return threads.filter((thread) => topThreadOf(thread) === thread).map((thread) => ({
-    ...thread,
-    working: working.has(thread) && !thread.archived,
-    askingThreadId: askingIn(thread)?.id ?? null,
-    sittingExpectation: thread.sittingExpectation && reviewsClosedPullRequest(thread, projects) ? { ...thread.sittingExpectation, guidedReview: null } : thread.sittingExpectation,
-  }));
+  return threads
+    .filter((thread) => topThreadOf(thread) === thread)
+    .map((thread) => {
+      const usageLimitRetryAt = thread.archived ? null : retryAtOf(thread);
+      return {
+        ...thread,
+        usageLimitRetryAt,
+        working: (working.has(thread) && !thread.archived) || usageLimitRetryAt !== null,
+        askingThreadId: askingIn(thread)?.id ?? null,
+        sittingExpectation: thread.sittingExpectation && reviewsClosedPullRequest(thread, projects) ? { ...thread.sittingExpectation, guidedReview: null } : thread.sittingExpectation,
+      };
+    });
+}
+
+/** La première des heures où bb relancera ceux de ces threads qui attendent une limite d'usage, ou `null`. */
+function earliestRetryAt(threads: DashboardThread[]): number | null {
+  const times = threads.flatMap(({ usageLimitRetryAt }) => usageLimitRetryAt ?? []);
+  return times.length === 0 ? null : Math.min(...times);
 }
 
 /** Si la pull request de la dernière revue guidée de ce thread, celle que cite sa commande ou à défaut qu'il a créée, est fermée ; faux tant qu'on ne le sait pas. */

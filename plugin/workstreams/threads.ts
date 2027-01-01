@@ -25,6 +25,7 @@ export interface TimelineRow {
 const ALL_THREADS = { limit: Number.MAX_SAFE_INTEGER };
 
 type BbThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
+type QueuedMessage = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["queue"]["list"]>>[number];
 
 export interface FollowedThreads {
   /** Les threads de bb, sans en relire aucun. */
@@ -119,6 +120,11 @@ export function followThreads(
       onChange();
     });
   }
+  for (const event of ["message.queued", "message.dispatched", "message.cancelled"] as const) {
+    bb.events.on(event, ({ entry }) => {
+      if (isUsageLimitRetry(entry)) onChange();
+    });
+  }
   bb.events.on("thread.deleted", ({ thread }) => {
     known.delete(thread.id);
     launched.delete(thread.id);
@@ -127,7 +133,8 @@ export function followThreads(
 
   return {
     list: async () => {
-      const threads = await bb.sdk.threads.list(ALL_THREADS);
+      const [threads, queuedMessages] = await Promise.all([bb.sdk.threads.list(ALL_THREADS), bb.sdk.threads.queue.list()]);
+      const usageLimitRetries = new Map(queuedMessages.filter((entry) => isUsageLimitRetry(entry) && bbWillSend(entry)).map(({ threadId, sendAt }) => [threadId, sendAt]));
       asking = new Set(threads.filter(({ hasPendingInteraction }) => hasPendingInteraction).map(({ id }) => id));
       return threads.map(({ id, title, titleFallback, projectId, parentThreadId, archivedAt, status, hasPendingInteraction, latestAttentionAt }) => ({
         id,
@@ -135,8 +142,10 @@ export function followThreads(
         projectId,
         parentId: parentThreadId,
         archived: archivedAt !== null,
-        working: isWorking(status),
+        // Une relance sans heure : la limite est levée, mais bb la retient, faute de place par exemple. Elle partira seule.
+        working: isWorking(status) || usageLimitRetries.get(id) === null,
         hasPendingInteraction: hasPendingInteraction,
+        usageLimitRetryAt: usageLimitRetries.get(id) ?? null,
         lastActiveAt: latestAttentionAt,
         summary: null,
         sittingExpectation: null,
@@ -162,6 +171,11 @@ export function followThreads(
 
 /** En attente d'une place dans bb, un thread partira seul : il compte comme un thread qui travaille. */
 const isWorking = (status: ThreadStatus) => status === "pending" || AGENT_WORKING.includes(status);
+
+/** Si ce message en attente est la relance d'un thread arrêté par une limite d'usage. bb ne le dit que par cette raison, qu'écrit son plugin provider-retry. */
+const isUsageLimitRetry = ({ payload }: QueuedMessage) => payload.kind === "retry" && payload.reason === "Rate limited";
+/** Si bb enverra seul ce message : ni doublé par un message plus récent, ni abandonné après trop d'échecs. */
+const bbWillSend = ({ state, waitingOn }: QueuedMessage) => state !== "failed_exhausted" && waitingOn?.kind !== "superseded";
 
 /** Les messages de l'humain et de l'agent, et les commandes shell de l'agent, dans l'ordre du thread. D'un sous-agent, seules comptent les commandes. */
 function toEntries(rows: TimelineRow[]): ThreadEntry[] {

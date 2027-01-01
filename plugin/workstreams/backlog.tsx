@@ -5,7 +5,7 @@ import { experimental_Icon as Icon } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { counted } from "@/lib/counted";
-import { ActionButton, Empty, FoldButton, GithubButton, Counted, HoldingTickets, RowFrame, TicketLinks, WHO_ACTS, WorkstreamTitle } from "./card";
+import { ActionButton, Empty, FoldButton, GithubButton, Counted, HoldingTickets, RowFrame, TicketLinks, UsageLimit, WHO_ACTS, WorkstreamTitle } from "./card";
 import { HeaderButtons, type ReadAddress } from "./navigation";
 import type { DashboardView, ProjectTriage, Workstream } from "./reader";
 
@@ -94,7 +94,7 @@ function BacklogSection({ name, count, foldable, initiallyOpen, children }: { na
 }
 
 function BacklogRow({ workstream }: { workstream: Workstream }) {
-  const { id, projectName, reference, title, detail, action, url } = workstream;
+  const { id, projectName, reference, title, detail, usageLimitRetryAt, action, url } = workstream;
   const outside = action?.target.kind === "github" ? " ↗" : "";
   return (
     <RowFrame
@@ -103,13 +103,14 @@ function BacklogRow({ workstream }: { workstream: Workstream }) {
       button={action === null ? <GithubButton url={url} reference={reference} variant="outline" /> : <ActionButton action={{ ...action, label: `${action.label}${outside}` }} reference={reference} variant="outline" />}
     >
       <p className="text-muted-foreground">{detail === null ? reference : `${reference} · ${detail}`}</p>
+      <UsageLimit retryAt={usageLimitRetryAt} />
       <HoldingTickets workstream={workstream} />
     </RowFrame>
   );
 }
 
 /** Les tickets à trier d'un projet, et l'action qui les trie tous ou mène au thread qui les trie. */
-function ProjectTriageRow({ triage: { projectName, tickets, working, whoActs, action }, narrow }: { triage: ProjectTriage; narrow: boolean }) {
+function ProjectTriageRow({ triage: { projectName, tickets, working, usageLimitRetryAt, whoActs, action }, narrow }: { triage: ProjectTriage; narrow: boolean }) {
   const count = counted(tickets.length, "ticket", "tickets");
   return (
     <RowFrame
@@ -122,6 +123,7 @@ function ProjectTriageRow({ triage: { projectName, tickets, working, whoActs, ac
       title={tickets.length === 0 ? "Plus aucun ticket à trier" : narrow ? `${count} à trier` : count}
       button={action !== null && <ActionButton action={action} reference={projectName} variant="outline" />}
     >
+      <UsageLimit retryAt={usageLimitRetryAt} />
       {tickets.length > 0 && (
         <p className="text-muted-foreground">
           <TicketLinks tickets={tickets} />

@@ -62,6 +62,7 @@ const thread = (entries: ThreadEntry[], facts: Partial<DashboardThread> = {}): D
   archived: false,
   working: false,
   hasPendingInteraction: false,
+  usageLimitRetryAt: null,
   lastActiveAt: 1,
   summary: summarizeThread(entries, { working: facts.working ?? false }),
   sittingExpectation: null,
@@ -555,6 +556,45 @@ describe("qui doit agir, et l'action", () => {
   });
 });
 
+describe("un thread qui attend une limite d'usage", () => {
+  const both = project([ticket(1), ticket(2)]);
+  const usageLimited = (facts: Partial<DashboardThread> = {}) => thread([human("/implement 1")], { usageLimitRetryAt: 5000, ...facts });
+  const shown = (...threads: DashboardThread[]) => Object.fromEntries(everyWorkstream(readDashboard([both], threads)).map((workstream) => [workstream.reference, workstream]));
+  const request = (number: number) => ({ projectId: "proj_1", workstreamId: `proj_1/${number}`, step: "development" as const });
+
+  it("compte comme un thread qui travaille : il garde l'étape, ne se relance pas et occupe la place de développement", () => {
+    const { "#1": own, "#2": other } = shown(usageLimited());
+
+    expect(own).toMatchObject({ stepName: "En développement", whoActs: "agent", detail: null, action: { label: "Ouvrir le thread" }, relaunch: null, usageLimitRetryAt: 5000 });
+    expect(readLaunch(both, [usageLimited()], request(1))).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
+    expect(other).toMatchObject({ whoActs: "waiting", detail: "Développement de #1 en cours sur le projet", usageLimitRetryAt: null });
+    expect(readLaunch(both, [usageLimited()], request(2))).toEqual({ kind: "refused", reason: "développement de #1 en cours sur le projet" });
+  });
+
+  it("donne l'heure de son enfant qui attend, la plus proche s'il y en a plusieurs, mais aucune tant que l'un d'eux travaille ou qu'il est archivé", () => {
+    const parent = (facts: Partial<DashboardThread> = {}) => usageLimited({ usageLimitRetryAt: null, ...facts });
+    const child = (id: string, usageLimitRetryAt: number | null, working = false) => thread([], { id, parentId: "thr_1", usageLimitRetryAt, working });
+    const retryAt = (...threads: DashboardThread[]) => shown(...threads)["#1"]!.usageLimitRetryAt;
+
+    expect(retryAt(parent(), child("a", 9000), child("b", 7000))).toBe(7000);
+    expect(retryAt(parent(), child("a", 9000), child("b", null, true))).toBeNull();
+    expect(retryAt(usageLimited({ working: true }))).toBeNull();
+    expect(retryAt(usageLimited({ archived: true }))).toBeNull();
+  });
+
+  it("le dit à la place de l'étape dans la colonne de cette étape", () => {
+    const details = (...threads: DashboardThread[]) => readDashboard([both], threads).kanban.flatMap(({ cards }) => cards.map(({ detail }) => detail));
+
+    expect(details(usageLimited())).toEqual([null]);
+    expect(details(usageLimited({ usageLimitRetryAt: null, working: true }))).toEqual(["En développement"]);
+  });
+
+  it("donne aussi son heure sur la page du chantier, et au tri du projet", () => {
+    expect(readWorkstreamPage(both, [usageLimited()], 1, { tickets: [], failure: null })).toMatchObject({ page: { workstream: { usageLimitRetryAt: 5000 }, threads: [{ state: "working", usageLimitRetryAt: 5000 }] } });
+    expect(readDashboard([both], [thread([human("/triage")], { usageLimitRetryAt: 5000 })]).backlog[0]!.projectTriages).toMatchObject([{ working: true, usageLimitRetryAt: 5000 }]);
+  });
+});
+
 describe("le lancement d'une étape", () => {
   const request = (step: Step, number = 1) => ({ projectId: "proj_1", workstreamId: `proj_1/${number}`, step });
   const actions = (project: DashboardProject) => workstreams(project).map(({ action }) => action);
@@ -719,6 +759,7 @@ describe("le tri d'un projet", () => {
         projectName: "autre",
         tickets: [{ reference: "#7", url: "https://github.com/moi/projet/issues/7" }],
         working: false,
+        usageLimitRetryAt: null,
         whoActs: "human",
         action: { label: "Trier", target: { kind: "launch", request: { ...request, projectId: "proj_2" }, inactive: false } },
       },
@@ -730,6 +771,7 @@ describe("le tri d'un projet", () => {
           { reference: "#2", url: "https://github.com/moi/projet/issues/2" },
         ],
         working: false,
+        usageLimitRetryAt: null,
         whoActs: "human",
         action: launch("Trier les 2"),
       },
@@ -922,8 +964,12 @@ describe("un thread sans chantier", () => {
     const view = readDashboard([project([])], [framing(working)]);
 
     expect(view.awaitingHuman).toEqual([]);
-    expect(view.withoutHuman).toEqual([{ threadId: "thr_1", projectName: "projet", title: "Une idée", whoActs: "agent", detail: null, action: toConversation("Ouvrir le thread"), stepName: "En cadrage" }]);
+    expect(view.withoutHuman).toEqual([{ threadId: "thr_1", projectName: "projet", title: "Une idée", whoActs: "agent", detail: null, usageLimitRetryAt: null, action: toConversation("Ouvrir le thread"), stepName: "En cadrage" }]);
     expect(columnsOf(view)).toEqual(["Cadrage"]);
+  });
+
+  it("se montre aussi tant qu'il attend une limite d'usage, avec l'heure où bb le relancera", () => {
+    expect(readDashboard([project([])], [framing({ usageLimitRetryAt: 5000 })]).withoutHuman).toMatchObject([{ threadId: "thr_1", whoActs: "agent", usageLimitRetryAt: 5000 }]);
   });
 
   it("est à l'humain quand il attend sa réponse, et l'action l'y mène, même arrêté", () => {
