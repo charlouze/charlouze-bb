@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ArrivalPlace } from "../sitting";
 import type { ArchiveCheck, ClosedSubTickets, DashboardProject, DashboardThread, PullRequest, QueuedLaunch, Step, ThreadEntry, Ticket, TicketOrPullRequest } from "./model";
-import { closedNumbersToRead, mainTicketsWithSubTickets, readDashboard as readDashboardAt, readLaunch, readLaunchQueue, readWorkstreamPage, summarizeThread, threadsLeftByLaunch, threadsOfFinishedWorkstreams, threadsToArchive, type DashboardCard, type DashboardView, type Workstream } from "./reader";
+import { closedNumbersToRead, mainTicketsWithSubTickets, readDashboard as readDashboardAt, readLaunch, readLaunchQueue, readWorkstreamPage, threadsLeftByLaunch, threadsOfFinishedWorkstreams, threadsToArchive, type DashboardCard, type DashboardView, type Workstream } from "./reader";
+import { summarizeThread } from "./thread-reading";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   number,

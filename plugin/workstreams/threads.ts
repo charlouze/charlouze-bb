@@ -7,7 +7,8 @@ import { errorMessage } from "../lib/error-message";
 import { AGENT_WORKING, type ThreadStatus } from "../lib/thread-status";
 import type { SittingExpectation } from "../sitting";
 import type { ArchiveCandidate, ArchiveCheck, DashboardThread, ThreadEntry, ThreadSummary, WorktreeState } from "./model";
-import { summarizeThread, threadsToArchive } from "./reader";
+import { threadsToArchive } from "./reader";
+import { summarizeThread } from "./thread-reading";
 
 /** Une ligne du timeline de bb, réduite à ce qui sert au résumé. */
 export interface TimelineRow {
