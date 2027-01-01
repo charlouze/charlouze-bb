@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { MetadataPatch, ThreadMessage } from "../thread";
 import {
   composeExchange,
+  itemsOf,
   postedReviewPatch,
   pullRequestUrlToRead,
   readGuidedReview,
@@ -14,7 +15,6 @@ import {
   type GuidedReviewInput,
   type GuidedReviewView,
   type ReviewEvent,
-  type ReviewItem,
   type UnsentVerdict,
   type VerdictTextKind,
 } from "./reader";
@@ -29,7 +29,7 @@ const keys = (items: { key: string }[]) => items.map(({ key }) => key);
 const lists = (view: GuidedReviewView) => ({
   changeRequests: keys(view.proposedChangeRequests),
   oks: keys(view.proposedOks),
-  trivials: keys(view.trivialItems),
+  trivials: keys(view.otherTrivialItems),
   checks: keys(view.manualChecks),
 });
 
@@ -105,7 +105,7 @@ describe("une vraie revue", () => {
   });
 
   it("lit la raison et le fichier d'un trivial", () => {
-    expect(view.trivialItems[0]).toMatchObject({
+    expect(view.otherTrivialItems[0]).toMatchObject({
       title: "Test jamais rouge sur Grids et Run",
       tickets: [realTicket(214)],
       location: "skills/setup-charlouze-skills/scripts/classify-instructions.bats:1010-1022",
@@ -241,20 +241,50 @@ describe("en-tête", () => {
   ])("lit « %s » après le titre d'un élément entier, d'un trivial et d'une vérification manuelle", (rest, expected) => {
     const view = read(["agent", `- 🔎 **E1** - **Titre**${rest} ➡️ ok : rien.\n\n🔎 **E2** - **Titre**${rest}\n\n**Enjeu** : x\n\n➡️ ok\n\n---\n\n🔎 **V1** - **Titre**${rest}\n\n➡️ ok si x`]);
 
-    expect(view.trivialItems).toMatchObject([{ key: "E1", kind: "trivial", title: "Titre", reason: "rien.", ...expected }]);
+    expect(view.otherTrivialItems).toMatchObject([{ key: "E1", kind: "trivial", title: "Titre", reason: "rien.", ...expected }]);
     expect(view.proposedOks).toMatchObject([{ key: "E2", kind: "full", title: "Titre", ...expected }]);
     expect(view.manualChecks).toMatchObject([{ key: "V1", kind: "full", title: "Titre", ...expected }]);
+  });
+
+  it.each([
+    ["", null],
+    [" : réponse à ton commentaire", null],
+    [" : choix de conception", { adrs: [], validatedChoices: [] }],
+    [" : choix de conception, ADR 0001", { adrs: ["ADR 0001"], validatedChoices: [] }],
+    [" : choix de conception, ADR 0001, ADR 0007", { adrs: ["ADR 0001", "ADR 0007"], validatedChoices: [] }],
+    [" : choix de conception, C3, C12", { adrs: [], validatedChoices: ["C3", "C12"] }],
+    [` : choix de conception, ADR 0001, ADR 0007, C3 · ${link(14)} · \`src/a.ts:10-18\``, { adrs: ["ADR 0001", "ADR 0007"], validatedChoices: ["C3"] }],
+    [` : réponse à ton commentaire · choix de conception, C3 · ${link(14)}`, { adrs: [], validatedChoices: ["C3"] }],
+    [" : choix de conception, ADR 12, spec #142, D4, C3", { adrs: [], validatedChoices: ["C3"] }],
+    [" : choix de conception, la règle du dépôt", { adrs: [], validatedChoices: [] }],
+  ])("lit le choix de conception et ce qu'il applique dans « %s », sur un élément en entier comme sur un trivial", (rest, designChoice) => {
+    const view = read(["agent", `- 🔎 **E1** - **Titre**${rest} ➡️ ok : rien.\n\n🔎 **E2** - **Titre**${rest}\n\n**Enjeu** : x\n\n➡️ ok`]);
+    const expected = {
+      designChoice,
+      commentReply: rest.includes("réponse à ton commentaire"),
+      tickets: rest.includes(link(14)) ? [ticket(14)] : [],
+      location: rest.includes("src/a.ts") ? "src/a.ts:10-18" : null,
+    };
+
+    expect(itemIn(view, "E1")).toMatchObject({ kind: "trivial", ...expected });
+    expect(itemIn(view, "E2")).toMatchObject({ kind: "full", ...expected });
+  });
+
+  it("ne prend pas pour la mention un choix de conception que cite le titre ou la raison", () => {
+    const view = read(["agent", `- 🔎 **E1** - **Un choix de conception, C3** : ${link(12)} ➡️ ok : suit · choix de conception, C4.`]);
+
+    expect(view.otherTrivialItems).toMatchObject([{ key: "E1", designChoice: null }]);
   });
 
   it("ne compte pas parmi les tickets de l'élément celui que cite son titre, un de ses textes ou la raison d'un trivial", () => {
     const view = read(["agent", `- 🔎 **E1** - **Titre** : ${link(12)} ➡️ ok : suit ${link(99)}.\n\n🔎 **E2** - **Suit ${link(98)}** : ${link(12)}\n\n**Enjeu** : ${link(99)}\n\n➡️ ok`]);
 
-    expect(view.trivialItems[0]).toMatchObject({ tickets: [ticket(12)] });
+    expect(view.otherTrivialItems[0]).toMatchObject({ tickets: [ticket(12)] });
     expect(view.proposedOks[0]).toMatchObject({ tickets: [ticket(12)] });
   });
 
   it.each(["http://github.com/r/issues/14", "javascript:alert(1)"])("garde le numéro d'un ticket sans son lien « %s », qui n'est pas en https", (url) => {
-    expect(read(["agent", `- 🔎 **E1** - **Titre** : [#14](${url}) ➡️ ok : rien.`]).trivialItems[0]).toMatchObject({ tickets: [{ number: 14, url: null }] });
+    expect(read(["agent", `- 🔎 **E1** - **Titre** : [#14](${url}) ➡️ ok : rien.`]).otherTrivialItems[0]).toMatchObject({ tickets: [{ number: 14, url: null }] });
   });
 
   it("range une réponse à un commentaire dans le paquet de son verdict proposé", () => {
@@ -316,7 +346,7 @@ describe("verdicts du composer", () => {
   const sent = (text: string) => {
     const view = read(["agent", presented], ["human", text]);
     return Object.fromEntries(
-      [...view.proposedChangeRequests, ...view.proposedOks, ...view.manualChecks].flatMap(({ key, sentVerdict }) => (sentVerdict === null ? [] : [[key, sentVerdict.kind]])),
+      itemsOf(view).flatMap(({ key, sentVerdict }) => (sentVerdict === null ? [] : [[key, sentVerdict.kind]])),
     );
   };
 
@@ -352,7 +382,7 @@ describe("verdicts du composer", () => {
   it("met aussi en suspens un trivial, qui ne compte plus parmi eux", () => {
     const view = read(["agent", trivial("E1")], ["human", "E1 : en suspens"]);
 
-    expect(view.trivialItems).toMatchObject([{ key: "E1", onHold: true, judged: false }]);
+    expect(view.otherTrivialItems).toMatchObject([{ key: "E1", onHold: true, judged: false }]);
     expect(reviewLineIn(view)).toEqual({ verdictCount: 0, expectedCount: 0, trivialCount: 0, onHoldCount: 1 });
   });
 
@@ -383,12 +413,6 @@ const request = (text: string): UnsentVerdict => ({ kind: "changeRequest", text 
 const passed: UnsentVerdict = { kind: "passed" };
 const failed = (text: string): UnsentVerdict => ({ kind: "failed", text });
 const postponed = (text = ""): UnsentVerdict => ({ kind: "postponed", text });
-const itemsOf = (view: GuidedReviewView): ReviewItem[] => [
-  ...view.proposedChangeRequests,
-  ...view.proposedOks,
-  ...view.trivialItems,
-  ...view.manualChecks,
-];
 const itemIn = (view: GuidedReviewView, key: string) => itemsOf(view).find((item) => item.key === key)!;
 
 /** Un thread où l'humain juge : `messages` peut grandir, et chaque valeur répond au message que la vue du moment désigne. */
@@ -415,6 +439,122 @@ function reviewOf(...first: Parameters<typeof thread>) {
 
 const proposedRequest = (key: string, text = "« x »") => full(key, { verdict: `Demander : ${text}` });
 
+describe("paquets des choix de conception", () => {
+  const COVERED = "choix de conception, ADR 0001, C3";
+  const marked = (source: string, mention = "choix de conception") => source.replace("** : ", `** : ${mention} · `);
+  /** Les éléments de chaque paquet, puis les vérifications manuelles. */
+  const packets = (view: GuidedReviewView) => [
+    keys(view.fullDesignChoices),
+    keys(view.proposedChangeRequests),
+    keys(view.proposedOks),
+    keys(view.coveredDesignChoices),
+    keys(view.otherTrivialItems),
+    keys(view.manualChecks),
+  ];
+
+  it("range un choix de conception présenté en entier dans le premier, quel que soit son verdict proposé, même couvert ou en réponse à un commentaire", () => {
+    const view = read([
+      "agent",
+      separated(
+        full("E1"),
+        proposedRequest("E2"),
+        marked(full("E3")),
+        marked(proposedRequest("E4")),
+        marked(full("E5"), COVERED),
+        marked(full("E6"), "réponse à ton commentaire · choix de conception"),
+        full("V1"),
+      ),
+    ]);
+
+    expect(packets(view)).toEqual([["E3", "E4", "E5", "E6"], ["E2"], ["E1"], [], [], ["V1"]]);
+    expect(keys(itemsOf(view))).toEqual(["E3", "E4", "E5", "E6", "E2", "E1", "V1"]);
+  });
+
+  it("range un trivial parmi les couverts quand il nomme une ADR ou un choix validé, et parmi les autres triviaux sinon", () => {
+    const view = read([
+      "agent",
+      [
+        trivial("E1"),
+        marked(trivial("E2")),
+        marked(trivial("E3"), "choix de conception, ADR 0001"),
+        marked(trivial("E4"), "choix de conception, C3"),
+        marked(trivial("E5"), "choix de conception, la règle du dépôt"),
+      ].join("\n"),
+    ]);
+
+    expect(packets(view)).toEqual([[], [], [], ["E3", "E4"], ["E1", "E2", "E5"], []]);
+    expect(keys(itemsOf(view))).toEqual(["E3", "E4", "E1", "E2", "E5"]);
+  });
+
+  const openedAfterIn = (review: ReturnType<typeof reviewOf>) => (key: string) => itemIn(review.view(), key).judging!.openedByVerdict;
+
+  it("s'ouvre sur le premier choix de conception sans verdict, puis sur une demande proposée, puis sur une vérification manuelle", () => {
+    const review = reviewOf(["agent", separated(full("V1"), proposedRequest("E1"), full("E2"), marked(full("E3")), marked(proposedRequest("E4")))]);
+    const firstOpenedAfter = (verdicts: Record<string, UnsentVerdict>) => {
+      review.judge(verdicts);
+      return review.view().firstOpened;
+    };
+
+    expect(review.view().firstOpened).toBe("E3");
+    expect(firstOpenedAfter({ E3: adopted })).toBe("E4");
+    expect(firstOpenedAfter({ E4: ok })).toBe("E1");
+    expect(firstOpenedAfter({ E1: adopted })).toBe("V1");
+    expect(firstOpenedAfter({ V1: passed })).toBeNull();
+  });
+
+  it("ouvre après un verdict le choix de conception suivant, puis les demandes proposées, puis l'élément sauté, jamais une vérification", () => {
+    const review = reviewOf(["agent", separated(proposedRequest("E1"), full("E2"), marked(full("E3")), marked(proposedRequest("E4")), proposedRequest("E5"), full("V1"))]);
+    const openedAfter = openedAfterIn(review);
+
+    expect(["E3", "E4", "E1", "E5", "E2", "V1"].map(openedAfter)).toEqual(["E4", "E1", "E5", "E3", null, null]);
+    review.judge({ E4: ok, E1: adopted });
+    expect(["E3", "E5"].map(openedAfter)).toEqual(["E5", "E3"]);
+    review.judge({ E5: adopted });
+    expect(openedAfter("E3")).toBeNull();
+  });
+
+  it("s'adoptent paquet par paquet, sans les demandes proposées ni les verdicts déjà donnés, puis ouvrent le suivant qui reste", () => {
+    const review = reviewOf([
+      "agent",
+      separated(full("E1"), full("E2"), marked(full("E3")), marked(proposedRequest("E4")), marked(full("E5")), marked(full("E6")), marked(trivial("E7"), COVERED)),
+    ]);
+    review.judge({ E5: request("Renomme-le") });
+    const { adoptableOks } = review.view();
+    const openedByAdoption = (key: string) => itemIn(review.view(), key).judging!.openedByAdoption;
+
+    expect([keys(adoptableOks.fullDesignChoices), keys(adoptableOks.proposedOks)]).toEqual([["E3", "E6"], ["E1", "E2"]]);
+    expect(["E3", "E6", "E1"].map(openedByAdoption)).toEqual(["E4", "E4", null]);
+    review.judge({ E4: ok });
+    expect(openedByAdoption("E3")).toBeNull();
+  });
+
+  it("dit de chaque trivial si l'envoi l'accepte, et compte parmi eux tous les choix de conception, même sans rien de nommé", () => {
+    const trivials = [trivial("E1"), marked(trivial("E2")), marked(trivial("E3"), COVERED), marked(trivial("E4"), COVERED), marked(trivial("E5"), COVERED)];
+    const review = reviewOf(["agent", separated(trivials.join("\n"), marked(full("E6")))], ["human", "E4 : en suspens"], ["human", "Je rouvre E5"]);
+    const accepted = () => {
+      const { coveredDesignChoices, otherTrivialItems } = review.view();
+      return [coveredDesignChoices, otherTrivialItems].map((items) => keys(items.filter(({ acceptedBySending }) => acceptedBySending)));
+    };
+
+    expect(accepted()).toEqual([["E3"], ["E1", "E2"]]);
+    expect(review.view().sending).toMatchObject({ acceptedTrivialCount: 3, acceptedDesignChoiceCount: 2 });
+
+    review.say(["human", "E6 : oui"]);
+    expect(accepted()).toEqual([[], []]);
+    expect(review.view().sending).toMatchObject({ acceptedTrivialCount: 0, acceptedDesignChoiceCount: 0 });
+  });
+
+  it("rejoint le premier une fois rouvert puis présenté en entier, et bloque l'envoi d'ici là", () => {
+    const review = reviewOf(["agent", marked(trivial("E1"), COVERED)], ["human", "Je rouvre E1"]);
+    expect(packets(review.view())[3]).toEqual(["E1"]);
+    expect(review.view().sending).toMatchObject({ message: null, reopenedTrivialCount: 1 });
+
+    review.say(["agent", marked(full("E1"), COVERED)]);
+    expect(packets(review.view())).toEqual([["E1"], [], [], [], [], []]);
+    expect(review.view()).toMatchObject({ firstOpened: "E1", sending: { missingCount: 1, reopenedTrivialCount: 0 } });
+  });
+});
+
 describe("message des verdicts", () => {
   const presented = separated(proposedRequest("E1"), full("E2"), "🔎 **E3** illisible", proposedRequest("E4"), full("E5"));
 
@@ -433,7 +573,7 @@ describe("message des verdicts", () => {
     const review = reviewOf(["agent", separated(presented, full("E6"), full("E7"))], ["human", "E2 : oui"]);
     review.judge({ E5: request("Renomme-le") });
 
-    expect(keys(review.view().adoptableOks)).toEqual(["E6", "E7"]);
+    expect(keys(review.view().adoptableOks.proposedOks)).toEqual(["E6", "E7"]);
   });
 
   it.each<[string, UnsentVerdict]>([
@@ -549,7 +689,7 @@ describe("élément en suspens et envoi", () => {
   it("ne s'adopte pas avec les ok proposés", () => {
     const review = reviewOf(["agent", separated(full("E1"), full("E2"))], ["human", "E1 : en suspens"]);
 
-    expect(keys(review.view().adoptableOks)).toEqual(["E2"]);
+    expect(keys(review.view().adoptableOks.proposedOks)).toEqual(["E2"]);
   });
 
   it("n'est pas accepté par l'envoi quand il est trivial, et ne l'est plus une fois rouvert", () => {
@@ -580,7 +720,7 @@ describe("triviaux acceptés par l'envoi", () => {
     review.say(["human", "E3 : oui"]);
 
     expect(review.view().sending).toMatchObject({ message: null, acceptedTrivialCount: 0 });
-    expect(review.view().trivialItems.map(({ judged }) => judged)).toEqual([true, true]);
+    expect(review.view().otherTrivialItems.map(({ judged }) => judged)).toEqual([true, true]);
   });
 
   it("ont chacun leur ligne quand il n'y a qu'eux", () => {

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { AgentMessage } from "./agent-message";
 import { Excerpt } from "./excerpt";
-import type { Exchange, FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, Ticket, WrittenVerdict } from "./guided-review/reader";
+import type { Exchange, FullItem, GuidedReviewView, LabelledText, ProposedVerdict, ReviewItem, Ticket, TrivialItem, WrittenVerdict } from "./guided-review/reader";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { cn } from "@/lib/utils";
@@ -26,7 +26,6 @@ export function ReviewItems({
   reopenGesture?: (exchange: Exchange) => ReactNode;
   ref?: Ref<HTMLDivElement>;
 }) {
-  const [trivialsUnfolded, setTrivialsUnfolded] = useState(false);
   const allJudged = view.sending.missingCount === 0;
   const cards = (label: string, items: ReviewItem[]) => (
     <ul aria-label={label} className="flex flex-col gap-1.5">
@@ -52,59 +51,69 @@ export function ReviewItems({
         {cards(title, items)}
       </section>
     );
+  const foldedSection = (title: string, items: TrivialItem[]) =>
+    items.length > 0 && (
+      <FoldedSection title={title} items={items}>
+        {cards(title, items)}
+      </FoldedSection>
+    );
+  const adoptButton = (oks: ReviewItem[]) =>
+    oks.length > 0 &&
+    onAdoptOks !== undefined && (
+      <Button type="button" size="sm" variant="outline" disabled={adoptDisabled} onClick={() => onAdoptOks(oks)}>
+        {oks.length === 1 ? "Adopter l'ok" : `Adopter les ${oks.length} ok`}
+      </Button>
+    );
   /** Une fois tout jugé, une liste dont chaque verdict est `kind` en prend le nom. */
   const titleOf = (items: ReviewItem[], kind: WrittenVerdict["kind"], proposed: string, given: string) =>
     allJudged && items.every((item) => verdictOf(item)?.kind === kind) ? given : proposed;
   const { adoptableOks } = view;
   return (
     <div ref={ref} className="flex flex-col gap-1.5">
+      {section("Choix de conception", view.fullDesignChoices, adoptButton(adoptableOks.fullDesignChoices))}
       {section(titleOf(view.proposedChangeRequests, "changeRequest", "Demandes proposées", "Demandes"), view.proposedChangeRequests)}
-      {section(
-        titleOf(view.proposedOks, "ok", "Proposés ok", "ok"),
-        view.proposedOks,
-        adoptableOks.length > 0 && onAdoptOks !== undefined && (
-          <Button type="button" size="sm" variant="outline" disabled={adoptDisabled} onClick={() => onAdoptOks(adoptableOks)}>
-            {adoptableOks.length === 1 ? "Adopter l'ok" : `Adopter les ${adoptableOks.length} ok`}
-          </Button>
-        ),
-      )}
-      {view.trivialItems.length > 0 && (
-        <section className="flex flex-col gap-1.5">
-          <h3>
-            <button
-              type="button"
-              aria-expanded={trivialsUnfolded}
-              onClick={() => setTrivialsUnfolded(!trivialsUnfolded)}
-              className={cn(
-                SECTION_TITLE_CLASS,
-                "flex w-full cursor-pointer items-center rounded-sm pr-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-              )}
-            >
-              <span className="flex-1">
-                <SectionTitle
-                  title="Triviaux"
-                  count={view.trivialItems.length}
-                  detail={acceptedDetail(view)}
-                />
-              </span>
-              <span aria-hidden className={cn("text-muted-foreground", trivialsUnfolded && "rotate-90")}>
-                ›
-              </span>
-            </button>
-          </h3>
-          {trivialsUnfolded && cards("Triviaux", view.trivialItems)}
-        </section>
-      )}
+      {section(titleOf(view.proposedOks, "ok", "Proposés ok", "ok"), view.proposedOks, adoptButton(adoptableOks.proposedOks))}
+      {foldedSection("Choix de conception couverts", view.coveredDesignChoices)}
+      {foldedSection("Triviaux", view.otherTrivialItems)}
       {section("Vérifications manuelles", view.manualChecks)}
     </div>
   );
 }
 
-/** Combien de triviaux l'envoi accepte, quand ce n'est pas tous. */
-function acceptedDetail({ sending: { acceptedTrivialCount }, trivialItems }: GuidedReviewView): string | undefined {
-  if (acceptedTrivialCount === 0) return undefined;
-  const accepted = acceptedTrivialCount > 1 ? "acceptés à l'envoi" : "accepté à l'envoi";
-  return acceptedTrivialCount === trivialItems.length ? accepted : `${acceptedTrivialCount} ${accepted}`;
+/** Une section repliée au départ, qui se déplie pour elle seule ; son titre dit combien de ses triviaux l'envoi accepte. */
+function FoldedSection({ title, items, children }: { title: string; items: TrivialItem[]; children: ReactNode }) {
+  const [unfolded, setUnfolded] = useState(false);
+  return (
+    <section className="flex flex-col gap-1.5">
+      <h3>
+        <button
+          type="button"
+          aria-expanded={unfolded}
+          onClick={() => setUnfolded(!unfolded)}
+          className={cn(
+            SECTION_TITLE_CLASS,
+            "flex w-full cursor-pointer items-center rounded-sm pr-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+          )}
+        >
+          <span className="flex-1">
+            <SectionTitle title={title} count={items.length} detail={acceptedDetail(items)} />
+          </span>
+          <span aria-hidden className={cn("text-muted-foreground", unfolded && "rotate-90")}>
+            ›
+          </span>
+        </button>
+      </h3>
+      {unfolded && children}
+    </section>
+  );
+}
+
+/** Combien de ces triviaux l'envoi accepte, quand ce n'est pas tous. */
+function acceptedDetail(items: TrivialItem[]): string | undefined {
+  const acceptedCount = items.filter(({ acceptedBySending }) => acceptedBySending).length;
+  if (acceptedCount === 0) return undefined;
+  const accepted = acceptedCount > 1 ? "acceptés à l'envoi" : "accepté à l'envoi";
+  return acceptedCount === items.length ? accepted : `${acceptedCount} ${accepted}`;
 }
 
 const SECTION_TITLE_CLASS = "py-1.5 leading-(--text-sm--line-height)";
@@ -141,6 +150,7 @@ const PROPOSED_TAGS: Record<ProposedVerdict["kind"], ReactNode> = {
 };
 const ON_HOLD_TAG = <Tag tone="neutral">en suspens</Tag>;
 const COMMENT_REPLY_TAG = <Tag tone="neutral">réponse à ton commentaire</Tag>;
+const DESIGN_CHOICE_TAG = <Tag tone="accent">choix de conception</Tag>;
 
 /** Le verdict de l'élément, envoyé ou non. */
 const verdictOf = ({ sentVerdict, unsentVerdict }: ReviewItem) => sentVerdict ?? unsentVerdict;
@@ -168,7 +178,11 @@ function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; 
     card.current?.scrollIntoView({ block: "nearest" });
     header.current?.scrollIntoView({ block: "nearest" });
   }, [open]);
-  const { title, tickets, commentReply } = item.kind === "unreadable" ? { title: "Élément illisible", tickets: [], commentReply: false } : item;
+  const { title, tickets, commentReply, designChoice } =
+    item.kind === "unreadable" ? { title: "Élément illisible", tickets: [], commentReply: false, designChoice: null } : item;
+  const references = designChoice === null ? "" : [...designChoice.adrs, ...designChoice.validatedChoices].join(" · ");
+  // L'agent aurait dû nommer ce qui couvre le choix de conception d'un trivial : sans rien de nommé, l'étiquette le signale même replié.
+  const showsFoldedDesignChoiceTag = item.kind === "trivial" && designChoice !== null && !item.coveredDesignChoice;
   return (
     <div
       ref={card}
@@ -195,12 +209,17 @@ function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; 
             {mark}
           </span>
         )}
-        {/* Sur un téléphone, l'étiquette ne tient pas à côté des tickets et du verdict : elle passe sous toute la ligne. */}
+        {/* Sur un téléphone, ce qui suit le titre ne tient pas à côté des tickets et du verdict : il passe sous toute la ligne. */}
         <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 max-md:contents">
           <span className={cn("max-w-full min-w-0 max-md:flex-1 leading-(--text-sm--line-height)", open ? "font-semibold break-words" : "truncate")}>
             {item.key} · {title}
           </span>{" "}
-          {!open && commentReply && <span className="flex max-md:order-last max-md:basis-full max-md:pl-[22px]">{COMMENT_REPLY_TAG}</span>}
+          {!open && (commentReply || showsFoldedDesignChoiceTag || references !== "") && (
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground max-md:order-last max-md:basis-full max-md:pl-[22px]">
+              {commentReply && COMMENT_REPLY_TAG} {showsFoldedDesignChoiceTag && DESIGN_CHOICE_TAG}
+              {references}
+            </span>
+          )}
         </span>{" "}
         {!open && tickets.length > 0 && (
           <span className="max-w-2/5 shrink-0 text-right text-xs text-muted-foreground">{tickets.map(({ number }) => `#${number}`).join(" ")}</span>
@@ -208,9 +227,11 @@ function ReviewItemCard({ item, open, onToggle, children }: { item: ReviewItem; 
         {!open && <span className="flex shrink-0">{tag}</span>}
       </button>
       {/* Hors du bouton, qui ne peut pas contenir de lien. */}
-      {open && (commentReply || tickets.length > 0) && (
+      {open && (commentReply || designChoice !== null || tickets.length > 0) && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {commentReply && COMMENT_REPLY_TAG}
+          {designChoice !== null && DESIGN_CHOICE_TAG}
+          {references !== "" && <span>{references}</span>}
           {tickets.map((ticket, index) => (
             <TicketLink key={index} ticket={ticket} />
           ))}

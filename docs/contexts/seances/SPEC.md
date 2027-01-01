@@ -102,7 +102,9 @@ Le fichier d'état ne reprend ni les questions posées ni leurs réponses : le t
 
 Un élément est ce que l'agent présente au format de la revue guidée. Présenté en entier, il va de son en-tête `🔎 **E<n>** - **titre**`, ou `🔎 **V<n>** - **titre**` pour une vérification manuelle, à la fin de son verdict proposé `➡️ …`. Un élément trivial tient sur une ligne de liste, du même en-tête à la raison qui suit `➡️ ok :`. Un en-tête cité dans un bloc de code ne présente aucun élément.
 
-Après le titre, l'en-tête donne ce que l'élément a parmi trois choses, après un deux-points et séparées par ` · ` : la mention `réponse à ton commentaire`, ses tickets en liens, puis le fichier et les lignes qu'il vise. Un ticket cité ailleurs dans l'élément n'est pas l'un des siens.
+Après le titre, l'en-tête donne ce que l'élément a parmi quatre choses, après un deux-points et séparées par ` · ` : la mention `réponse à ton commentaire`, la mention `choix de conception`, ses tickets en liens, puis le fichier et les lignes qu'il vise. Un ticket cité ailleurs dans l'élément n'est pas l'un des siens.
+
+Un élément porte sur un choix de conception quand son en-tête en a la mention. Elle nomme ensuite, après des virgules, les ADR puis les choix validés que le choix applique : `choix de conception, ADR 0001, C3`.
 
 Le premier élément ou la première soumission d'un thread y ouvre la revue guidée, quelle que soit la façon dont elle a été lancée. Les messages de l'agent s'y lisent une fois terminés, comme ceux du grilling.
 
@@ -118,17 +120,21 @@ Une note se montre sous la dernière ligne qu'elle commente quand l'extrait donn
 
 Un élément montre ses tickets et, une fois ouvert, mène à chacun sur GitHub. Une réponse à un commentaire se montre comme telle.
 
-Les éléments jugés sur le diff forment trois paquets : les demandes proposées, les « ok » proposés et les triviaux. Un élément sans verdict proposé rejoint les demandes proposées, et une réponse à un commentaire le paquet de son verdict proposé. Les vérifications manuelles forment une liste à part.
+Un élément qui porte sur un choix de conception montre les ADR et les choix validés que nomme son en-tête, en texte sans lien. Une fois ouvert, il se montre aussi comme choix de conception ; un trivial dont l'en-tête n'en nomme aucun le fait même replié.
+
+Les éléments jugés sur le diff forment cinq paquets, montrés dans cet ordre : les choix de conception présentés en entier, les demandes proposées, les « ok » proposés, les choix de conception couverts et les autres triviaux. Un élément va dans le premier qui lui convient. Un élément sans verdict proposé rejoint les demandes proposées. Les vérifications manuelles forment une liste à part, montrée après les paquets.
 
 ### Verdicts
 
-Un élément se juge ouvert, avec tout ce que l'agent en présente. Seuls les « ok » proposés s'adoptent aussi ensemble, d'un geste qui ne change aucun verdict déjà donné.
+Un élément se juge ouvert, avec tout ce que l'agent en présente. Seuls les « ok » proposés d'un même paquet s'adoptent aussi ensemble, d'un geste qui ne touche à aucun autre paquet et ne change aucun verdict déjà donné.
 
 Sur un élément jugé sur le diff, l'humain adopte le verdict proposé, répond « ok », ou écrit sa propre demande.
 
 Sur une vérification manuelle, l'humain répond « OK », « Échec » avec ce qu'il a vu, ou la reporte, avec une raison facultative. Reporter sans raison une vérification que l'agent propose de reporter adopte sa raison.
 
-Dès qu'une demande proposée ou une vérification manuelle reçoit son verdict, le plugin ouvre la suivante sans verdict de la même liste. S'il n'y en a plus après elle, il ouvre la première laissée sans verdict.
+Quand l'humain ouvre la revue, elle s'ouvre sur le premier élément qui attend un verdict parmi les choix de conception présentés en entier, puis les demandes proposées, puis les vérifications manuelles.
+
+Les choix de conception présentés en entier et les demandes proposées s'enchaînent comme une seule liste, les vérifications manuelles comme une autre. Dès qu'un élément y reçoit son verdict, le plugin ouvre le suivant sans verdict de la même liste. S'il n'y en a plus après lui, il ouvre le premier laissé sans verdict.
 
 Un élément n'a qu'un verdict non envoyé : le dernier donné remplace le précédent, jusqu'à l'envoi. Il est perdu quand l'humain juge l'élément par le composer, quand il y écrit `E<n> : en suspens`, ou quand l'agent présente de nouveau l'élément avec un autre verdict proposé.
 
@@ -136,7 +142,7 @@ Les verdicts non envoyés, et le texte pas encore validé d'une demande, d'un é
 
 Les verdicts partent en un seul message ordinaire, une ligne par élément, dans l'ordre où l'agent les a présentés, au format `E<n> : <verdict>` ou `V<n> : <verdict>` : `oui` pour le verdict proposé, `ok` pour un « ok » que l'agent ne proposait pas, `reportée`, suivi de sa raison ou de `sans raison donnée`, pour un report, et le texte ramené sur une ligne pour une demande ou un échec. Sur une vérification manuelle dont l'agent ne proposait pas la réussite, « OK » s'écrit `ok : la vérification passe`. Une demande dont le texte se lirait autrement, `ok`, `ok : …`, `oui` ou `en suspens`, s'écrit `Demander : « <texte> »`. Un échec dont le texte se lirait autrement, `reportée` compris, s'écrit de même `Échec : « <texte> »`. Ils ne partent qu'une fois que chaque élément qui attend un verdict, hors triviaux, en a un.
 
-L'envoi des verdicts accepte les triviaux présentés, ni rouverts ni en suspens, et le plugin dit combien avant l'envoi. Quand il n'y a que des triviaux à envoyer, chacun a sa ligne, `E<n> : oui`.
+L'envoi des verdicts accepte les triviaux présentés, ni rouverts ni en suspens, choix de conception couverts compris. Avant l'envoi, le plugin dit combien il en accepte et combien d'entre eux portent sur un choix de conception. Quand il n'y a que des triviaux à envoyer, chacun a sa ligne, `E<n> : oui`.
 
 Un verdict écrit par l'humain dans le composer compte comme un verdict envoyé quand une ligne commence par le numéro de l'élément, `E<n> : …`, ou par `Je reviens sur E<n> : …`. Une soumission montrée par l'agent clôt tous les éléments présentés avant elle, quelle que soit la façon dont l'humain les a jugés.
 

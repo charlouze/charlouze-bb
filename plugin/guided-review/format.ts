@@ -51,6 +51,12 @@ export interface Ticket {
   url: string | null;
 }
 
+/** Ce qu'applique le choix de conception sur lequel porte l'élément, tel que l'agent l'écrit : `ADR 0001`, `C3`. Vide quand son en-tête ne nomme rien. */
+export interface DesignChoice {
+  adrs: string[];
+  validatedChoices: string[];
+}
+
 interface PresentedItemHeader {
   /** Le nom de l'élément, `E4`, ou `V2` pour une vérification manuelle. */
   key: string;
@@ -58,6 +64,8 @@ interface PresentedItemHeader {
   tickets: Ticket[];
   /** Vrai quand l'agent y répond à un commentaire que l'humain a laissé dans une review précédente. */
   commentReply: boolean;
+  /** `null` quand l'élément ne porte pas sur un choix de conception. */
+  designChoice: DesignChoice | null;
   /** Le fichier et ses lignes, `chemin:41-41`, ou `null` pour un élément qui ne vise aucune ligne. */
   location: string | null;
 }
@@ -125,6 +133,7 @@ const ITEM_HEADER = /^\s*(?:[-*+]\s+|#+\s+)?🔎️?\s*\*\*[EV]\d+\*\*\s*[-–�
 // Le lien vient du texte de l'agent et devient cliquable : seul le https en est un.
 const TICKET = /\[#(\d+)\]\((https:\/\/[^\s)]+)?/g;
 const COMMENT_REPLY = /^réponse à ton commentaire(?!\p{L})/u;
+const DESIGN_CHOICE = /^choix de conception(?!\p{L})/u;
 const TRIVIAL_VERDICT = /^(.*?)\s*➡️?\s*ok\s*:\s*(\S.*)$/u;
 const PROPOSED_VERDICT = /^\s*➡️?\s*(?=\S)/u;
 const SEPARATOR = /^\s*---\s*$/;
@@ -281,7 +290,7 @@ function unreadableLines(lines: MessageLine[]): MessageLine[] {
 
 const joinLines = (lines: MessageLine[]) => lines.map(({ text }) => text).join("\n").trim();
 
-/** Le titre et ce qui suit ses deux-points, que l'agent sépare par « · » : la mention d'une réponse à un commentaire, les tickets et le fichier. */
+/** Le titre et ce qui suit ses deux-points, que l'agent sépare par « · » : la mention d'une réponse à un commentaire, celle d'un choix de conception, les tickets et le fichier. */
 function readHeader(line: string): Omit<PresentedItemHeader, "key"> | null {
   const match = ITEM_HEADER.exec(line);
   if (match === null) return null;
@@ -291,7 +300,19 @@ function readHeader(line: string): Omit<PresentedItemHeader, "key"> | null {
     title: match[1]!.replace(/`([^`]*)`|\*+/g, "$1").trim(),
     tickets: [...rest.matchAll(TICKET)].map(([, number, url]) => ({ number: Number(number), url: url ?? null })),
     commentReply: COMMENT_REPLY.test(rest),
+    designChoice: readDesignChoice(rest),
     location: /`([^`]+:\d+-\d+)`/.exec(rest)?.[1] ?? null,
+  };
+}
+
+/** Le choix de conception que mentionne l'en-tête, `choix de conception, ADR 0001, C3` ; une référence d'une autre forme est ignorée. */
+function readDesignChoice(rest: string): DesignChoice | null {
+  const mention = rest.split("·").map((part) => part.trim()).find((part) => DESIGN_CHOICE.test(part));
+  if (mention === undefined) return null;
+  const references = mention.split(",").map((reference) => reference.trim());
+  return {
+    adrs: references.filter((reference) => /^ADR \d{4}$/.test(reference)),
+    validatedChoices: references.filter((reference) => /^C\d+$/.test(reference)),
   };
 }
 
