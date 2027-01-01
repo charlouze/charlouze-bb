@@ -21,6 +21,9 @@ export interface TimelineRow {
   children?: TimelineRow[] | null;
 }
 
+/** Tous les threads en une seule page : deux pages lues à la suite pourraient en sauter un. */
+const ALL_THREADS = { limit: Number.MAX_SAFE_INTEGER };
+
 type BbThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
 
 export interface FollowedThreads {
@@ -88,7 +91,7 @@ export function followThreads(
 
   bb.background.service("thread-summaries", {
     start: async (signal) => {
-      const threads = (await bb.sdk.threads.list()).filter(({ parentThreadId }) => parentThreadId === null);
+      const threads = (await bb.sdk.threads.list(ALL_THREADS)).filter(({ parentThreadId }) => parentThreadId === null);
       for (const archived of [false, true]) {
         for (const { id } of threads.filter(({ archivedAt }) => (archivedAt !== null) === archived)) {
           if (signal.aborted) return;
@@ -124,7 +127,7 @@ export function followThreads(
 
   return {
     list: async () => {
-      const threads = await bb.sdk.threads.list();
+      const threads = await bb.sdk.threads.list(ALL_THREADS);
       asking = new Set(threads.filter(({ hasPendingInteraction }) => hasPendingInteraction).map(({ id }) => id));
       return threads.map(({ id, title, titleFallback, projectId, parentThreadId, archivedAt, status, hasPendingInteraction, latestAttentionAt }) => ({
         id,
@@ -141,7 +144,7 @@ export function followThreads(
       }));
     },
     allSummarized: async () => {
-      for (const { id, parentThreadId } of await bb.sdk.threads.list()) if (parentThreadId === null && !known.has(id)) await refresh(id);
+      for (const { id, parentThreadId } of await bb.sdk.threads.list(ALL_THREADS)) if (parentThreadId === null && !known.has(id)) await refresh(id);
       await Promise.all(readings.values());
     },
     threadLaunched: (threadId, message) => {
