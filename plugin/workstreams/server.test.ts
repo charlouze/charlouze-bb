@@ -40,12 +40,11 @@ const shell = (command: string, output: string) => ({ kind: "work", workKind: "c
 
 /**
  * Un plugin chargé sur un hôte factice, où GitHub répond `readings`, par nom de dépôt, et où chaque lecture se note.
- * `threads` et `rows`, le timeline de chacun, peuvent changer en cours de test.
+ * `threads` et `rows`, le timeline de chacun, peuvent changer en cours de test. `metadata`, que bb garde, survit à un redémarrage.
  */
-async function load(projects: object[], readings: Record<string, () => ProjectReading | Promise<ProjectReading>>, threads: ReturnType<typeof thread>[] = [], rows: Record<string, object[]> = {}, closedSubTickets: () => ClosedSubTicketsReading | Promise<ClosedSubTicketsReading> = () => ({ kind: "read", tickets: [] })) {
+async function load(projects: object[], readings: Record<string, () => ProjectReading | Promise<ProjectReading>>, threads: ReturnType<typeof thread>[] = [], rows: Record<string, object[]> = {}, closedSubTickets: () => ClosedSubTicketsReading | Promise<ClosedSubTicketsReading> = () => ({ kind: "read", tickets: [] }), metadata: Record<string, Record<string, unknown>> = {}) {
   const calls: string[] = [];
   const timelines: string[] = [];
-  const metadata: Record<string, Record<string, unknown>> = {};
   const stateFiles: Record<string, string> = {};
   /** Le remote qu'a le dépôt sur la machine du projet, par chemin, sans que bb le connaisse. */
   const remotes: Record<string, () => RemoteReading | Promise<RemoteReading>> = {};
@@ -56,6 +55,9 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
   const queue: ReturnType<typeof makeQueueEntry>[] = [];
   /** Ce que GitHub dit des numéros qu'on lui demande, et les demandes reçues. */
   const numbers = { asked: [] as number[][], known: [] as TicketOrPullRequest[], failure: null as "noAnswer" | null };
+  /** Les threads que le plugin archive ; `refuse` fait échouer bb. Et l'état git de chaque environnement, dont chaque lecture se note. */
+  const archiving = { archived: [] as string[], refuse: (_threadId: string) => false };
+  const worktrees = { asked: [] as string[], unmanaged: [] as string[], additionalPaths: [] as object[], states: {} as Record<string, () => object>, otherRepos: {} as Record<string, object[]>, whileReading: async () => {} };
   const { bb, harness } = createFakePluginHost({
     experimental_callHostRpc: ({ method, input, hostId }) => {
       if (method === "readRemote") {
@@ -80,7 +82,7 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
     sdk: {
       projects: { list: async () => projects as never },
       threads: {
-        list: async () => threads as never,
+        list: async ({ includeHidden = false }) => threads.filter(({ visibility }) => includeHidden || visibility !== "hidden") as never,
         queue: { list: async () => [...queue] },
         spawn: async (args) => {
           await spawning.before();
@@ -93,7 +95,14 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
         },
         get: async ({ threadId }) => threads.find(({ id }) => id === threadId) as never,
         getPluginMetadata: async ({ threadId }) => (metadata[threadId] ?? {}) as never,
-        updatePluginMetadata: async ({ threadId, set }) => void (metadata[threadId] = { ...metadata[threadId], ...set }) as never,
+        updatePluginMetadata: async ({ threadId, set, remove = [] }) =>
+          void (metadata[threadId] = Object.fromEntries(Object.entries({ ...metadata[threadId], ...set }).filter(([key]) => !remove.includes(key)))) as never,
+        archive: async ({ threadId }) => {
+          if (archiving.refuse(threadId)) throw new Error("bb refuse");
+          archiving.archived.push(threadId);
+          await change("thread.archived", threadId, { archivedAt: now });
+          return { ok: true, archivedThreadIds: [threadId] } as never;
+        },
         storageLocation: async ({ threadId }) => ({ hostId: "h1", storageRootPath: `/${threadId}` }) as never,
         events: { list: async () => [] },
         timeline: async ({ threadId, includeNestedRows }) => {
@@ -101,6 +110,16 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
           if (includeNestedRows) timelines.push(threadId);
           if (rows[threadId] === undefined) throw new Error("thread illisible");
           return { rows: [...rows[threadId]], timelinePage: { olderCursor: null } } as never;
+        },
+      },
+      environments: { get: async ({ environmentId }) => ({ id: environmentId, managed: !worktrees.unmanaged.includes(environmentId), additionalPaths: worktrees.additionalPaths }) as never },
+      plugins: {
+        callRpc: async ({ pluginId, method, input }) => {
+          const { environmentId, keys } = input as { environmentId: string; keys: string[] };
+          if (method === "otherRepoChanges") return { [keys[0]!]: { repos: worktrees.otherRepos[keys[0]!] ?? null } } as never;
+          worktrees.asked.push(`${pluginId} ${method} ${environmentId}`);
+          await worktrees.whileReading();
+          return worktrees.states[environmentId]!() as never;
         },
       },
       files: {
@@ -128,12 +147,12 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
   /** Résume les threads, comme au démarrage du plugin. */
   const summarizeAll = () => harness.runService("thread-summaries").done;
   /** Change un thread, puis le dit comme bb. */
-  const change = async (event: "interaction.pending" | "thread.active" | "thread.idle" | "thread.failed" | "thread.archived" | "experimental_thread.events", id: string, facts: ThreadFacts = {}) => {
+  const change = async (event: "interaction.pending" | "thread.active" | "thread.idle" | "thread.failed" | "thread.archived" | "thread.unarchived" | "experimental_thread.events", id: string, facts: ThreadFacts = {}) => {
     const index = threads.findIndex((known) => known.id === id);
     threads[index] = { ...threads[index]!, ...facts };
     await harness.emitThreadEvent(event, { thread: threads[index], sequence: 1, lastAssistantText: null, error: null } as never);
   };
-  return { harness, threads, queue, numbers, rows, stateFiles, remotes, spawned, spawning, launch, withdraw, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
+  return { harness, threads, archiving, worktrees, queue, numbers, rows, stateFiles, remotes, spawned, spawning, launch, withdraw, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
 }
 const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
 const titles = (view: DashboardView) => everyWorkstream(view).map(({ title }) => title);
@@ -1132,6 +1151,201 @@ describe("la file", () => {
     await nothingMore();
 
     expect(spawned).toHaveLength(1);
+  });
+});
+
+describe("l'archivage", () => {
+  const un = project("a", "https://github.com/moi/un");
+  const at = (labelStep: "framing" | "development") => readTickets(labelStep, [1, 2]);
+  const status = (hasUncommittedChanges: boolean, currentBranch: string | null = "bb/travail") => () => ({ outcome: "available", workspace: { workingTree: { hasUncommittedChanges }, branch: { currentBranch } } });
+  /** Un chantier prêt à développer, #1, cadré par un thread arrêté, `cadrage`, dont ces faits s'ajoutent ; et le cadrage d'un autre, #2. */
+  const loadFramed = async (facts: object = {}, others: ReturnType<typeof thread>[] = [], metadata: Record<string, Record<string, unknown>> = {}, otherRows: Record<string, object[]> = {}) => {
+    const rows = { cadrage: [human("/grill-with-docs 1")], ailleurs: [human("/grill-with-docs 2")], ...otherRows };
+    const loaded = await load([un], { un: () => at("development") }, [thread("cadrage", facts), thread("ailleurs"), ...others], rows, undefined, metadata);
+    await loaded.summarizeAll();
+    return loaded;
+  };
+
+  it("suit un lancement direct : les autres threads du chantier partent, le nouveau et ceux d'un autre restent", async () => {
+    const { launch, archiving } = await loadFramed();
+
+    expect(await launch("development")).toMatchObject({ kind: "launched" });
+
+    await vi.waitFor(() => expect(archiving.archived).toEqual(["cadrage"]));
+    await nothingMore();
+    expect(archiving.archived).toEqual(["cadrage"]);
+  });
+
+  it("ne suit ni un refus, du dashboard ou de bb, ni une mise en file, mais suit le départ de la file", async () => {
+    const { launch, archiving, spawning, change } = await loadFramed();
+    spawning.before = async () => {
+      throw new Error("machine éteinte");
+    };
+    expect(await launch("development")).toMatchObject({ kind: "refused" });
+    expect(await launch("framing")).toMatchObject({ kind: "refused" });
+    spawning.before = async () => {};
+    await nothingMore();
+    expect(archiving.archived).toEqual([]);
+
+    expect(await launch("development", "a/2")).toMatchObject({ kind: "launched" });
+    await vi.waitFor(() => expect(archiving.archived).toEqual(["ailleurs"]));
+    expect(await launch("development")).toEqual({ kind: "queued" });
+    await nothingMore();
+    expect(archiving.archived).toEqual(["ailleurs"]);
+
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    await vi.waitFor(() => expect(archiving.archived).toEqual(["ailleurs", "cadrage"]));
+  });
+
+  it.each<[string, object, (worktrees: Awaited<ReturnType<typeof load>>["worktrees"]) => void]>([
+    ["modifié", { environmentId: "e" }, ({ states }) => (states.e = status(true))],
+    ["qu'il a créé en plus du sien, modifié", { environmentId: "e", workEnvironmentIds: ["e2"] }, ({ states }) => Object.assign(states, { e: status(false), e2: status(true) })],
+    ["en HEAD détachée", { environmentId: "e" }, ({ states }) => (states.e = status(false, null))],
+    ["dont un autre dépôt est modifié", { environmentId: "e" }, ({ states, otherRepos }) => Object.assign(states, { e: status(false) }) && (otherRepos.e = [{ tally: { filesCount: 1 } }])],
+    ["dont un autre dépôt ne se lit pas", { environmentId: "e" }, ({ states, additionalPaths }) => Object.assign(states, { e: status(false) }) && additionalPaths.push({ path: "/autre" })],
+    ["que git ne lit pas", { environmentId: "e" }, ({ states }) => (states.e = () => ({ outcome: "unavailable", failure: { code: "path_not_found" } }))],
+    [
+      "dont la machine ne répond pas",
+      { environmentId: "e" },
+      ({ states }) =>
+        (states.e = () => {
+          throw new Error("machine éteinte");
+        }),
+    ],
+  ])("laisse ouvert un thread au worktree %s, sans annuler le lancement", async (_, facts, arrange) => {
+    const { launch, archiving, worktrees } = await loadFramed(facts);
+    arrange(worktrees);
+
+    expect(await launch("development")).toMatchObject({ kind: "launched" });
+
+    await vi.waitFor(() => expect(worktrees.asked).toContain("bb--git workspaceStatus e"));
+    await nothingMore();
+    expect(archiving.archived).toEqual([]);
+  });
+
+  it("laisse ouvert un thread dont un enfant a un worktree modifié, mais pas pour un enfant déjà archivé", async () => {
+    const child = (facts: object) => thread("enfant", { parentThreadId: "cadrage", environmentId: "e", ...facts } as ThreadFacts);
+    const kept = await loadFramed({}, [child({})]);
+    kept.worktrees.states.e = status(true);
+    await kept.launch("development");
+    await vi.waitFor(() => expect(kept.worktrees.asked).toHaveLength(1));
+    await nothingMore();
+    expect(kept.archiving.archived).toEqual([]);
+
+    const tidied = await loadFramed({}, [child({ archivedAt: 5 })]);
+    tidied.worktrees.states.e = status(true);
+    await tidied.launch("development");
+    await vi.waitFor(() => expect(tidied.archiving.archived).toEqual(["cadrage"]));
+  });
+
+  it.each<[string, ThreadFacts, string[]]>([
+    ["qui travaille", { status: "active" }, []],
+    ["au worktree modifié", { environmentId: "e" }, []],
+    ["arrêté", {}, ["cadrage"]],
+  ])("compte avec un thread l'aparté caché que bb archiverait avec lui : %s", async (_, facts, expected) => {
+    const { launch, archiving, worktrees, timelines } = await loadFramed({}, [thread("aparté", { visibility: "hidden", sourceThreadId: "cadrage", ...facts })]);
+    worktrees.states.e = status(true);
+    timelines.length = 0;
+
+    await launch("development");
+
+    await vi.waitFor(() => expect(timelines).toContain("cadrage"));
+    await nothingMore();
+    expect(archiving.archived).toEqual(expected);
+  });
+
+  it("laisse ouvert un thread que bb n'archiverait pas sans un autre, qui n'est pas son enfant", async () => {
+    const { launch, archiving } = await loadFramed({}, [thread("lié", { lifecycleOwnerThreadId: "cadrage" }), thread("revue")], {}, { revue: [human("/guided-review 1")] });
+
+    await launch("development");
+
+    await vi.waitFor(() => expect(archiving.archived).toEqual(["revue"]));
+    await nothingMore();
+    expect(archiving.archived).toEqual(["revue"]);
+  });
+
+  it("archive un thread au worktree propre, ou qui travaillait dans un dossier que bb n'a pas créé", async () => {
+    const clean = await loadFramed({ environmentId: "e" });
+    clean.worktrees.states.e = status(false);
+    await clean.launch("development");
+    await vi.waitFor(() => expect(clean.archiving.archived).toEqual(["cadrage"]));
+
+    const checkout = await loadFramed({ environmentId: "dépôt" });
+    checkout.worktrees.unmanaged.push("dépôt");
+    await checkout.launch("development");
+    await vi.waitFor(() => expect(checkout.archiving.archived).toEqual(["cadrage"]));
+    expect(checkout.worktrees.asked).toEqual([]);
+  });
+
+  it("ne lit l'état des worktrees qu'au moment d'archiver, jamais pour afficher le dashboard", async () => {
+    const { worktrees, settled, getPage, change } = await loadFramed({ environmentId: "e" });
+
+    await settled();
+    await getPage(1);
+    await change("thread.active", "cadrage", { status: "active" });
+    await change("thread.idle", "cadrage", { status: "idle" });
+    await nothingMore();
+
+    expect(worktrees.asked).toEqual([]);
+  });
+
+  it.each<[string, (loaded: Awaited<ReturnType<typeof load>>) => void]>([
+    ["reprend le travail", ({ worktrees, threads }) => (worktrees.whileReading = async () => void (threads[0] = { ...threads[0]!, status: "active" }))],
+    ["pose une série", ({ spawning, rows }) => (spawning.before = async () => void rows.cadrage!.push(agent(QUESTIONS)))],
+  ])("laisse ouvert un thread qui %s juste avant, sans que bb l'ait encore dit", async (_, arrange) => {
+    const loaded = await loadFramed({ environmentId: "e" });
+    loaded.worktrees.states.e = status(false);
+    const { worktrees, launch, archiving } = loaded;
+    arrange(loaded);
+
+    await launch("development");
+
+    await vi.waitFor(() => expect(worktrees.asked).toHaveLength(1));
+    await nothingMore();
+    expect(archiving.archived).toEqual([]);
+  });
+
+  it("laisse ouvert un thread qui ne se relit plus : il attend peut-être l'humain", async () => {
+    const { rows, spawning, launch, archiving, timelines } = await loadFramed();
+    spawning.before = async () => void delete rows.cadrage;
+    timelines.length = 0;
+
+    await launch("development");
+
+    await vi.waitFor(() => expect(timelines).toEqual(["cadrage"]));
+    await nothingMore();
+    expect(archiving.archived).toEqual([]);
+  });
+
+  it("qui échoue n'annule pas le lancement ni les autres archivages, et se reprend au lancement suivant", async () => {
+    const { rows, launch, archiving, change } = await loadFramed({}, [thread("repris")]);
+    rows.repris = [human("/grill-with-docs 1")];
+    await change("experimental_thread.events", "repris");
+    archiving.refuse = (threadId) => threadId === "cadrage";
+
+    expect(await launch("development")).toMatchObject({ kind: "launched" });
+    await vi.waitFor(() => expect(archiving.archived).toEqual(["repris"]));
+
+    archiving.refuse = () => false;
+    await change("thread.idle", "lancé-1", { status: "idle" });
+    expect(await launch("development")).toMatchObject({ kind: "launched" });
+    await vi.waitFor(() => expect([...archiving.archived].sort()).toEqual(["cadrage", "lancé-1", "repris"]));
+  });
+
+  it("épargne le thread que l'humain a désarchivé, même après un redémarrage, jusqu'à ce qu'il soit de nouveau archivé", async () => {
+    const metadata = {};
+    const before = await loadFramed({ archivedAt: 5 }, [], metadata);
+    await before.change("thread.unarchived", "cadrage", { archivedAt: null });
+    await before.harness.dispose();
+
+    const { launch, archiving, change } = await loadFramed({}, [thread("revue")], metadata, { revue: [human("/guided-review 1")] });
+    await launch("development");
+    await vi.waitFor(() => expect(archiving.archived).toEqual(["revue"]));
+
+    await change("thread.archived", "cadrage", { archivedAt: 9 });
+    const after = await loadFramed({}, [], metadata);
+    await after.launch("development");
+    await vi.waitFor(() => expect(after.archiving.archived).toEqual(["cadrage"]));
   });
 });
 

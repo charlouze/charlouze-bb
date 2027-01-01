@@ -5,7 +5,7 @@ import { counted } from "../lib/counted";
 import type { ArrivalPlace } from "../sitting";
 import { PROJECT_FAILURES } from "./failures";
 import { LAUNCHED_COMMANDS, launchLabel, launchMessage, readCreations, readGivenCommand, readStepCommand, withoutGivenCommands } from "./framework";
-import type { ClosedSubTickets, DashboardProject, DashboardThread, GithubNumber, LaunchRequest, ProjectFailure, PullRequest, QueuedLaunch, Step, ThreadEntry, ThreadSummary, Ticket, TicketOrPullRequest, Withdrawal, WorkstreamLaunchRequest } from "./model";
+import type { ArchiveCandidate, ArchiveCheck, ClosedSubTickets, DashboardProject, DashboardThread, GithubNumber, LaunchRequest, ProjectFailure, PullRequest, QueuedLaunch, Step, ThreadEntry, ThreadSummary, Ticket, TicketOrPullRequest, Withdrawal, WorkstreamLaunchRequest } from "./model";
 
 /** Ce qui part dans le thread à créer, et son nom. */
 export interface AllowedLaunch {
@@ -297,6 +297,35 @@ export function readLaunchQueue(project: DashboardProject, threads: DashboardThr
     next: first?.launchPermission.kind === "allowed" ? { request: first.queuedLaunch!.request, launch: first.launchPermission } : null,
   };
 }
+
+/**
+ * Les threads à archiver quand vient de partir `launchedThreadId`, qui mène une étape de ce chantier : ses autres threads, sauf ceux à laisser
+ * ouverts. Restent à lire leurs worktrees et la marque de l'humain, avant `threadsToArchive`. `projects` : tous ceux du dashboard.
+ */
+export function threadsLeftByLaunch(projects: DashboardProject[], threads: DashboardThread[], { projectId, workstreamId }: WorkstreamLaunchRequest, launchedThreadId: string): ArchiveCandidate[] {
+  const topThreads = readTopThreads(threads, projects);
+  const finders = projects.map((project) => ({ project, unfinishedWorkstreamsOf: unfinishedWorkstreamFinder(project, topThreads) }));
+  const unfinishedWorkstreams = (thread: TopThread) => finders.flatMap(({ project, unfinishedWorkstreamsOf }) => attachedNumbers(project, thread).flatMap(unfinishedWorkstreamsOf));
+  const [launchedWorkstream] = finders.find(({ project }) => project.id === projectId)?.unfinishedWorkstreamsOf(Number(workstreamId.split("/").at(-1))) ?? [];
+  if (launchedWorkstream === undefined || launchedWorkstream === UNKNOWN_WORKSTREAM) return [];
+  return topThreads
+    .filter((thread) => {
+      const workstreams = unfinishedWorkstreams(thread);
+      return thread.id !== launchedThreadId && workstreams.length > 0 && workstreams.every((id) => id === launchedWorkstream);
+    })
+    .flatMap((thread) => toArchiveCandidate(thread, threads) ?? []);
+}
+
+/** Parmi ces candidats, ceux à archiver, d'après ce qui vient de s'en lire : tout doute laisse le thread ouvert, comme un enfant arrivé depuis. */
+export const threadsToArchive = (candidates: ArchiveCandidate[], checks: ArchiveCheck[]): string[] =>
+  candidates
+    .filter((candidate) =>
+      checks.some(
+        ({ threadId, archivedTogether, keptOpen, hiddenThreadWorking, worktrees }) =>
+          threadId === candidate.threadId && candidate.archivedTogether.every((id) => archivedTogether.includes(id)) && !keptOpen && !hiddenThreadWorking && worktrees.every((state) => state === "clean"),
+      ),
+    )
+    .map(({ threadId }) => threadId);
 
 /** La page du chantier auquel appartient ce ticket ou cette pull request, même fini : l'adresse d'un ticket sert encore quand une pull request le réunit à un autre. */
 export function readWorkstreamPage(project: DashboardProject, threads: DashboardThread[], number: number, closed: ClosedSubTickets, now: number): WorkstreamPageReading {
@@ -677,6 +706,30 @@ function readFinishedWorkstreams(project: DashboardProject, topThreads: TopThrea
   ];
 }
 
+/** Un chantier dont on ne sait rien encore : il n'est peut-être pas fini. */
+const UNKNOWN_WORKSTREAM = "unknown";
+/**
+ * De quoi trouver les chantiers pas finis auxquels mène un numéro de ce projet, même celui d'un sous-ticket ou d'une pull request fermés.
+ * shortcut: un numéro qui n'existe pas reste inconnu, et garde ouvert le thread qui le cite ; distinguer les introuvables si cela gêne.
+ */
+function unfinishedWorkstreamFinder(project: DashboardProject, topThreads: TopThread[]) {
+  const { lastReading, closed } = project;
+  const workstreams = readWorkstreams(project, topThreads);
+  return function unfinishedWorkstreamsOf(number: number): string[] {
+    if (lastReading === null) return [UNKNOWN_WORKSTREAM];
+    if (lastReading.kind !== "read") return [];
+    const workstream = workstreams.find(({ contents }) => contents.numbers.includes(number));
+    if (workstream !== undefined) return [workstream.id];
+    // Écarté par le tri, un ticket ouvert n'a pas de chantier.
+    if (openNumbers(lastReading).has(number)) return [];
+    const found = closed.found.find((known) => known.number === number);
+    if (found === undefined) return [UNKNOWN_WORKSTREAM];
+    if (found.type === "pullRequest") return found.closes.flatMap(unfinishedWorkstreamsOf);
+    const parent = subTicketParent(found);
+    return parent === null ? [] : unfinishedWorkstreamsOf(parent);
+  };
+}
+
 /** Les threads de ces projets qui ont reçu une commande d'étape et n'ont aucun de ces chantiers, tant qu'ils travaillent ou attendent l'humain. */
 function readThreadsWithoutStartedWorkstream(projects: DashboardProject[], topThreads: TopThread[], started: PlacedWorkstream[]): PlacedThreadWithoutStartedWorkstream[] {
   const hasStartedWorkstream = (thread: TopThread) =>
@@ -907,6 +960,17 @@ function expectationOf({ id, askingThreadId, sittingExpectation }: TopThread): {
 
 /** Si ce thread, non archivé, s'est arrêté pour de bon sans rien attendre de l'humain. */
 const hasStopped = (thread: TopThread) => !thread.archived && thread.activity === "stopped" && expectationOf(thread) === null;
+
+/** Ce thread et ceux qu'il emporterait, ou `null` si ce que bb en dit empêche de l'archiver. */
+function toArchiveCandidate(topThread: TopThread, threads: DashboardThread[]): ArchiveCandidate | null {
+  const topThreadOf = topThreadFinder(threads);
+  const family = threads.filter((thread) => topThreadOf(thread).id === topThread.id);
+  const unarchived = family.filter(({ archived }) => !archived);
+  // Lié sans être un enfant, un thread partirait sans que rien ici n'ait dit ce qu'il fait.
+  const carriesAnother = threads.some((thread) => !thread.archived && !family.includes(thread) && family.some(({ id }) => thread.carriedOffBy.includes(id)));
+  if (!hasStopped(topThread) || carriesAnother || unarchived.some(({ pinned }) => pinned)) return null;
+  return { threadId: topThread.id, archivedTogether: unarchived.map(({ id }) => id) };
+}
 
 /** La commande suivante du chantier qui réunit `numbers`, et celui de ces threads qui la donne, le dernier actif s'ils sont plusieurs ; `null` sans elle. */
 function nextCommandOf(project: DashboardProject, step: Step, numbers: number[], threads: TopThread[]): { command: string; thread: TopThread } | null {

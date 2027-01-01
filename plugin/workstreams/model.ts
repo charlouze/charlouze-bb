@@ -179,7 +179,10 @@ export interface DashboardThread {
   title: string;
   projectId: string;
   parentId: string | null;
+  /** Les threads dont l'archivage emporte celui-ci : bb ne peut pas les archiver sans lui. Son parent en est un. */
+  carriedOffBy: string[];
   archived: boolean;
+  pinned: boolean;
   working: boolean;
   /** Si l'agent y attend la réponse à une question posée avec l'outil de bb, comme bb le nomme. */
   hasPendingInteraction: boolean;
@@ -194,4 +197,22 @@ export interface DashboardThread {
   summary: ThreadSummary | null;
   /** Ce qu'une séance y attend de l'humain ; `null` tant qu'il n'est pas lu, ou quand il n'est rattaché à rien. */
   sittingExpectation: SittingExpectation | null;
+}
+
+/** L'état git d'un worktree créé par bb, que bb supprime sans rien vérifier quand plus aucun thread ne l'emploie ; `detached` quand sa HEAD est détachée, et qu'un commit fait là ne serait plus sur aucune branche ; `unknown` quand il ne se lit pas. */
+export type WorktreeState = "clean" | "modified" | "detached" | "unknown";
+/** Un thread qui peut s'archiver, si ses worktrees et l'humain le permettent. */
+export interface ArchiveCandidate {
+  threadId: string;
+  /** Tous ceux que bb archive avec lui : lui-même et ses enfants, sauf ceux qui le sont déjà. */
+  archivedTogether: string[];
+}
+/** Ce qui ne se lit d'un thread qu'au moment de l'archiver, ses enfants compris : bb les archive avec lui. */
+export interface ArchiveCheck extends ArchiveCandidate {
+  /** Si l'humain a désarchivé l'un d'eux. */
+  keptOpen: boolean;
+  /** Si bb archiverait avec eux un thread qu'il cache, un aparté par exemple, et qui travaille. */
+  hiddenThreadWorking: boolean;
+  /** Ceux des worktrees que bb leur a créés. */
+  worktrees: WorktreeState[];
 }

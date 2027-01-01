@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ArrivalPlace } from "../sitting";
-import type { ClosedSubTickets, DashboardProject, DashboardThread, PullRequest, QueuedLaunch, Step, ThreadEntry, Ticket, TicketOrPullRequest } from "./model";
-import { closedNumbersToRead, mainTicketsWithSubTickets, readDashboard as readDashboardAt, readLaunch, readLaunchQueue, readWorkstreamPage, summarizeThread, type DashboardCard, type DashboardView, type Workstream } from "./reader";
+import type { ArchiveCheck, ClosedSubTickets, DashboardProject, DashboardThread, PullRequest, QueuedLaunch, Step, ThreadEntry, Ticket, TicketOrPullRequest } from "./model";
+import { closedNumbersToRead, mainTicketsWithSubTickets, readDashboard as readDashboardAt, readLaunch, readLaunchQueue, readWorkstreamPage, summarizeThread, threadsLeftByLaunch, threadsToArchive, type DashboardCard, type DashboardView, type Workstream } from "./reader";
 
 const ticket = (number: number, facts: Partial<Ticket> = {}): Ticket => ({
   number,
@@ -69,7 +69,9 @@ const thread = (entries: ThreadEntry[], facts: Partial<DashboardThread> = {}): D
   title: "Un thread",
   projectId: "proj_1",
   parentId: null,
+  carriedOffBy: [],
   archived: false,
+  pinned: false,
   working: false,
   hasPendingInteraction: false,
   usageLimitRetryAt: null,
@@ -83,6 +85,25 @@ const thread = (entries: ThreadEntry[], facts: Partial<DashboardThread> = {}): D
 /** `référence : nom de l'étape`, pour chaque chantier du projet, avec ces threads. */
 const stepNames = (project: DashboardProject, ...threads: DashboardThread[]) =>
   everyWorkstream(readDashboard([project], threads)).map(({ reference, stepName }) => `${reference} : ${stepName}`);
+
+const closedTicket = (number: number, facts: Partial<Extract<TicketOrPullRequest, { type: "ticket" }>> = {}): TicketOrPullRequest => ({
+  type: "ticket",
+  number,
+  title: `Ticket ${number}`,
+  url: `https://github.com/moi/projet/issues/${number}`,
+  kind: null,
+  parent: null,
+  closedAt: NOW - DAY,
+  ...facts,
+});
+const closedPullRequest = (number: number, closes: number[] = [], closedAt = NOW - DAY): TicketOrPullRequest => ({
+  type: "pullRequest",
+  number,
+  title: `Pull request ${number}`,
+  url: `https://github.com/moi/projet/pull/${number}`,
+  closes,
+  closedAt,
+});
 
 /** Une discussion où l'humain a posté un commentaire resté sans réponse. */
 const unanswered = { reviewThreads: [], messages: [{ by: "human" as const, answered: false }] };
@@ -1594,24 +1615,6 @@ it("le résumé d'un thread qui travaille ne change pas à chaque message de l'a
 });
 
 describe("les chantiers finis", () => {
-  const closedTicket = (number: number, facts: Partial<Extract<TicketOrPullRequest, { type: "ticket" }>> = {}): TicketOrPullRequest => ({
-    type: "ticket",
-    number,
-    title: `Ticket ${number}`,
-    url: `https://github.com/moi/projet/issues/${number}`,
-    kind: null,
-    parent: null,
-    closedAt: NOW - DAY,
-    ...facts,
-  });
-  const closedPullRequest = (number: number, closes: number[] = [], closedAt = NOW - DAY): TicketOrPullRequest => ({
-    type: "pullRequest",
-    number,
-    title: `Pull request ${number}`,
-    url: `https://github.com/moi/projet/pull/${number}`,
-    closes,
-    closedAt,
-  });
   /** Un projet où se sont lus ces tickets et ces pull requests, et où ces tickets sont ouverts. */
   const withClosed = (found: TicketOrPullRequest[], open: Ticket[] = []) => project(open, [], { closed: { found, inProgress: false, failure: null } });
   const on = (command: string, facts: Partial<DashboardThread> = {}) => thread([human(command), agent("Fini")], facts);
@@ -1735,5 +1738,101 @@ describe("les chantiers finis", () => {
     it("mais pas avant d'avoir lu le projet", () => {
       expect(closedNumbersToRead(project([], [], { lastReading: null }), [on("/implement 1")])).toEqual([]);
     });
+  });
+});
+
+describe("l'archivage après un lancement", () => {
+  const opened = project([ticket(1), ticket(2), ticket(3, { kind: "changeSpec", subTicketCount: 2 }), ticket(4, { parent: 3 })], [pullRequest(9, { closes: [1] })], {
+    closed: { found: [closedTicket(5, { parent: 3 }), closedTicket(6), closedPullRequest(8, [2])], inProgress: false, failure: null },
+  });
+  const launched = thread([human("/implement 1", 9)], { id: "nouveau", working: true });
+  /** Les candidats à l'archivage, une fois lancée l'étape de #`number`. */
+  const left = (number: number, threads: DashboardThread[], projects = [opened]) => threadsLeftByLaunch(projects, [launched, ...threads], { projectId: "proj_1", workstreamId: `proj_1/${number}`, step: "development" }, "nouveau").map(({ threadId }) => threadId);
+
+  it("prend les threads arrêtés du chantier, pas ceux d'un autre, sans chantier ou pas encore lus, ni celui qui vient de partir", () => {
+    const threads = [
+      thread([human("/grill-with-docs 1")], { id: "cadrage" }),
+      thread([human("/guided-review 9")], { id: "revue" }),
+      thread([human("/grill-with-docs 2")], { id: "autre" }),
+      thread([human("Bonjour")], { id: "sans commande" }),
+      thread([human("/triage")], { id: "tri du projet" }),
+      thread([], { id: "pas lu", summary: null }),
+    ];
+
+    expect(left(1, threads)).toEqual(["cadrage", "revue"]);
+    expect(threadsLeftByLaunch([opened], [{ ...launched, working: false }], { projectId: "proj_1", workstreamId: "proj_1/1", step: "development" }, "nouveau")).toEqual([]);
+  });
+
+  it("prend aussi ceux d'un sous-ticket, même fermé, et d'une pull request fermée du chantier", () => {
+    expect(left(3, [thread([human("/implement 4")], { id: "ouvert" }), thread([human("/implement 5")], { id: "fermé" })])).toEqual(["ouvert", "fermé"]);
+    expect(left(2, [thread([human("/guided-review 8")])])).toEqual(["thr_1"]);
+  });
+
+  it("retrouve le chantier que sa pull request réunit à un autre", () => {
+    const joined = project([ticket(1), ticket(2)], [pullRequest(9, { closes: [1, 2] })]);
+
+    expect(left(2, [thread([human("/grill-with-docs 1")])], [joined])).toEqual(["thr_1"]);
+  });
+
+  it("prend celui qui n'est rattaché, pour le reste, qu'à un chantier fini ou écarté par le tri", () => {
+    const withSetAside = project([ticket(1), ticket(7, { setAside: true })], [], { closed: opened.closed });
+
+    expect(left(1, [thread([human("/implement 1 6 7")])], [withSetAside])).toEqual(["thr_1"]);
+  });
+
+  const child = (facts: Partial<DashboardThread>) => thread([], { id: "enfant", parentId: "thr_1", summary: null, ...facts });
+  /** Ce qui s'est lu de `thr_1`, que rien n'empêche d'archiver. */
+  const check = (facts: Partial<ArchiveCheck> = {}): ArchiveCheck => ({ threadId: "thr_1", archivedTogether: ["thr_1"], keptOpen: false, hiddenThreadWorking: false, worktrees: [], ...facts });
+  const framed = (facts: Partial<DashboardThread> = {}, command = "/grill-with-docs 1") => thread([human(command)], facts);
+  it.each<[string, DashboardThread[], DashboardProject[]?]>([
+    ["qui travaille", [framed({ working: true })]],
+    ["dont un enfant travaille", [framed(), child({ working: true })]],
+    ["qui attend une limite d'usage", [framed({ usageLimitRetryAt: NOW })]],
+    ["que bb peut encore relancer", [framed({ mayBeRetried: true })]],
+    ["qui attend une réponse à une question", [framed({ hasPendingInteraction: true })]],
+    ["dont un enfant attend une réponse", [framed(), child({ hasPendingInteraction: true })]],
+    ["qui attend une réponse à une série", [framed({ sittingExpectation: { currentSeries: { unansweredCount: 2 }, guidedReview: null } })]],
+    ["dont la review n'est pas postée", [framed({ sittingExpectation: { currentSeries: null, guidedReview: { unjudgedCount: 0, reviewPosted: false } } }, "/guided-review 9")]],
+    ["épinglé", [framed({ pinned: true })]],
+    ["dont un enfant est épinglé, qui partirait avec lui", [framed(), child({ pinned: true })]],
+    ["déjà archivé", [framed({ archived: true })]],
+    ["rattaché aussi à un autre chantier qui n'est pas fini", [framed({}, "/implement 1 2")]],
+    ["rattaché aussi à un sous-ticket fermé d'un autre chantier qui n'est pas fini", [framed({}, "/implement 1 5")]],
+    ["rattaché aussi à un numéro dont on ne sait rien", [framed({}, "/implement 1 404")]],
+    ["rattaché aussi à un chantier d'un autre projet", [framed({}, "/implement 1 https://github.com/moi/autre/issues/1")], [opened, project([ticket(1)], [], { id: "proj_2", repositoryName: "moi/autre" })]],
+    ["rattaché aussi à un projet pas encore lu", [framed({}, "/implement 1 https://github.com/moi/autre/issues/1")], [opened, project([], [], { id: "proj_2", repositoryName: "moi/autre", lastReading: null })]],
+    ["qui en emporterait un autre, sans être son parent", [framed(), thread([human("Bonjour")], { id: "lié", carriedOffBy: ["thr_1"] })]],
+  ])("laisse ouvert un thread %s", (_, threads, projects) => {
+    expect(left(1, threads, projects)).toEqual([]);
+  });
+
+  it.each<[string, Partial<DashboardThread>]>([
+    ["arrêté", {}],
+    ["épinglé, mais archivé", { archived: true, pinned: true }],
+  ])("emporte avec lui un enfant %s", (_, facts) => {
+    expect(left(1, [framed(), child(facts)])).toEqual(["thr_1"]);
+  });
+
+  it("dit ceux que bb archiverait avec lui, dont les worktrees sont à lire aussi, sauf les déjà archivés", () => {
+    const threads = [framed(), child({}), child({ id: "petit-enfant", parentId: "enfant" }), child({ id: "ancien", archived: true })];
+
+    expect(threadsLeftByLaunch([opened], threads, { projectId: "proj_1", workstreamId: "proj_1/1", step: "development" }, "nouveau")).toEqual([{ threadId: "thr_1", archivedTogether: ["thr_1", "enfant", "petit-enfant"] }]);
+  });
+
+  it.each<[string, Partial<ArchiveCheck>, string[]]>([
+    ["sans worktree", {}, ["thr_1"]],
+    ["au worktree propre", { worktrees: ["clean", "clean"] }, ["thr_1"]],
+    ["au worktree modifié, à lui ou à un enfant", { worktrees: ["clean", "modified"] }, []],
+    ["au worktree en HEAD détachée", { worktrees: ["detached"] }, []],
+    ["au worktree d'état inconnu", { worktrees: ["unknown"] }, []],
+    ["désarchivé par l'humain", { keptOpen: true }, []],
+    ["qui emporterait un thread caché au travail", { hiddenThreadWorking: true }, []],
+  ])("tranche sur un candidat %s", (_, facts, expected) => {
+    expect(threadsToArchive([{ threadId: "thr_1", archivedTogether: ["thr_1"] }], [check(facts)])).toEqual(expected);
+  });
+
+  it("laisse ouvert un candidat dont rien ne s'est lu, ou qui emporterait un enfant arrivé depuis", () => {
+    expect(threadsToArchive([{ threadId: "thr_1", archivedTogether: ["thr_1", "enfant"] }], [check()])).toEqual([]);
+    expect(threadsToArchive([{ threadId: "thr_1", archivedTogether: ["thr_1"] }], [])).toEqual([]);
   });
 });

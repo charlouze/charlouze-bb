@@ -10,7 +10,8 @@ const RETRY_MS = 5 * 60_000;
 export interface UpToDateProject {
   project: DashboardProject;
   threads: DashboardThread[];
-  createThread: (launch: AllowedLaunch) => Promise<Exclude<LaunchResult, { kind: "queued" }>>;
+  /** `request` : la demande que mène `launch`. */
+  createThread: (launch: AllowedLaunch, request: LaunchRequest) => Promise<Exclude<LaunchResult, { kind: "queued" }>>;
 }
 export interface LaunchQueues {
   /** Dans l'ordre des lancements. */
@@ -71,7 +72,7 @@ export function keepLaunchQueues(readUpToDate: (projectId: string) => Promise<Up
       return null;
     }
     const { workstreamId } = next.request;
-    const result = await createThread(next.launch);
+    const result = await createThread(next.launch, next.request);
     if (result.kind === "launched") {
       remove(projectId, [workstreamId]);
       return { workstreamId, threadId: result.threadId };
@@ -98,7 +99,7 @@ export function keepLaunchQueues(readUpToDate: (projectId: string) => Promise<Up
         if (upToDate === null) return { kind: "refused", reason: "son projet n'est plus au dashboard" };
         const permission = readLaunch(upToDate.project, upToDate.threads, request);
         if (permission.kind === "refused") return permission;
-        if (permission.kind === "allowed") return upToDate.createThread(permission);
+        if (permission.kind === "allowed") return upToDate.createThread(permission, request);
         if (!("workstreamId" in request)) throw new Error("un tri n'entre pas en file");
         const { workstreamId } = request;
         if (!of(projectId).some((known) => known.request.workstreamId === workstreamId)) replace(projectId, [...of(projectId), { request, refusal: null }]);

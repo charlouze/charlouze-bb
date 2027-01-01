@@ -1,14 +1,15 @@
 // Le serveur du dashboard : il dit quels projets de bb lire, garde en mémoire la dernière lecture de chacun, et décide quand GitHub se
 // relit, page fermée comprise ; `threads.ts` suit les threads, et `launch-queue.ts` tient les files. Lire un projet peut donc lancer
-// une étape que l'humain y a mise en file. Il ne tient aucune règle des chantiers, que le lecteur porte, lancements compris, et ne
-// stocke rien : un redémarrage relit tout.
+// une étape que l'humain y a mise en file, et tout lancement archive les autres threads de son chantier. Il ne tient aucune règle des
+// chantiers, que le lecteur porte, lancements et archivage compris, et ne stocke l'état d'aucun : un redémarrage relit tout,
+// mais vide les files ; seule reste, dans bb, la marque des threads que l'humain a désarchivés.
 import type { BbPluginApi, PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
 import type { SittingExpectation } from "../sitting";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { RemoteReading, Repository } from "./host-contract";
 import { keepLaunchQueues, type UpToDateProject } from "./launch-queue";
-import type { ClosedNumbers, ClosedSubTickets, ClosedSubTicketsReading, DashboardProject, DashboardThread, NumbersReading, ProjectReading } from "./model";
+import type { ClosedNumbers, ClosedSubTickets, ClosedSubTicketsReading, DashboardProject, DashboardThread, LaunchRequest, NumbersReading, ProjectReading, WorkstreamLaunchRequest } from "./model";
 import {
   closedNumbersToRead,
   concernsProject,
@@ -16,6 +17,7 @@ import {
   openNumbers,
   readDashboard,
   readWorkstreamPage,
+  threadsLeftByLaunch,
   type AllowedLaunch,
 } from "./reader";
 import type { workstreamsRpcContract } from "./rpc-contract";
@@ -93,7 +95,7 @@ export function serveWorkstreams(
   const warnUnfinished = (cause: unknown) => {
     if (!disposed) bb.log.warn(`Passage sur un projet interrompu : ${errorMessage(cause)}`);
   };
-  const { list: listThreads, allSummarized, threadLaunched, sittingChanged } = followThreads(bb, readTimeline, readSittingExpectation, {
+  const { list: listThreads, allSummarized, threadLaunched, sittingChanged, archive: archiveThreads } = followThreads(bb, readTimeline, readSittingExpectation, {
     onChange: () => {
       signal();
       void recheckLaunchQueues().catch(warnUnfinished);
@@ -244,13 +246,13 @@ export function serveWorkstreams(
       await project.upToDate();
       threads = await listThreads();
     }
-    return { project: project.state(), threads, createThread: (launch) => createThread(projectId, project.hostId, launch) };
+    return { project: project.state(), threads, createThread: (launch, request) => createThread(project.hostId, launch, request) };
   };
-  const createThread = async (projectId: string, hostId: string, { message, threadTitle }: AllowedLaunch): ReturnType<UpToDateProject["createThread"]> => {
+  const createThread = async (hostId: string, { message, threadTitle }: AllowedLaunch, request: LaunchRequest): ReturnType<UpToDateProject["createThread"]> => {
     let threadId: string;
     try {
       const created = await bb.sdk.threads.spawn({
-        projectId,
+        projectId: request.projectId,
         ...LAUNCH_SETTINGS,
         // Le dépôt principal du projet, et non un worktree.
         environment: { type: "host", hostId, workspace: { type: "unmanaged", path: null } },
@@ -264,7 +266,15 @@ export function serveWorkstreams(
       return { kind: "refused", reason: `bb a refusé de créer le thread (${reason})` };
     }
     threadLaunched(threadId, message);
+    // Sans attendre : lire des worktrees peut durer, et rien de cet archivage ne change le lancement. Un tri de projet n'a pas de chantier.
+    if ("workstreamId" in request) void archiveAfterLaunch(request, threadId).catch(warnUnfinished);
     return { kind: "launched", threadId };
+  };
+  const archiveAfterLaunch = async (request: WorkstreamLaunchRequest, launchedThreadId: string) => {
+    const followed = (await bb.sdk.projects.list()).flatMap((project) => followProject(project) ?? []);
+    const threads = await listThreads();
+    await Promise.all(followed.map(({ readClosedNumbers }) => readClosedNumbers(threads)));
+    await archiveThreads((current) => threadsLeftByLaunch(followed.map(({ state }) => state()), current, request, launchedThreadId));
   };
   const launchQueues = keepLaunchQueues(readUpToDate, { onChange: signal, onError: warnUnfinished });
   bb.onDispose(() => {

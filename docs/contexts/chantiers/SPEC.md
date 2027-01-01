@@ -2,7 +2,7 @@
 
 ## Boundary
 
-Le contexte Chantiers montre dans bb les chantiers de tous les projets, sur une page du plugin, le dashboard. Pour chaque chantier, il dit à quelle étape il en est et qui doit agir, et propose une action pour le faire avancer. Il ne lance une étape que si l'humain le demande.
+Le contexte Chantiers montre dans bb les chantiers de tous les projets, sur une page du plugin, le dashboard. Pour chaque chantier, il dit à quelle étape il en est et qui doit agir, et propose une action pour le faire avancer. Il ne lance une étape que si l'humain le demande. Il archive les threads dont ses chantiers n'ont plus besoin.
 
 Le framework fait le travail de chaque étape. Le dashboard renvoie à [Séances](../seances/SPEC.md) pour répondre à une série ou juger une pull request, et à GitHub pour répondre à un ticket ou fusionner.
 
@@ -108,7 +108,7 @@ L'humain peut relancer une étape si le thread qui s'en occupe s'est arrêté sa
 
 Un chantier bloqué ne peut pas être lancé. Une change spec ou un lot dont tous les sous-tickets sont fermés non plus : l'action ouvre alors le ticket sur GitHub.
 
-Lancer une étape n'archive et ne modifie aucun autre thread. Si l'humain appuie deux fois, un seul thread est créé.
+Si l'humain appuie deux fois, un seul thread est créé.
 
 Si le chantier a changé d'étape entre-temps, ou si bb refuse le lancement, aucun thread n'est créé et le dashboard dit pourquoi.
 
@@ -123,6 +123,14 @@ Le dashboard montre le rang de chaque chantier en file, et l'humain peut l'en re
 Si le projet ne se lit pas sur GitHub ou si bb refuse le lancement, le chantier garde son rang et le dashboard dit pourquoi il ne part pas.
 
 Un redémarrage de bb vide les files.
+
+## Archiver les threads
+
+Quand le dashboard lance une étape d'un chantier, il archive les autres threads de ce chantier. Une mise en file n'archive rien avant le départ.
+
+Restent ouverts un thread qui travaille, un thread que bb peut encore relancer, un thread qui attend une réponse de l'humain, un thread épinglé, un thread que l'humain a désarchivé, un thread rattaché aussi à un autre chantier qui n'est pas fini, et un thread dont le worktree créé par bb, ou celui d'un de ses enfants, a des modifications non commitées ou est en HEAD détachée.
+
+Le dashboard ne supprime aucun thread et n'archive jamais un thread sans chantier.
 
 ## Dashboard
 

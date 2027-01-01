@@ -1,11 +1,13 @@
 // Les threads de bb pour le dashboard : le serveur en garde le résumé en mémoire, et le relit quand bb dit que le thread a changé,
-// ou s'il ne l'a pas encore lu quand une étape se lance, jamais pour afficher la page. Leur état, lui, se lit dans la liste de bb à chaque demande.
+// s'il ne l'a pas encore lu quand une étape se lance, ou avant de l'archiver, jamais pour afficher la page. Leur état, lui, se lit dans la
+// liste de bb à chaque demande. Il archive aussi ceux que le lecteur retient.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
 import { errorMessage } from "../lib/error-message";
 import { AGENT_WORKING, type ThreadStatus } from "../lib/thread-status";
 import type { SittingExpectation } from "../sitting";
-import type { DashboardThread, ThreadEntry, ThreadSummary } from "./model";
-import { summarizeThread } from "./reader";
+import type { ArchiveCandidate, ArchiveCheck, DashboardThread, ThreadEntry, ThreadSummary, WorktreeState } from "./model";
+import { summarizeThread, threadsToArchive } from "./reader";
 
 /** Une ligne du timeline de bb, réduite à ce qui sert au résumé. */
 export interface TimelineRow {
@@ -27,6 +29,17 @@ const RESUMPTION_DELAY_MS = 10_000;
 /** Tous les threads en une seule page : deux pages lues à la suite pourraient en sauter un. */
 const ALL_THREADS = { limit: Number.MAX_SAFE_INTEGER };
 
+/** La marque d'un thread que l'humain a désarchivé, dans ses métadonnées bb : elle dit son choix sur ce thread, et non l'état d'un chantier, qui reste sur GitHub. */
+const KEPT_OPEN = "keptOpen";
+
+/** Ce qui se lit du plugin git de bb : l'état d'un dossier, puis, par environnement, celui des dépôts qui s'y ajoutent, `null` sans eux. */
+const GIT_PLUGIN = "bb--git";
+const workspaceStatusSchema = z.union([
+  z.object({ outcome: z.literal("available"), workspace: z.object({ workingTree: z.object({ hasUncommittedChanges: z.boolean() }), branch: z.object({ currentBranch: z.string().nullable() }) }) }),
+  z.object({ outcome: z.enum(["not_applicable", "unavailable"]) }),
+]);
+const otherRepoChangesSchema = z.record(z.string(), z.object({ repos: z.array(z.object({ tally: z.object({ filesCount: z.number() }) })).nullable() }));
+
 type BbThread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["list"]>>[number];
 type QueuedMessage = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["queue"]["list"]>>[number];
 
@@ -39,6 +52,8 @@ export interface FollowedThreads {
   threadLaunched: (threadId: string, message: string) => void;
   /** À dire quand ce que Séances sait d'un thread a changé sans que bb le dise : une réponse gardée, une review notée comme postée. */
   sittingChanged: (threadId: string) => Promise<void>;
+  /** Archive ceux de ces candidats que le lecteur retient une fois lus leurs worktrees. `findCandidates` resert après ces lectures : un thread a pu reprendre entre-temps. Un thread qui ne se lit pas ou que bb refuse reste ouvert. */
+  archive: (findCandidates: (threads: DashboardThread[]) => ArchiveCandidate[]) => Promise<void>;
 }
 
 /**
@@ -121,12 +136,14 @@ export function followThreads(
     const retried = new Set(retries.map(({ threadId }) => threadId));
     const usageLimitRetries = new Map(retries.filter(isUsageLimitRetry).map(({ threadId, sendAt }) => [threadId, sendAt]));
     asking = new Set(threads.filter(({ hasPendingInteraction }) => hasPendingInteraction).map(({ id }) => id));
-    const listed = threads.map(({ id, title, titleFallback, projectId, parentThreadId, archivedAt, status, hasPendingInteraction, latestAttentionAt }) => ({
+    const listed = threads.map(({ id, title, titleFallback, projectId, parentThreadId, sourceThreadId, lifecycleOwnerThreadId, visibility, archivedAt, pinnedAt, status, hasPendingInteraction, latestAttentionAt }) => ({
       id,
       title: title ?? titleFallback ?? "Thread sans nom",
       projectId,
       parentId: parentThreadId,
+      carriedOffBy: carriedOffBy({ visibility, parentThreadId, sourceThreadId, lifecycleOwnerThreadId }),
       archived: archivedAt !== null,
+      pinned: pinnedAt !== null,
       // Une relance sans heure : la limite est levée, mais bb la retient, faute de place par exemple. Elle partira seule.
       working: isWorking(status) || usageLimitRetries.get(id) === null,
       hasPendingInteraction: hasPendingInteraction,
@@ -150,6 +167,51 @@ export function followThreads(
       }
     }
     return listed.map((thread) => ({ ...thread, mayBeRetried: retried.has(thread.id) || resumeTimers.has(thread.id) }));
+  };
+
+  const setKeptOpen = async (threadId: string, keptOpen: boolean) => {
+    try {
+      await bb.sdk.threads.updatePluginMetadata({ threadId, ...(keptOpen ? { set: { [KEPT_OPEN]: true } } : { remove: [KEPT_OPEN] }) });
+    } catch (cause) {
+      bb.log.warn(`Marque du thread ${threadId} pas écrite : ${errorMessage(cause)}`);
+    }
+  };
+  /** L'état git d'un environnement, ou `null` quand bb ne l'a pas créé : l'archivage n'y touche pas. */
+  const readWorktree = async (environmentId: string): Promise<WorktreeState | null> => {
+    try {
+      const { managed, additionalPaths } = await bb.sdk.environments.get({ environmentId });
+      if (!managed) return null;
+      const status = await bb.sdk.plugins.callRpc({ pluginId: GIT_PLUGIN, method: "workspaceStatus", input: { environmentId }, outputSchema: workspaceStatusSchema });
+      if (status.outcome !== "available") return "unknown";
+      if (status.workspace.workingTree.hasUncommittedChanges) return "modified";
+      if (status.workspace.branch.currentBranch === null) return "detached";
+      const changes = await bb.sdk.plugins.callRpc({ pluginId: GIT_PLUGIN, method: "otherRepoChanges", input: { keys: [environmentId] }, outputSchema: otherRepoChangesSchema });
+      const others = changes[environmentId]?.repos ?? null;
+      // Le plugin git rend aussi `null` quand ces dépôts ne se lisent pas.
+      if (others === null) return additionalPaths.length === 0 ? "clean" : "unknown";
+      return others.some(({ tally }) => tally.filesCount > 0) ? "modified" : "clean";
+    } catch (cause) {
+      bb.log.warn(`Worktree ${environmentId} illisible : ${errorMessage(cause)}`);
+      return "unknown";
+    }
+  };
+  /** Relit aussi son résumé : il a pu poser une série sans que bb l'ait encore dit. */
+  const checkArchiving = async ({ threadId, archivedTogether }: ArchiveCandidate, bbThreads: BbThread[]): Promise<ArchiveCheck> => {
+    const before = known.get(threadId);
+    await refresh(threadId);
+    if (known.get(threadId) === before) throw new Error("il ne se relit pas");
+    const marks = await Promise.all(archivedTogether.map((id) => bb.sdk.threads.getPluginMetadata({ threadId: id })));
+    // Ceux que bb cache ne sont pas dans la liste du lecteur.
+    const hidden = bbThreads.filter((thread) => thread.visibility === "hidden" && thread.archivedAt === null && carriedOffBy(thread).some((id) => archivedTogether.includes(id)));
+    const environmentIds = [...bbThreads.filter(({ id }) => archivedTogether.includes(id)), ...hidden].flatMap(({ environmentId, workEnvironmentIds }) => [...(environmentId === null ? [] : [environmentId]), ...workEnvironmentIds]);
+    const worktrees = await Promise.all([...new Set(environmentIds)].map(readWorktree));
+    return {
+      threadId,
+      archivedTogether,
+      keptOpen: marks.some((metadata) => metadata[KEPT_OPEN] === true),
+      hiddenThreadWorking: hidden.some(({ status }) => isWorking(status)),
+      worktrees: worktrees.filter((state) => state !== null),
+    };
   };
 
   bb.background.service("thread-summaries", {
@@ -176,6 +238,9 @@ export function followThreads(
       onChange();
     });
   }
+  // bb ne dit pas qui désarchive, mais rien ne le fait que l'humain.
+  bb.events.on("thread.unarchived", ({ thread }) => setKeptOpen(thread.id, true));
+  bb.events.on("thread.archived", ({ thread }) => setKeptOpen(thread.id, false));
   for (const event of ["thread.idle", "thread.failed"] as const) {
     bb.events.on(event, async ({ thread }) => {
       // L'arrêt peut ne pas avoir été vu : aucune liste ne l'a demandé pendant que le thread travaillait.
@@ -217,8 +282,32 @@ export function followThreads(
       if (!known.get(threadId)?.sittingExpectation) return;
       if (await refreshTopThread(threadId)) onChange();
     },
+    archive: async (findCandidates) => {
+      const candidates = findCandidates(await list());
+      if (candidates.length === 0) return;
+      const bbThreads = await bb.sdk.threads.list({ ...ALL_THREADS, includeHidden: true });
+      const checks = await Promise.all(
+        candidates.map((candidate) =>
+          checkArchiving(candidate, bbThreads).catch((cause: unknown) => {
+            bb.log.warn(`Thread ${candidate.threadId} gardé ouvert : ${errorMessage(cause)}`);
+            return [];
+          }),
+        ),
+      );
+      for (const threadId of threadsToArchive(findCandidates(await list()), checks.flat())) {
+        try {
+          await bb.sdk.threads.archive({ threadId });
+        } catch (cause) {
+          bb.log.warn(`Archivage du thread ${threadId} refusé par bb : ${errorMessage(cause)}`);
+        }
+      }
+    },
   };
 }
+
+/** Les threads que bb ne peut pas archiver sans archiver aussi celui-ci. Un thread caché, un aparté par exemple, suit aussi celui dont il est parti. */
+const carriedOffBy = ({ visibility, parentThreadId, sourceThreadId, lifecycleOwnerThreadId }: Pick<BbThread, "visibility" | "parentThreadId" | "sourceThreadId" | "lifecycleOwnerThreadId">) =>
+  [parentThreadId, lifecycleOwnerThreadId, visibility === "hidden" ? sourceThreadId : null].filter((id) => id !== null);
 
 /** En attente d'une place dans bb, un thread partira seul : il compte comme un thread qui travaille. */
 const isWorking = (status: ThreadStatus) => status === "pending" || AGENT_WORKING.includes(status);
