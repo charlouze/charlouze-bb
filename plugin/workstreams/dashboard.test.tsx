@@ -33,6 +33,7 @@ const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
   reference: "#12",
   title: "Le boss de l'enjeu",
   whoActs: "human",
+  brokenOff: null,
   detail: null,
   usageLimitRetryAt: null,
   action: null,
@@ -487,6 +488,31 @@ describe("l'heure où bb relancera un thread qui attend une limite d'usage", () 
 
     expect((await slot.findByRole("region", { name: "Le boss de l'enjeu" })).textContent).toContain(expected);
     expect(within(slot.getByRole("region", { name: "Threads" })).getByRole("listitem").textContent).toBe(`Reprise${expected}Ouvrir`);
+  });
+});
+
+describe("un échec", () => {
+  const message = "« L'éditeur Unity ne répond pas. »";
+  const brokenOff = workstream({ stepName: "En développement", brokenOff: "Développement", detail: message });
+
+  it("se lit sur téléphone à la place de l'étape, avec la fin du dernier message de l'agent", async () => {
+    const slot = render(() => view({ awaitingHuman: [brokenOff] }));
+
+    expect((await slot.findByRole("listitem")).textContent).toBe(`rocca-ventura#12Échec · développementLe boss de l'enjeu${message}GitHub ↗`);
+  });
+
+  it("se lit sur bureau à la place de qui doit agir, dans la colonne de son étape", async () => {
+    setWidth("desktop");
+    const slot = render(() => view({ kanban: [{ name: "Développement", cards: [brokenOff] }] }));
+
+    expect((await slot.findByRole("listitem")).textContent).toBe(`rocca-ventura#12ÉchecLe boss de l'enjeu${message}GitHub ↗`);
+  });
+
+  it("se lit sur la page du chantier", async () => {
+    const page: WorkstreamPage = { workstream: brokenOff, kindName: "Lot", tickets: [], closedSubTicketsPending: false, closedSubTicketsFailure: null, lastAgentMessage: null, threads: [], links: [] };
+    const slot = render(() => view(), "proj_1/12", undefined, undefined, () => ({ kind: "read", page }));
+
+    expect((await slot.findByRole("region", { name: "Le boss de l'enjeu" })).textContent).toBe(`LotÉchec · développementLe boss de l'enjeu${message}GitHub ↗`);
   });
 });
 

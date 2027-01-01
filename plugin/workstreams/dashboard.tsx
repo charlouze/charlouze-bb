@@ -8,7 +8,7 @@ import { counted } from "@/lib/counted";
 import { useNarrowWindow } from "@/lib/narrow-window";
 import { cn } from "@/lib/utils";
 import { Backlog } from "./backlog";
-import { ActionButton, CARD, Empty, GroupTitle, Notice, UsageLimit, WHO_ACTS, WorkstreamOpening, WorkstreamSummary, WorkstreamTitle } from "./card";
+import { ActionButton, CARD, Empty, GroupTitle, Notice, UsageLimit, WHO_ACTS, WorkstreamOpening, WorkstreamSummary, WorkstreamTitle, stepTag, whoActsTag } from "./card";
 import { PROJECT_FAILURES } from "./failures";
 import { DASHBOARD_PATH, HeaderButtons, HeaderButtonsSlot, HeaderTitle, useDashboardAddress, useOpenPage, type DashboardAddress } from "./navigation";
 import type { DashboardCard, DashboardView, KanbanColumn, ThreadWithoutStartedWorkstream, Workstream } from "./reader";
@@ -141,7 +141,7 @@ const Kanban = ({ columns }: { columns: KanbanColumn[] }) => (
         <GroupTitle name={name} count={cards.length} />
         <ul className="flex flex-col gap-2">
           {cards.map((card) => (
-            <HomeCard key={keyOf(card)} card={card} tag={WHO_ACTS[card.whoActs].name} />
+            <HomeCard key={keyOf(card)} card={card} tag={whoActsTag(card)} />
           ))}
         </ul>
       </section>
@@ -152,13 +152,13 @@ const Kanban = ({ columns }: { columns: KanbanColumn[] }) => (
 const CardList = ({ cards }: { cards: DashboardCard[] }) => (
   <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(20rem,100%),1fr))] gap-2">
     {cards.map((card) => (
-      <HomeCard key={keyOf(card)} card={card} tag={card.stepName} />
+      <HomeCard key={keyOf(card)} card={card} tag={stepTag(card)} />
     ))}
   </ul>
 );
 
 const keyOf = (card: DashboardCard) => ("threadId" in card ? card.threadId : card.id);
-/** `tag` : ce que dit l'étiquette, dont la couleur dit qui doit agir. */
+/** `tag` : ce que dit l'étiquette, dont la couleur dit qui doit agir, ou un échec. */
 const HomeCard = ({ card, tag }: { card: DashboardCard; tag: string }) => ("threadId" in card ? <ThreadWithoutStartedWorkstreamCard thread={card} tag={tag} /> : <WorkstreamCard workstream={card} tag={tag} />);
 
 /** Un thread sans chantier commencé : sans page à ouvrir ni lien GitHub, il n'a que son action. */

@@ -27,12 +27,12 @@ const LAUNCH_SETTINGS = { providerId: "claude-code", model: "claude-opus-5-6", r
 type BbProject = Awaited<ReturnType<BbPluginApi["sdk"]["projects"]["list"]>>[number];
 
 type LastReading = Pick<DashboardProject, "lastReading" | "readAt" | "failure">;
-interface CachedProject extends LastReading {
+interface CachedProject extends LastReading, Pick<DashboardProject, "outdated"> {
   repositoryName: string;
   /** Sa lecture en cours, ou `null`. */
   inProgress: Promise<void> | null;
-  /** Un thread rattaché s'est arrêté depuis le début de la dernière lecture : elle ne dit peut-être pas ce qu'il vient de faire. */
-  outdated: boolean;
+  /** Un thread rattaché s'est arrêté depuis le début de la dernière lecture, même si elle a échoué : la prochaine demande le relit. */
+  toReread: boolean;
   /** La fin de la dernière tentative, réussie ou non : un projet qui met longtemps à échouer ne se relit pas aussitôt. */
   triedAt: number;
   /** Ce qui est lu comme fermé le reste d'une lecture du projet à l'autre, tant que rien ne se rouvre. */
@@ -89,20 +89,19 @@ export function serveWorkstreams(
   const { list: listThreads, allSummarized, threadLaunched, sittingChanged } = followThreads(bb, readTimeline, readSittingExpectation, {
     onChange: signal,
     // GitHub ne se relit qu'à la prochaine demande : page fermée, rien ne part.
-    onStop: async (threadId) => {
-      const threads = await listThreads();
-      for (const [id, reading] of readings) if (concernsProject({ id, repositoryName: reading.repositoryName }, threadId, threads)) reading.outdated = true;
+    onStop: (threadId, threads) => {
+      for (const [id, reading] of readings) if (concernsProject({ id, repositoryName: reading.repositoryName }, threadId, threads)) Object.assign(reading, { toReread: true, outdated: true });
     },
   });
 
   const read = async (current: CachedProject, projectName: string, repository: Repository, hostId: string) => {
-    current.outdated = false;
+    current.toReread = false;
     const reading = await orUnknownFailure(readProject(repository, hostId), `Projet ${projectName} illisible`);
     current.inProgress = null;
     current.triedAt = Date.now();
     if (reading.kind === "failed") current.failure = reading.failure;
     else {
-      Object.assign(current, { lastReading: reading, readAt: current.triedAt, failure: null });
+      Object.assign(current, { lastReading: reading, readAt: current.triedAt, failure: null, outdated: current.toReread });
       if (reading.kind === "read") {
         // Un ticket rouvert se relira s'il se referme. shortcut: rouvert et refermé entre deux lectures, il garde sa première date ; à relire si cela gêne.
         const open = openNumbers(reading);
@@ -141,13 +140,13 @@ export function serveWorkstreams(
     const repository = githubRepository(gitRemoteUrl ?? remotes.get(remoteKey(source))?.url ?? null);
     if (repository === null) return null;
     const repositoryName = `${repository.owner}/${repository.name}`;
-    const current = readings.get(id) ?? { repositoryName, lastReading: null, readAt: null, failure: null, inProgress: null, outdated: false, triedAt: -Infinity, closed: { found: [], inProgress: false, failure: null }, askedNumbers: new Set<number>() };
+    const current = readings.get(id) ?? { repositoryName, lastReading: null, readAt: null, failure: null, inProgress: null, toReread: false, outdated: false, triedAt: -Infinity, closed: { found: [], inProgress: false, failure: null }, askedNumbers: new Set<number>() };
     readings.set(id, current);
     const refresh = async () => {
-      if (current.inProgress === null && (current.outdated || Date.now() - current.triedAt > FRESH_MS)) current.inProgress = read(current, name, repository, source.hostId);
+      if (current.inProgress === null && (current.toReread || Date.now() - current.triedAt > FRESH_MS)) current.inProgress = read(current, name, repository, source.hostId);
       await current.inProgress;
     };
-    const state = (): DashboardProject => ({ id, name, repositoryName, lastReading: current.lastReading, readAt: current.readAt, failure: current.failure, closed: current.closed });
+    const state = (): DashboardProject => ({ id, name, repositoryName, lastReading: current.lastReading, readAt: current.readAt, failure: current.failure, outdated: current.outdated, closed: current.closed });
     /** Lit les numéros fermés que demande le lecteur, puis ceux auxquels ils mènent. */
     const readClosedNumbers = async (threads: DashboardThread[]) => {
       const { closed, askedNumbers } = current;

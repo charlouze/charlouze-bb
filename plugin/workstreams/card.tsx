@@ -16,6 +16,13 @@ export const WHO_ACTS: Record<WhoActs, { name: string; tone: "attention" | "inPr
   waiting: { name: "Attente", tone: "neutral" },
 };
 
+/** Ce que montre une carte ; un thread sans chantier commencé n'a pas de `brokenOff`. */
+type TaggedCard = Pick<Workstream, "whoActs" | "stepName"> & Partial<Pick<Workstream, "brokenOff">>;
+/** L'étiquette qui dit l'étape, là où la vue mêle les étapes. */
+export const stepTag = ({ stepName, brokenOff }: TaggedCard) => (brokenOff ? `Échec · ${brokenOff.toLowerCase()}` : stepName);
+/** L'étiquette qui dit qui doit agir, là où la colonne dit l'étape. */
+export const whoActsTag = ({ whoActs, brokenOff }: TaggedCard) => (brokenOff ? "Échec" : WHO_ACTS[whoActs].name);
+
 /** Le chantier ouvert, et de quoi en ouvrir un, pour les cartes de toutes les vues. */
 export const WorkstreamOpening = createContext<{ openedId: string | null; open: (id: string) => void }>({ openedId: null, open: () => {} });
 
@@ -81,13 +88,13 @@ export const Counted = ({ name, count }: { name: string; count?: ReactNode }) =>
 
 /** Ce que disent d'un chantier sa carte et sa page. `heading` : à gauche de l'étiquette ; `children` : son titre. */
 export function WorkstreamSummary({ workstream, tag, heading, children }: { workstream: Workstream; tag: string; heading: ReactNode; children: ReactNode }) {
-  const { reference, detail, usageLimitRetryAt, whoActs, action, secondAction, url } = workstream;
+  const { reference, detail, usageLimitRetryAt, whoActs, brokenOff, action, secondAction, url } = workstream;
   return (
     <>
       <div className="flex w-full items-center gap-2">
         {heading}
         <span className="ml-auto shrink-0">
-          <Tag tone={WHO_ACTS[whoActs].tone}>{tag}</Tag>
+          <Tag tone={brokenOff === null ? WHO_ACTS[whoActs].tone : "failure"}>{tag}</Tag>
         </span>
       </div>
       {children}

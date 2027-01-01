@@ -1,5 +1,5 @@
 import { createFakePluginHost, makeQueueEntry, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import plugin from "../server";
 import { DASHBOARD_CHANGED } from "./channel";
 import type { RemoteReading } from "./host-contract";
@@ -123,7 +123,7 @@ async function load(projects: object[], readings: Record<string, () => ProjectRe
     threads[index] = { ...threads[index]!, ...facts };
     await harness.emitThreadEvent(event, { thread: threads[index], sequence: 1, lastAssistantText: null, error: null } as never);
   };
-  return { harness, queue, numbers, rows, stateFiles, remotes, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
+  return { harness, threads, queue, numbers, rows, stateFiles, remotes, spawned, spawning, launch, calls, timelines, getDashboard, getPage, settled, signals, summarizeAll, change };
 }
 const everyWorkstream = ({ awaitingHuman, withoutHuman, backlog }: DashboardView) => [...awaitingHuman, ...withoutHuman, ...backlog.flatMap(({ workstreams }) => workstreams)];
 const titles = (view: DashboardView) => everyWorkstream(view).map(({ title }) => title);
@@ -431,6 +431,107 @@ describe("les threads", () => {
 
     expect(signals()).toBe(before + 1);
     expect(stepNames(await getDashboard())).toEqual(["À trier"]);
+  });
+
+  describe("dont l'étape peut avoir échoué", () => {
+    const ready = (pullRequests: object[] = []) => ({ ...read("Un"), tickets: [{ ...(read("Un") as { tickets: object[] }).tickets[0]!, labelStep: "development" }], pullRequests }) as ProjectReading;
+    const readyPullRequest = { number: 9, title: "PR", url: "u9", draft: false, conflicting: false, ciFailing: false, closes: [1], lastReview: null, discussion: null, updatedAt: 1 };
+    /** Un développement au travail, déjà affiché. `reading` : ce que GitHub répond ensuite. */
+    const developing = async (reading: () => ProjectReading | Promise<ProjectReading>) => {
+      let answer: typeof reading = () => ready();
+      const loaded = await load([un], { un: () => answer() }, [thread("t", { status: "active" })], { t: [human("/implement 1"), agent("Plus de place sur le disque.")] });
+      await loaded.summarizeAll();
+      await loaded.settled();
+      answer = reading;
+      return loaded;
+    };
+    const shown = (view: DashboardView) => everyWorkstream(view).map((card) => [card.stepName, "brokenOff" in card ? card.brokenOff : undefined]);
+
+    it("ne passent jamais par « Échec » quand ils finissent avec une pull request prête, même avant que bb dise leur arrêt", async () => {
+      let answer!: (reading: ProjectReading) => void;
+      const { threads, getDashboard, change, signals } = await developing(() => new Promise((resolve) => (answer = resolve)));
+
+      threads[0] = { ...threads[0]!, status: "idle" };
+      expect(shown(await getDashboard())).toEqual([["En développement", null]]);
+      await change("thread.idle", "t");
+      expect(shown(await getDashboard())).toEqual([["En développement", null]]);
+
+      const before = signals();
+      answer(ready([readyPullRequest]));
+      await vi.waitFor(() => expect(signals()).toBe(before + 1));
+      expect(shown(await getDashboard())).toEqual([["À relire", null]]);
+    });
+
+    it("le disent une fois GitHub relu, avec la fin de leur message, et pas tant que la relecture échoue", async () => {
+      let reading: ProjectReading = { kind: "failed", failure: "noAnswer" };
+      const { settled, change } = await developing(() => reading);
+      await change("thread.idle", "t", { status: "idle" });
+      expect(shown(await settled())).toEqual([["En développement", null]]);
+
+      reading = ready();
+      later(60);
+      const view = await settled();
+      expect(shown(view)).toEqual([["En développement", "Développement"]]);
+      expect(everyWorkstream(view)).toMatchObject([{ detail: "« Plus de place sur le disque. »" }]);
+    });
+
+    it("laissent à bb le temps de dire s'il les relance, puis préviennent l'app", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      const { settled, getDashboard, change, signals } = await developing(() => ready());
+      await change("thread.failed", "t", { status: "error" });
+      expect(shown(await settled())).toEqual([["En développement", null]]);
+      const before = signals();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(signals()).toBe(before + 1);
+      expect(shown(await getDashboard())).toEqual([["En développement", "Développement"]]);
+    });
+
+    it("ne passent pas par « Échec » quand bb relance enfin celui qui attendait une limite d'usage", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      const { queue, settled, getDashboard, change } = await developing(() => ready());
+      queue.push(makeQueueEntry({ threadId: "t", payload: { kind: "retry", attempt: 1, reason: "Rate limited", retryOfTurnRequestId: "req" } as never, sendAt: 9_000_000, state: "scheduled", waitingOn: { kind: "time" } as never }));
+      await change("thread.failed", "t", { status: "error" });
+      later(60);
+      await settled();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      // La relance vient de partir, et la liste des threads dit encore l'erreur.
+      queue.pop();
+      expect(shown(await getDashboard())).toEqual([["En développement", null]]);
+    });
+
+    it("ne le disent pas tant que bb garde leur relance après une panne, puis le disent si l'humain l'annule", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+      const { harness, queue, settled, getDashboard, change, signals } = await developing(() => ready());
+      const retry = makeQueueEntry({ threadId: "t", payload: { kind: "retry", attempt: 1, reason: "Provider unavailable", retryOfTurnRequestId: "req" } as never, sendAt: 9_000_000, state: "scheduled", waitingOn: { kind: "time" } as never });
+      queue.push(retry);
+      await change("thread.failed", "t", { status: "error" });
+      later(60);
+      await settled();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(shown(await getDashboard())).toEqual([["En développement", null]]);
+
+      queue.pop();
+      const before = signals();
+      await harness.emitThreadEvent("message.cancelled", { entry: retry });
+      expect(signals()).toBe(before + 1);
+      later(60);
+      await settled();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(shown(await getDashboard())).toEqual([["En développement", "Développement"]]);
+    });
+
+    it("le disent sans attendre quand bb avait signalé l'échec avant le démarrage du plugin, quelle que soit l'étape", async () => {
+      const { summarizeAll, settled } = await load([un], { un: () => read("Un") }, [thread("t", { status: "error" })], { t: [human("/triage 1")] });
+      await summarizeAll();
+
+      expect(shown(await settled())).toEqual([["À trier", "Tri"]]);
+    });
   });
 
   describe("qui attendent une limite d'usage", () => {

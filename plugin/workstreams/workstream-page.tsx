@@ -7,7 +7,7 @@ import { counted } from "@/lib/counted";
 import { cn } from "@/lib/utils";
 import { AgentMessage } from "../agent-message";
 import { useOpenThread } from "../thread-arrival";
-import { CARD, Empty, FoldButton, GithubLink, GroupTitle, Notice, RowFrame, UsageLimit, WorkstreamSummary } from "./card";
+import { CARD, Empty, FoldButton, GithubLink, GroupTitle, Notice, RowFrame, UsageLimit, WorkstreamSummary, stepTag } from "./card";
 import { PROJECT_FAILURES } from "./failures";
 import { HeaderTitleContent, PageTitle, type ReadAddress } from "./navigation";
 import type { PageThread, PageTicket, WorkstreamPage } from "./reader";
@@ -86,7 +86,7 @@ function WorkstreamPageContent({ page: { workstream, kindName, lastAgentMessage,
   return (
     <>
       <section aria-label={workstream.title} className={cn(CARD, "flex flex-col items-start gap-1.5 px-3 py-2.5")}>
-        <WorkstreamSummary workstream={workstream} tag={workstream.stepName} heading={<span className="text-muted-foreground">{kindName}</span>}>
+        <WorkstreamSummary workstream={workstream} tag={stepTag(workstream)} heading={<span className="text-muted-foreground">{kindName}</span>}>
           <h2 className="font-medium wrap-anywhere">{workstream.title}</h2>
         </WorkstreamSummary>
       </section>

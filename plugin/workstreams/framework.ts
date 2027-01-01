@@ -72,14 +72,15 @@ const toGithubNumber = ([, number, repositoryName, numberInUrl]: RegExpExecArray
 /** La commande d'étape qu'est ce message de l'humain, ou cette ligne d'un message de l'agent, et ce qu'il cite ; `null` s'il n'en est pas une. */
 export function readStepCommand(message: string): Omit<StepCommand, "at"> | null {
   const [, name = "", args = ""] = COMMAND.exec(message) ?? [];
-  const step = STEP_COMMANDS.get(name)?.step;
-  if (step === undefined) return null;
+  const known = STEP_COMMANDS.get(name);
+  if (known === undefined) return null;
+  const { step, ledByAgentAlone = false } = known;
   const opening = args.split("\n", 1)[0]!.replace(/^sur\s+/i, "");
   const cited: GithubNumber[] = [];
   CITED.lastIndex = 0;
   for (let match = CITED.exec(opening); match !== null; match = CITED.exec(opening)) cited.push(toGithubNumber(match));
   const later = cited.length === 0 ? CITED_LATER.exec(args) : null;
-  return { step, cited, citedLater: later && toGithubNumber(later) };
+  return { step, cited, citedLater: later && toGithubNumber(later), ledByAgentAlone };
 }
 
 /** La première commande d'étape qui ouvre une ligne de ce message de l'agent et que `accepts` retient, telle qu'il l'a écrite ; `null` sans elle. */
@@ -90,6 +91,15 @@ export function readGivenCommand(message: string, accepts: (command: Omit<StepCo
     return command !== null && accepts(command);
   }) ?? null;
 }
+
+/** Une ligne qui ne donne qu'une commande et ce qu'elle cite, habillée ou non de Markdown : une phrase qui s'ouvre sur une commande n'en est pas une. */
+const COMMAND_ALONE = /^[\s`>*-]*(\/[\w:-]+(?:[\s,]+(?:sur\s+)?(?:#?\d+|https:\/\/[^\s`]+))*)[\s`*.]*$/i;
+/** Ce message de l'agent sans ses lignes qui ne donnent qu'une commande d'étape, ni ses marques de bloc de code. */
+export const withoutGivenCommands = (message: string) =>
+  message
+    .split("\n")
+    .filter((line) => !/^\s*(?:```|~~~)/.test(line) && readStepCommand(COMMAND_ALONE.exec(line)?.[1] ?? "") === null)
+    .join("\n");
 
 const stepCommandFacts = (command: string) => STEP_COMMANDS.get(COMMAND.exec(command)?.[1] ?? "")!;
 /** Le libellé de l'action qui lance cette commande d'étape. */

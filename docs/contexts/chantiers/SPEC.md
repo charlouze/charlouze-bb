@@ -70,6 +70,10 @@ Un thread attend une réponse de l'humain s'il a une série en cours, une revue 
 
 Un thread attend une limite d'usage si bb doit le relancer seul quand cette limite sera levée. Il compte comme un thread qui travaille, et le dashboard montre l'heure où bb le relancera.
 
+Un thread que bb peut encore relancer seul ne compte pas comme arrêté.
+
+Le découpage d'une change spec, un développement ou une reprise a échoué si le thread qui s'en occupe s'est arrêté sans rien attendre, alors que le chantier est toujours à la même étape. Toute étape a échoué si bb signale l'échec de ce thread. Une change spec ou un lot dont tous les sous-tickets sont fermés n'a échoué que si bb le signale. Le chantier garde son étape, et le dashboard montre la fin du dernier message de l'agent.
+
 ## Aller où l'humain doit agir
 
 Si un thread s'occupe de l'étape, l'action du chantier ouvre ce thread, ou son thread enfant si c'est lui qui a posé une question, sauf si le thread est arrêté et donne la commande suivante. S'il y en a plusieurs, elle ouvre celui qui attend une réponse de l'humain, sinon celui qui travaille, sinon le dernier actif.

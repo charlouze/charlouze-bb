@@ -40,6 +40,7 @@ const project = (tickets: Ticket[], pullRequests: PullRequest[] = [], facts: Par
   readAt: 1000,
   failure: null,
   closed: { found: [], inProgress: false, failure: null },
+  outdated: false,
   ...facts,
 });
 const DAY = 24 * 3_600_000;
@@ -68,6 +69,8 @@ const thread = (entries: ThreadEntry[], facts: Partial<DashboardThread> = {}): D
   working: false,
   hasPendingInteraction: false,
   usageLimitRetryAt: null,
+  failureReported: false,
+  mayBeRetried: false,
   lastActiveAt: 1,
   summary: summarizeThread(entries, { working: facts.working ?? false }),
   sittingExpectation: null,
@@ -601,6 +604,104 @@ describe("un thread qui attend une limite d'usage", () => {
   });
 });
 
+describe("un échec", () => {
+  const SERIES = { currentSeries: { unansweredCount: 2 }, guidedReview: null };
+  const ready = project([ticket(1)]);
+  const conflicting = project([ticket(1)], [pullRequest(9, { conflicting: true, closes: [1] })]);
+  const toReview = project([ticket(1)], [pullRequest(9, { closes: [1] })]);
+  const toSlice = project([ticket(1, { kind: "changeSpec" })]);
+  const framing = project([ticket(1, { labelStep: "framing" })]);
+  const toTriage = project([ticket(1, { labelStep: "triage" })]);
+  const stoppedOn = (command: string, facts: Partial<DashboardThread> = {}) => thread([human(command), agent("Les tests n'ont pas pu tourner.")], facts);
+  const only = (project: DashboardProject, ...threads: DashboardThread[]) => everyWorkstream(readDashboard([project], threads))[0]!;
+  const reported = { failureReported: true };
+
+  it.each<[string, DashboardProject, string, Partial<DashboardThread>, string | null]>([
+    ["un découpage arrêté", toSlice, "/to-tickets 1", {}, "Cadrage"],
+    ["un développement arrêté", ready, "/implement 1", {}, "Développement"],
+    ["une reprise arrêtée", conflicting, "/rework-pr 9", {}, "Reprise"],
+    ["un cadrage arrêté", framing, "/grill-with-docs 1", {}, null],
+    ["l'écriture arrêtée d'une change spec, pas encore découpée", toSlice, "/to-spec 1", {}, null],
+    ["le découpage arrêté d'un ticket qui n'est pas une change spec", framing, "/to-tickets 1", {}, null],
+    ["une revue arrêtée", toReview, "/guided-review 9", {}, null],
+    ["un tri arrêté", toTriage, "/triage 1", {}, null],
+    ["un cadrage dont bb signale l'échec", framing, "/grill-with-docs 1", reported, "Cadrage"],
+    ["une revue dont bb signale l'échec", toReview, "/guided-review 9", reported, "Revue"],
+    ["un tri dont bb signale l'échec", toTriage, "/triage 1", reported, "Tri"],
+    ["un développement qui travaille", ready, "/implement 1", { working: true }, null],
+    ["un développement qui attend une réponse", ready, "/implement 1", { sittingExpectation: SERIES }, null],
+    ["un développement qui attend une limite d'usage", ready, "/implement 1", { ...reported, usageLimitRetryAt: 5000 }, null],
+    ["un développement que bb peut encore relancer", ready, "/implement 1", { ...reported, mayBeRetried: true }, null],
+    ["un développement archivé", ready, "/implement 1", { archived: true }, null],
+    ["un développement qui a mené à une pull request prête", toReview, "/implement 1", {}, null],
+  ])("se dit, ou non, pour %s", (_, project, command, facts, brokenOff) => {
+    expect(only(project, stoppedOn(command, facts)).brokenOff).toBe(brokenOff);
+  });
+
+  it("attend que GitHub soit relu depuis l'arrêt du thread, même si bb le signale", () => {
+    for (const facts of [{}, reported]) expect(only({ ...ready, outdated: true }, stoppedOn("/implement 1", facts))).toMatchObject({ brokenOff: null, detail: "Le thread s'est arrêté" });
+  });
+
+  it("attend aussi quand c'est un enfant du thread que bb peut encore relancer", () => {
+    expect(only(ready, stoppedOn("/implement 1"), thread([], { id: "enfant", parentId: "thr_1", ...reported, mayBeRetried: true })).brokenOff).toBeNull();
+  });
+
+  it.each<[string, DashboardProject, string, Step]>([
+    ["un cadrage", framing, "/grill-with-docs 1", "framing"],
+    ["une revue", toReview, "/guided-review 9", "review"],
+    ["un développement", ready, "/implement 1", "development"],
+  ])("ne laisse pas relancer %s que bb peut encore relancer seul : deux threads mèneraient la même étape", (_, project, command, step) => {
+    const request = { projectId: "proj_1", workstreamId: "proj_1/1", step };
+    const retried = stoppedOn(command, { ...reported, mayBeRetried: true });
+
+    expect(only(project, retried)).toMatchObject({ whoActs: "human", detail: "Le thread s'est arrêté, bb peut encore le relancer", action: { label: "Ouvrir le thread" }, secondAction: null });
+    expect(readLaunch(project, [retried], request)).toEqual({ kind: "refused", reason: "un thread s'occupe déjà de cette étape" });
+    expect(only(project, { ...retried, mayBeRetried: false }).secondAction).toMatchObject({ target: { kind: "launch" } });
+  });
+
+  it("ne laisse pas non plus relancer l'étape quand un autre thread, arrêté pour de bon depuis, s'en est occupé aussi", () => {
+    const retried = stoppedOn("/grill-with-docs 1", { ...reported, mayBeRetried: true });
+    const stopped = stoppedOn("/grill-with-docs 1", { id: "thr_2", lastActiveAt: 9 });
+
+    expect(only(framing, retried, stopped)).toMatchObject({ detail: "Le thread s'est arrêté, bb peut encore le relancer", secondAction: null });
+    expect(readLaunch(framing, [retried, stopped], { projectId: "proj_1", workstreamId: "proj_1/1", step: "framing" })).toMatchObject({ kind: "refused" });
+  });
+
+  it("ne se dit pas d'une change spec dont tous les sous-tickets sont fermés : son développement est allé au bout, sauf si bb signale son échec", () => {
+    const finished = project([ticket(1, { kind: "changeSpec", subTicketCount: 2 })]);
+
+    expect(only(finished, stoppedOn("/implement-spec 1")).brokenOff).toBeNull();
+    expect(only(finished, stoppedOn("/implement-spec 1", reported)).brokenOff).toBe("Développement");
+  });
+
+  it("se dit aussi, signalé par bb, d'une revue dont la review n'est pas postée, que l'action ouvre encore", () => {
+    const crashed = stoppedOn("/guided-review 9", { ...reported, sittingExpectation: { currentSeries: null, guidedReview: { unjudgedCount: 0, reviewPosted: false } } });
+
+    expect(only(toReview, crashed)).toMatchObject({ brokenOff: "Revue", detail: "« Les tests n'ont pas pu tourner. »", action: { label: "Relire" } });
+  });
+
+  it("laisse le chantier à son étape, à l'humain, avec la fin du message seule et de quoi relancer", () => {
+    expect(only(project([ticket(1, { kind: "batch" })]), stoppedOn("/implement 1"))).toMatchObject({
+      stepName: "En développement",
+      whoActs: "human",
+      detail: "« Les tests n'ont pas pu tourner. »",
+      action: { label: "Ouvrir le thread" },
+      secondAction: { label: "Relancer" },
+    });
+  });
+
+  it.each([
+    ["le dernier paragraphe, sans son Markdown", "Fait.\n\n## Suite\n\n- **Unity** ne répond pas,\n- voir [#12](https://github.com/moi/projet/issues/12) et `npm test`.\n", "« Unity ne répond pas, voir #12 et npm test. »"],
+    ["la fin d'un long paragraphe, coupée entre deux mots", `${"début ".repeat(40)}${"fin ".repeat(35).trim()}`, `« … ${"fin ".repeat(35).trim()} »`],
+    ["la raison, et non la commande qui la suit", "Plus de place sur le disque.\n\nPour relancer :\n\n```bash\n/mattpocock-skills:implement 1\n```", "« Plus de place sur le disque. »"],
+    ["la raison, même quand la commande est dans son paragraphe", "Plus de place sur le disque. Relance avec\n`/implement 1`", "« Plus de place sur le disque. Relance avec »"],
+    ["une phrase qui s'ouvre sur une commande", "Bilan.\n\n`/implement 1` s'est arrêté : plus de place.", "« /implement 1 s'est arrêté : plus de place. »"],
+    ["rien d'un message sans texte", "---\n", "Le thread s'est arrêté"],
+  ])("montre %s", (_, message, detail) => {
+    expect(only(ready, thread([human("/implement 1"), agent(message)])).detail).toBe(detail);
+  });
+});
+
 describe("le lancement d'une étape", () => {
   const request = (step: Step, number = 1) => ({ projectId: "proj_1", workstreamId: `proj_1/${number}`, step });
   const actions = (project: DashboardProject) => workstreams(project).map(({ action }) => action);
@@ -921,6 +1022,13 @@ describe("le tri d'un projet", () => {
     expect(readLaunch(toTriage(1, 2), [triaging], request)).toEqual({ kind: "refused", reason: "un tri travaille déjà sur ce projet" });
     // Le dernier ticket est trié, mais l'agent n'a pas fini.
     expect(projectTriages([project([])], triaging)).toMatchObject([{ tickets: [], working: true, action: opened }]);
+  });
+
+  it("arrêté, mais que bb peut encore relancer seul, n'en laisse pas partir un autre", () => {
+    const retried = { ...triaging, working: false, mayBeRetried: true };
+
+    expect(projectTriages([toTriage(1, 2)], retried)).toMatchObject([{ working: true, whoActs: "human", action: { label: "Ouvrir le thread" } }]);
+    expect(readLaunch(toTriage(1, 2), [retried], request)).toEqual({ kind: "refused", reason: "bb peut encore relancer le dernier tri de ce projet" });
   });
 
   it("reste celui du projet quand il cite un ticket au milieu d'une phrase", () => {

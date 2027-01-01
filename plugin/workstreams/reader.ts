@@ -4,7 +4,7 @@
 import { counted } from "../lib/counted";
 import type { ArrivalPlace } from "../sitting";
 import { PROJECT_FAILURES } from "./failures";
-import { LAUNCHED_COMMANDS, launchLabel, launchMessage, readCreations, readGivenCommand, readStepCommand } from "./framework";
+import { LAUNCHED_COMMANDS, launchLabel, launchMessage, readCreations, readGivenCommand, readStepCommand, withoutGivenCommands } from "./framework";
 import type { ClosedSubTickets, DashboardProject, DashboardThread, GithubNumber, LaunchRequest, ProjectFailure, PullRequest, Step, ThreadEntry, ThreadSummary, Ticket, TicketOrPullRequest } from "./model";
 
 /** Ce qui part dans le thread à créer, et son nom ; ou pourquoi rien ne part, tel que l'humain le lit. */
@@ -36,7 +36,9 @@ export interface Workstream {
   reference: string;
   title: string;
   whoActs: WhoActs;
-  /** Pourquoi c'est à l'humain, ou pourquoi il est en attente, puis le genre de son ticket principal et le nombre de ses sous-tickets. */
+  /** Si son étape a échoué, ce qu'elle est : « Développement » ; sinon `null`. */
+  brokenOff: string | null;
+  /** Pourquoi c'est à l'humain, dont la fin du dernier message de l'agent après un échec, ou pourquoi il est en attente, puis, sauf après un échec, le genre de son ticket principal et le nombre de ses sous-tickets. */
   detail: string | null;
   /** L'heure où bb relancera celui de ses threads qui attend une limite d'usage, la plus proche s'il y en a plusieurs ; `null` si aucun n'attend. */
   usageLimitRetryAt: number | null;
@@ -74,7 +76,7 @@ export interface ProjectTriage {
   projectName: string;
   /** Ceux du Backlog, du plus ancien au plus récent. */
   tickets: TicketLink[];
-  /** Si un thread trie le projet. */
+  /** Si un thread trie le projet, ou si bb peut encore relancer celui qui le triait. */
   working: boolean;
   /** L'heure où bb relancera ce thread, s'il attend une limite d'usage. */
   usageLimitRetryAt: number | null;
@@ -364,7 +366,7 @@ interface PlacedThreadWithoutStartedWorkstream extends ThreadWithoutStartedWorks
 /** Un chantier, et ce qui dit où le ranger dans chaque vue. */
 interface PlacedWorkstream extends Workstream, Placement {
   launchPermission: LaunchPermission;
-  /** Si le thread qui s'occupe de son étape s'est arrêté sans rien attendre de l'humain. */
+  /** Si le thread qui s'occupe de son étape s'est arrêté pour de bon sans rien attendre de l'humain. */
   stopped: boolean;
   started: boolean;
   /** L'ouverture de son ticket ; sans ticket, il est commencé, et elle ne sert pas. */
@@ -413,7 +415,7 @@ const toTicketLink = ({ kind, url }: Pick<Ticket, "kind" | "url">, detail: strin
 const toPullRequestLink = ({ number, url }: Pick<PullRequest, "number" | "url">, state: string): PageLink => ({ name: "La pull request", detail: `#${number} · ${state}`, label: "Voir", url });
 
 /** `threads` : du dernier actif au plus ancien. */
-const lastAgentMessageOf = (threads: TopThread[]) => threads.find(({ working }) => !working)?.summary?.lastAgentMessage ?? null;
+const lastAgentMessageOf = (threads: TopThread[]) => threads.find(({ activity }) => activity !== "working")?.summary?.lastAgentMessage ?? null;
 
 function kindName(mainTickets: Pick<Ticket, "kind">[]): string {
   const [mainTicket] = mainTickets;
@@ -423,9 +425,9 @@ function kindName(mainTickets: Pick<Ticket, "kind">[]): string {
 }
 
 function toPageThread(thread: TopThread): PageThread {
-  const { id, title, archived, working, usageLimitRetryAt, lastActiveAt } = thread;
+  const { id, title, archived, activity, usageLimitRetryAt, lastActiveAt } = thread;
   const expectation = archived ? null : expectationOf(thread);
-  const state = archived ? "archived" : expectation !== null ? "awaitingHuman" : working ? "working" : "stopped";
+  const state = archived ? "archived" : expectation !== null ? "awaitingHuman" : activity === "working" ? "working" : "stopped";
   return { id, title, state, usageLimitRetryAt, lastActiveAt, place: expectation?.place ?? "conversation" };
 }
 
@@ -443,12 +445,14 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
     const numbers = [...mainTickets, ...subTickets, ...pullRequests].map(({ number }) => number);
     const threads = topThreads.filter((thread) => attachedNumbers(project, thread).some((number) => numbers.includes(number)));
     const step = workingStep(threads) ?? (pullRequest ? pullRequestStep(pullRequest) : ticketStep(mainTicket!, subTickets));
-    const attending = leadingThread(threads.filter((thread) => attendsTo(step, thread, threads)));
+    const attendingThreads = threads.filter((thread) => attendsTo(step, thread, threads));
+    const attending = leadingThread(attendingThreads);
     const blockedBy = step === "development" && !pullRequest ? mainTicket!.blockers.filter(({ open }) => open).map(({ reference, url }) => ({ reference, url })) : [];
     const awaitingAnswer = subTickets.filter(awaitsAnswer);
     const subTicketsClosed = LAUNCHED_FROM_TICKET.includes(step) && mainTickets.length > 0 && mainTickets.every((ticket) => hasOnlyClosedSubTickets(ticket, tickets));
-    const stopped = attending !== null && hasStopped(attending);
-    // Une étape dont un thread s'occupe ne se lance pas ; arrêtée, elle se relance.
+    const mayResume = attendingThreads.some(({ activity }) => activity === "mayResume");
+    const stopped = attending !== null && !mayResume && hasStopped(attending);
+    // Une étape dont un thread s'occupe ne se lance pas ; arrêtée pour de bon, elle se relance.
     const obstacle = obstacleOf(attending !== null && !stopped, subTicketsClosed, blockedBy);
     const nextCommand = nextCommandOf(project, step, numbers, attending === null ? threads : [attending]);
     const launch = obstacle === null ? launchOf(step, mainTickets, pullRequest, stopped, nextCommand?.command ?? null) : null;
@@ -461,12 +465,13 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
       otherWork: EXCLUSIVE_STEPS.includes(step) ? exclusiveWork : null,
     });
     // Un tri qui travaille ne mène pas l'étape, mais sa question attend l'humain elle aussi.
-    const awaiting = [attending, ...threads.filter(({ working }) => working)].flatMap((thread) => (thread && expectationOf(thread)) ?? [])[0];
+    const awaiting = [attending, ...threads.filter(({ activity }) => activity === "working")].flatMap((thread) => (thread && expectationOf(thread)) ?? [])[0];
     // Une pull request en brouillon est en développement, même sans thread.
     const underway = attending !== null || (step === "development" && pullRequest !== undefined);
-    const { withoutThread, withThread = withoutThread } = stepOf(step);
+    const { name: stepNoun, withoutThread, withThread = withoutThread } = stepOf(step);
+    const brokenOff = attending !== null && !project.outdated && hasBrokenOff(step, attending, mainTicket, subTicketsClosed);
     const reason = joinDetails(
-      awaiting?.reason ?? (step === "merge" ? mergeReason(pullRequest!) : stopped ? "Le thread s'est arrêté" : null),
+      (brokenOff ? endOfMessage(attending) : null) ?? awaiting?.reason ?? (step === "merge" ? mergeReason(pullRequest!) : stopped ? "Le thread s'est arrêté" : mayResume ? "Le thread s'est arrêté, bb peut encore le relancer" : null),
       subTicketsClosed ? SUB_TICKETS_CLOSED : null,
       otherWork,
     );
@@ -478,7 +483,8 @@ function readWorkstreams(project: DashboardProject, topThreads: TopThread[]): Pl
       reference,
       title: subject.title,
       whoActs: whoActsOn(threads, attending, awaiting !== undefined, blockedBy.length > 0 || (attending === null && otherWork !== null)),
-      detail: joinDetails(reason, mainTickets.length === 1 ? kindDetail(mainTicket!) : null),
+      brokenOff: brokenOff ? stepNoun : null,
+      detail: joinDetails(reason, mainTickets.length === 1 && !brokenOff ? kindDetail(mainTicket!) : null),
       usageLimitRetryAt: earliestRetryAt(threads),
       action:
         (launchesNextCommand ? launchAction : actionOf(step, attending, pullRequest, [...mainTickets, ...subTickets].find(awaitsAnswer))) ??
@@ -561,6 +567,7 @@ function readFinishedWorkstreams(project: DashboardProject, topThreads: TopThrea
         title: subject.title,
         // Plus personne n'a à agir.
         whoActs: "waiting",
+        brokenOff: null,
         usageLimitRetryAt: null,
         detail: mainTicket?.kind ? KIND_NAMES[mainTicket.kind] : null,
         action: null,
@@ -598,7 +605,7 @@ function readThreadsWithoutStartedWorkstream(projects: DashboardProject[], topTh
     const project = projects.find(({ id, lastReading }) => id === thread.projectId && lastReading !== null);
     const command = thread.summary?.commands.at(-1);
     const expectation = expectationOf(thread);
-    if (project === undefined || command === undefined || thread.archived || (!thread.working && expectation === null) || hasStartedWorkstream(thread)) return [];
+    if (project === undefined || command === undefined || thread.archived || (thread.activity !== "working" && expectation === null) || hasStartedWorkstream(thread)) return [];
     const { name, withThread = name } = stepOf(command.step);
     return {
       threadId: thread.id,
@@ -644,14 +651,14 @@ function readProjectTriage(
   topThreads: TopThread[],
   workstreams: PlacedWorkstream[],
 ): Pick<ProjectTriage, "working" | "usageLimitRetryAt" | "whoActs" | "action"> & Pick<LaunchDecision, "launchPermission"> {
-  const thread = leadingThread(topThreads.filter((thread) => thread.working && triagesProject(project, thread)));
+  const thread = leadingThread(topThreads.filter((thread) => thread.activity !== "stopped" && triagesProject(project, thread)));
   if (thread !== null)
     return {
       working: true,
       usageLimitRetryAt: thread.usageLimitRetryAt,
       whoActs: whoActsOn([thread], thread, false, false),
       action: openingOf(thread),
-      launchPermission: { kind: "refused", reason: "un tri travaille déjà sur ce projet" },
+      launchPermission: { kind: "refused", reason: thread.activity === "working" ? "un tri travaille déjà sur ce projet" : "bb peut encore relancer le dernier tri de ce projet" },
     };
   const count = workstreams.filter(({ step }) => step === "triage").length;
   const launch = count === 0 ? { refusal: "il n'y a plus de ticket à trier" } : { label: count === 1 ? "Trier" : `Trier les ${count}`, command: LAUNCHED_COMMANDS.triage };
@@ -668,8 +675,14 @@ function topThreadFinder(threads: DashboardThread[]) {
   };
 }
 
-/** Un thread de premier niveau, qui travaille si lui ou l'un de ses enfants travaille ou attend une limite d'usage. Son `usageLimitRetryAt` est l'heure la plus proche, et `null` tant que l'un d'eux travaille vraiment. Son `hasPendingInteraction`, lui, ne dit rien de ses enfants : lire `askingThreadId`. */
-interface TopThread extends DashboardThread {
+/**
+ * Ce que fait un thread de premier niveau, ses enfants compris : `working` s'il travaille ou attend une limite d'usage, `mayResume` si bb peut
+ * encore le relancer seul, `stopped` s'il est arrêté pour de bon ou archivé.
+ */
+type Activity = "working" | "mayResume" | "stopped";
+/** Un thread de premier niveau. Son `usageLimitRetryAt` est l'heure la plus proche de lui et de ses enfants, et `null` tant que l'un d'eux travaille vraiment. Son `hasPendingInteraction`, lui, ne dit rien d'eux : lire `askingThreadId`. */
+interface TopThread extends Omit<DashboardThread, "working" | "mayBeRetried"> {
+  activity: Activity;
   /** Celui qui pose une question à l'humain, lui-même ou l'un de ses enfants, ou `null`. */
   askingThreadId: string | null;
 }
@@ -677,25 +690,31 @@ interface TopThread extends DashboardThread {
 function readTopThreads(threads: DashboardThread[], projects: DashboardProject[]): TopThread[] {
   const topThreadOf = topThreadFinder(threads);
   const working = new Set(threads.filter((thread) => thread.working).map(topThreadOf));
+  const mayResume = new Set(threads.filter((thread) => thread.mayBeRetried).map(topThreadOf));
   const retryAtOf = (topThread: DashboardThread) => (working.has(topThread) ? null : earliestRetryAt(threads.filter((thread) => topThreadOf(thread) === topThread)));
   const asking = threads.filter((thread) => thread.hasPendingInteraction);
   const askingIn = (topThread: DashboardThread) => (topThread.hasPendingInteraction ? topThread : asking.find((thread) => topThreadOf(thread) === topThread));
   return threads
     .filter((thread) => topThreadOf(thread) === thread)
     .map((thread) => {
+      const { working: _, mayBeRetried: __, ...facts } = thread;
       const usageLimitRetryAt = thread.archived ? null : retryAtOf(thread);
+      const activity = thread.archived ? "stopped" : working.has(thread) || usageLimitRetryAt !== null ? "working" : mayResume.has(thread) ? "mayResume" : "stopped";
       return {
-        ...thread,
+        ...facts,
+        activity,
         usageLimitRetryAt,
-        working: (working.has(thread) && !thread.archived) || usageLimitRetryAt !== null,
         askingThreadId: askingIn(thread)?.id ?? null,
         sittingExpectation: thread.sittingExpectation && reviewsClosedPullRequest(thread, projects) ? { ...thread.sittingExpectation, guidedReview: null } : thread.sittingExpectation,
       };
     });
 }
 
+/** Ce que les commandes d'un thread disent de lui, que l'on sache ou non ce que font ses enfants. */
+type CommandedThread = Pick<DashboardThread, "projectId" | "summary">;
+
 /** La première des heures où bb relancera ceux de ces threads qui attendent une limite d'usage, ou `null`. */
-function earliestRetryAt(threads: DashboardThread[]): number | null {
+function earliestRetryAt(threads: Pick<DashboardThread, "usageLimitRetryAt">[]): number | null {
   const times = threads.flatMap(({ usageLimitRetryAt }) => usageLimitRetryAt ?? []);
   return times.length === 0 ? null : Math.min(...times);
 }
@@ -716,13 +735,13 @@ function reviewsClosedPullRequest(thread: DashboardThread, projects: DashboardPr
 }
 
 /** Si la dernière commande de ce thread est un tri sans numéro au début, qui concerne tout ce projet. */
-function triagesProject({ id }: Pick<DashboardProject, "id">, { projectId, summary }: DashboardThread): boolean {
+function triagesProject({ id }: Pick<DashboardProject, "id">, { projectId, summary }: CommandedThread): boolean {
   const last = summary?.commands.at(-1);
   return projectId === id && last?.step === "triage" && last.cited.length === 0;
 }
 
 /** Les numéros des tickets et des pull requests de ce projet auxquels ce thread est rattaché. */
-function attachedNumbers(project: Pick<DashboardProject, "id" | "repositoryName">, { projectId, summary }: DashboardThread): number[] {
+function attachedNumbers(project: Pick<DashboardProject, "id" | "repositoryName">, { projectId, summary }: CommandedThread): number[] {
   if (summary === null) return [];
   const { commands, created } = summary;
   const cited = commands.flatMap((command) => command.cited);
@@ -740,7 +759,7 @@ const ownNumbers = ({ id, repositoryName }: Pick<DashboardProject, "id" | "repos
     .map(({ number }) => number);
 
 /** Parmi les numéros auxquels ce thread est rattaché, ceux qu'il a cadrés : ceux que citent ses commandes de cadrage et, si aucune ne cite rien au début, ceux qu'il a créés. */
-function framedNumbers(project: DashboardProject, thread: DashboardThread): number[] {
+function framedNumbers(project: DashboardProject, thread: CommandedThread): number[] {
   if (thread.summary === null) return [];
   const attached = attachedNumbers(project, thread);
   const framing = thread.summary.commands.filter(({ step }) => step === "framing");
@@ -748,20 +767,44 @@ function framedNumbers(project: DashboardProject, thread: DashboardThread): numb
 }
 
 /** La dernière commande d'étape d'un thread rattaché, qui en a toujours une. */
-const lastCommand = ({ summary }: DashboardThread) => summary!.commands.at(-1)!;
+const lastCommand = ({ summary }: CommandedThread) => summary!.commands.at(-1)!;
 
 /** L'étape que donnent à un chantier ceux de ses threads qui travaillent, ou `null`. */
-function workingStep(threads: DashboardThread[]): Step | null {
-  const commands = threads.filter(({ working }) => working).map(lastCommand);
+function workingStep(threads: TopThread[]): Step | null {
+  const commands = threads.filter(({ activity }) => activity === "working").map(lastCommand);
   const latest = commands.filter(({ step }) => step !== "triage").sort((a, b) => a.at - b.at).at(-1);
   return latest?.step ?? null;
 }
 
 /** Si ce thread, parmi ceux du chantier, s'occupe de cette étape. Celui qui y travaille s'en occupe, même si un autre est passé ensuite à une autre étape. */
-function attendsTo(step: Step, thread: DashboardThread, threads: DashboardThread[]): boolean {
+function attendsTo(step: Step, thread: TopThread, threads: TopThread[]): boolean {
   const last = lastCommand(thread);
   if (thread.archived || last.step !== step) return false;
-  return thread.working || !threads.some((other) => other !== thread && other.summary!.commands.some((command) => command.at > last.at && command.step !== step));
+  return thread.activity === "working" || !threads.some((other) => other !== thread && other.summary!.commands.some((command) => command.at > last.at && command.step !== step));
+}
+
+/** Si ce thread, arrêté, devait mener l'étape au bout sans l'humain : le découpage d'une change spec, un développement ou une reprise. */
+const leftUnfinished = (step: Step, thread: CommandedThread, mainTicket: Ticket | undefined) => lastCommand(thread).ledByAgentAlone && (step !== "framing" || mainTicket?.kind === "changeSpec");
+
+/** Si le thread `attending`, qui s'occupe de cette étape, s'est arrêté sans la mener au bout. Ce que bb signale vaut même si une séance attend l'humain ; et tous ses sous-tickets fermés, un développement est allé au bout. */
+const hasBrokenOff = (step: Step, attending: TopThread, mainTicket: Ticket | undefined, subTicketsClosed: boolean) =>
+  attending.activity === "stopped" && (attending.failureReported || (hasStopped(attending) && !subTicketsClosed && leftUnfinished(step, attending, mainTicket)));
+
+/** Ce qu'une carte montre au plus du dernier message de l'agent. */
+const MESSAGE_END_LENGTH = 140;
+/** La fin du dernier message de l'agent dans ce thread, entre guillemets et sans Markdown : son dernier paragraphe, coupé à gauche s'il est long, sans compter une commande d'étape ni ce qui l'annonce ; `null` sans texte. */
+function endOfMessage({ summary }: CommandedThread): string | null {
+  const paragraphs = withoutGivenCommands(summary?.lastAgentMessage ?? "").split(/\n\s*\n/).map((paragraph) =>
+    paragraph
+      .replace(/^\s*(?:[-*+>]|#+|\d+\.)\s+/gm, "")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\*\*|`/g, "")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+  const last = paragraphs.filter((paragraph) => /[\p{L}\p{N}]/u.test(paragraph) && !paragraph.endsWith(":")).at(-1);
+  if (last === undefined) return null;
+  return last.length <= MESSAGE_END_LENGTH ? `« ${last} »` : `« … ${last.slice(-MESSAGE_END_LENGTH).replace(/^\S*\s/, "")} »`;
 }
 
 /** Ce que ce thread attend de l'humain, le libellé de l'action qui y mène, et où elle fait arriver, dans quel thread ; `null` s'il n'attend rien. */
@@ -778,8 +821,8 @@ function expectationOf({ id, askingThreadId, sittingExpectation }: TopThread): {
   return { reason: unjudgedCount === 0 ? "Revue en cours · review pas encore postée" : `Revue prête · ${counted(unjudgedCount, "élément", "éléments")} à juger`, label: "Relire", threadId: id, place: "guidedReview" };
 }
 
-/** Si ce thread, non archivé, s'est arrêté sans rien attendre de l'humain. */
-const hasStopped = (thread: TopThread) => !thread.archived && !thread.working && expectationOf(thread) === null;
+/** Si ce thread, non archivé, s'est arrêté pour de bon sans rien attendre de l'humain. */
+const hasStopped = (thread: TopThread) => !thread.archived && thread.activity === "stopped" && expectationOf(thread) === null;
 
 /** La commande suivante du chantier qui réunit `numbers`, et celui de ces threads qui la donne, le dernier actif s'ils sont plusieurs ; `null` sans elle. */
 function nextCommandOf(project: DashboardProject, step: Step, numbers: number[], threads: TopThread[]): { command: string; thread: TopThread } | null {
@@ -796,7 +839,7 @@ function nextCommandOf(project: DashboardProject, step: Step, numbers: number[],
 /** Celui de ces threads qu'ouvre l'action : celui qui attend l'humain, sinon celui qui travaille, sinon le dernier actif. */
 function leadingThread(threads: TopThread[]): TopThread | null {
   const byPriority = (a: TopThread, b: TopThread) =>
-    Number(expectationOf(b) !== null) - Number(expectationOf(a) !== null) || Number(b.working) - Number(a.working) || b.lastActiveAt - a.lastActiveAt;
+    Number(expectationOf(b) !== null) - Number(expectationOf(a) !== null) || Number(b.activity === "working") - Number(a.activity === "working") || b.lastActiveAt - a.lastActiveAt;
   return [...threads].sort(byPriority)[0] ?? null;
 }
 
@@ -804,7 +847,7 @@ function leadingThread(threads: TopThread[]): TopThread | null {
 function readExclusiveWork(project: DashboardProject, topThreads: TopThread[]): string | null {
   const thread = topThreads.find((thread) => {
     const step = thread.summary?.commands.at(-1)?.step;
-    return thread.working && step !== undefined && EXCLUSIVE_STEPS.includes(step) && (thread.projectId === project.id || attachedNumbers(project, thread).length > 0);
+    return thread.activity === "working" && step !== undefined && EXCLUSIVE_STEPS.includes(step) && (thread.projectId === project.id || attachedNumbers(project, thread).length > 0);
   });
   if (thread === undefined) return null;
   const name = lastCommand(thread).step === "rework" ? "Reprise" : "Développement";
@@ -815,7 +858,7 @@ function readExclusiveWork(project: DashboardProject, topThreads: TopThread[]): 
 /** `attending` : le thread qui s'occupe de l'étape. `awaiting` : ce thread, ou un autre qui travaille, attend une réponse. `held` : il est bloqué, ou un autre développement empêche de lancer son étape. */
 function whoActsOn(threads: TopThread[], attending: TopThread | null, awaiting: boolean, held: boolean): WhoActs {
   if (attending !== null && expectationOf(attending) !== null) return "human";
-  if (threads.some((thread) => thread.working && expectationOf(thread) === null)) return "agent";
+  if (threads.some((thread) => thread.activity === "working" && expectationOf(thread) === null)) return "agent";
   // Une réponse attendue passe avant un blocage : l'attente la cacherait.
   return held && !awaiting ? "waiting" : "human";
 }
@@ -841,7 +884,7 @@ interface StepLaunch {
   label: string;
   command: string;
 }
-/** Le lancement de cette étape, par la commande suivante s'il y en a une ; `null` si elle ne se lance pas. `stopped` : un thread s'en est occupé, puis s'est arrêté. */
+/** Le lancement de cette étape, par la commande suivante s'il y en a une ; `null` si elle ne se lance pas. `stopped` : un thread s'en est occupé, puis s'est arrêté pour de bon. */
 function launchOf(step: Step, mainTickets: Ticket[], pullRequest: PullRequest | undefined, stopped: boolean, nextCommand: string | null): StepLaunch | null {
   // Le développement d'une pull request sans ticket ne se lance pas.
   if (step === "development" && mainTickets.length === 0) return null;

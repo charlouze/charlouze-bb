@@ -124,6 +124,8 @@ export interface DashboardProject {
   /** Pourquoi la dernière tentative a échoué, ou `null` si elle a réussi. */
   failure: ProjectFailure | null;
   closed: ClosedNumbers;
+  /** Si un thread rattaché s'est arrêté depuis le début de sa dernière lecture réussie, qui ne dit peut-être pas ce qu'il vient de faire. */
+  outdated: boolean;
 }
 
 /** Le numéro d'un ticket ou d'une pull request que cite ou crée un thread. */
@@ -141,6 +143,8 @@ export interface StepCommand {
   cited: GithubNumber[];
   /** Si elle ne cite rien au début, le premier ticket ou la première pull request qu'elle cite plus loin, ou `null`. */
   citedLater: GithubNumber | null;
+  /** Si l'agent la mène sans l'humain, et va au bout sans s'arrêter : un découpage, un développement ou une reprise. */
+  ledByAgentAlone: boolean;
   at: number;
 }
 export interface ThreadSummary {
@@ -162,6 +166,10 @@ export interface DashboardThread {
   hasPendingInteraction: boolean;
   /** L'heure où bb le relancera seul, s'il attend une limite d'usage, sinon `null`. Il compte alors comme un thread qui travaille, même si `working` dit que non. */
   usageLimitRetryAt: number | null;
+  /** Si bb signale son échec. */
+  failureReported: boolean;
+  /** Si bb doit encore le relancer seul, ou vient de signaler son échec sans avoir encore dit s'il le fera : il est trop tôt pour le dire échoué. */
+  mayBeRetried: boolean;
   lastActiveAt: number;
   /** `null` tant qu'il n'est pas résumé, et pour un thread enfant, dont seul l'état compte. */
   summary: ThreadSummary | null;

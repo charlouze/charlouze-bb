@@ -38,6 +38,11 @@ Les chantiers ouverts pas encore commencés.
 _Avoid_: file
 _Code_: `backlog`, « Backlog » dans l'interface
 
+**Échec** :
+Une étape dont le thread s'est arrêté sans être allé au bout.
+_Avoid_: arrêté, qui se dit aussi d'un thread qui a fini
+_Code_: `brokenOff`, « Échec » dans l'interface
+
 **Commande suivante** :
 La commande de l'étape du chantier que donne le dernier message d'un thread arrêté.
 _Code_: `nextCommand`
