@@ -1,11 +1,12 @@
 // L'entrée hôte du plugin : elle lit GitHub par le `gh` de l'humain, les reviews d'une pull request sur la machine du thread, et un projet,
-// pour le dashboard, sur la sienne. Elle ne fait que lire, et traduit les états de GitHub : aucun n'en sort tel quel.
+// pour le dashboard, sur la sienne, où elle lit aussi par `git` le remote que bb ne connaît pas. Elle ne fait que lire, et traduit les états de GitHub : aucun n'en sort tel quel.
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { GithubReading, ReadFailure } from "./guided-review/reader";
 import { hostContract } from "./host-contract";
 import { runGh } from "./lib/gh";
 import { readClosedSubTickets, readProject } from "./workstreams/github";
+import { readRemote } from "./workstreams/remote";
 
 /** Sous les 30 secondes que bb laisse à l'appel : au-delà, il échouerait sans dire pourquoi. */
 const ANSWER_TIMEOUT_MS = 20_000;
@@ -44,6 +45,7 @@ export default experimental_defineHostEntry({
       const { stdout, failureIfUnreadable } = await runGh(args, withTimeout(signal));
       return readResponse(stdout) ?? failed(failureIfUnreadable);
     },
+    readRemote: ({ path }, { signal }) => readRemote(path, withTimeout(signal)),
     readProject: (repository, { signal }) => readProject(repository, withTimeout(signal)),
     readClosedSubTickets: ({ repository, mainTickets }, { signal }) => readClosedSubTickets(repository, mainTickets, withTimeout(signal)),
   },
