@@ -50,29 +50,21 @@ function countSaves(key: string, change: 1 | -1) {
   listeners.forEach((listener) => listener());
 }
 
-const REREAD_DELAY_MS = 2000;
-
-async function rereadLater(key: string, refetch: Refetch) {
-  do await new Promise((resolve) => setTimeout(resolve, REREAD_DELAY_MS));
-  while (!(await refetch({ silent: true })));
-  countSaves(key, -1);
-}
-
 /**
- * Enregistre par `save` ce que l'envoi emportera, puis relit la vue par `refetch`. L'envoi attend que la vue le contienne : d'ici
- * là, le message partirait sans. Une relecture ratée ne retient que l'envoi, et se redemande jusqu'à réussir.
+ * Enregistre par `save` ce que l'envoi emportera, puis relit la vue par `refetch`. L'envoi attend que chaque surface montre une vue
+ * qui le contient : d'ici là, le message partirait sans. Une relecture ratée ne retient que l'envoi.
  */
 export async function whileSaving(threadId: string, sendingId: string, save: () => Promise<unknown>, refetch: Refetch): Promise<void> {
   const key = sendingKey(threadId, sendingId);
   countSaves(key, 1);
-  let reread = true;
   try {
     await save();
-    reread = await refetch();
-  } finally {
-    if (reread) countSaves(key, -1);
-    else void rereadLater(key, refetch);
+  } catch (cause) {
+    countSaves(key, -1);
+    throw cause;
   }
+  const { caughtUp } = await refetch();
+  void caughtUp.then(() => countSaves(key, -1));
 }
 
 /** Vrai tant que quelque chose que l'envoi emportera s'enregistre. */
