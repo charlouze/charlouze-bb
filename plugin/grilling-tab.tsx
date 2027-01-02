@@ -1,5 +1,5 @@
 // L'onglet Grilling : le suivi par vues, en lecture seule, et, quand le panneau couvre le thread, la série en cours, où l'on répond.
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentMessage } from "./agent-message";
 import { Adrs, Decisions, PastQuestions, PendingQuestions, QuestionsSection, Terms } from "./follow-up";
 import { useGrillingView } from "./grilling-view";
@@ -34,14 +34,15 @@ function GrillingTabContent({ threadId }: { threadId: string }) {
   const prefix = useId();
   const scroller = useRef<HTMLDivElement>(null);
   const questionsScrollTop = useRef(0);
+  // La place retenue ne vaut que pour sa série. L'oublier avant l'affichage, sinon on effacerait celle que l'humain vient de
+  // laisser ; et avant la remise en place ci-dessous, qui la lit.
+  useLayoutEffect(() => {
+    questionsScrollTop.current = 0;
+  }, [view?.currentSeries?.seriesId]);
   // Les vues défilent dans la même zone : Questions retrouve sa place, une autre s'ouvre en haut.
   useLayoutEffect(() => {
     if (scroller.current !== null) scroller.current.scrollTop = selected === "questions" ? questionsScrollTop.current : 0;
   }, [selected]);
-  // Une nouvelle série s'ouvre en haut : la place retenue était celle d'une autre liste.
-  useEffect(() => {
-    questionsScrollTop.current = 0;
-  }, [view?.currentSeries?.seriesId]);
   if (view === null) return null;
 
   const { currentSeries, decisions, pending, past, terms, adrs } = view;
