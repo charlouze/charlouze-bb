@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { GithubReading, ReadFailure } from "./guided-review/reader";
 import { hostContract } from "./host-contract";
 import { runGh } from "./lib/gh";
-import { readClosedSubTickets, readProject } from "./workstreams/github";
+import { readClosedSubTickets, readNumbers, readProject } from "./workstreams/github";
 import { readRemote } from "./workstreams/remote";
 
 /** Sous les 30 secondes que bb laisse à l'appel : au-delà, il échouerait sans dire pourquoi. */
@@ -48,6 +48,7 @@ export default experimental_defineHostEntry({
     readRemote: ({ path }, { signal }) => readRemote(path, withTimeout(signal)),
     readProject: (repository, { signal }) => readProject(repository, withTimeout(signal)),
     readClosedSubTickets: ({ repository, mainTickets }, { signal }) => readClosedSubTickets(repository, mainTickets, withTimeout(signal)),
+    readNumbers: ({ repository, numbers }, { signal }) => readNumbers(repository, numbers, withTimeout(signal)),
   },
 });
 

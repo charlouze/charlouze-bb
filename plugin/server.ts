@@ -256,6 +256,7 @@ export default async function plugin(bb: BbPluginApi) {
       readRemote: (path, hostId) => host.call("readRemote", { path }, { hostId }),
       readProject: (repository, hostId) => host.call("readProject", repository, { hostId }),
       readClosedSubTickets: (repository, mainTickets, hostId) => host.call("readClosedSubTickets", { repository, mainTickets }, { hostId }),
+      readNumbers: (repository, numbers, hostId) => host.call("readNumbers", { repository, numbers }, { hostId }),
     },
     // Codex replie ses tours terminés, et avec eux les commandes de l'agent.
     (threadId) => readTimeline(bb, threadId, { includeNestedRows: "true" }),

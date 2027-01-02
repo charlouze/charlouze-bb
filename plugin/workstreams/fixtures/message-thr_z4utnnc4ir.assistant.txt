@@ -1,0 +1,17 @@
+Exact : [la PR #289](https://github.com/charlouze/charlouze-skills/pull/289) livre les deux et elle est prête à relire. Les tickets [#282](https://github.com/charlouze/charlouze-skills/issues/282) et [#288](https://github.com/charlouze/charlouze-skills/issues/288) se fermeront à sa fusion, leurs labels n'ont pas à changer. Ma commande précédente les nommait encore : ne la lance pas.
+
+La suite, d'abord la relecture, dans une nouvelle session :
+
+```text
+/charlouze-skills:guided-review 289
+```
+
+Puis, une fois [#289](https://github.com/charlouze/charlouze-skills/pull/289) fusionnée, les deux tickets restants :
+
+```text
+/mattpocock-skills:implement #283 #287
+```
+
+Je conseille d'attendre cette fusion : [#289](https://github.com/charlouze/charlouze-skills/pull/289) modifie le README, que [#283](https://github.com/charlouze/charlouze-skills/issues/283) et [#287](https://github.com/charlouze/charlouze-skills/issues/287) modifient aussi. Les lancer avant risque un conflit.
+
+Je n'ai pas relu le contenu de la PR, seulement son état et ses fichiers.

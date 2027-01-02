@@ -1,12 +1,13 @@
-// La page d'un chantier : son étape, son action, ses tickets, ses threads et ses liens vers GitHub.
+// La page d'un chantier : son étape, son action, le dernier message de l'agent, ses tickets, ses threads et ses liens vers GitHub.
 import { useState, type ReactNode } from "react";
 import { experimental_Icon as Icon, useRpc } from "@get-bb/plugin-sdk/app";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/tag";
 import { counted } from "@/lib/counted";
 import { cn } from "@/lib/utils";
+import { AgentMessage } from "../agent-message";
 import { useOpenThread } from "../thread-arrival";
-import { CARD, Empty, FoldButton, GithubLink, GroupTitle, Notice, RowFrame, WorkstreamSummary } from "./card";
+import { CARD, Empty, FoldButton, GithubLink, GroupTitle, Notice, RowFrame, UsageLimit, WorkstreamSummary, stepTag } from "./card";
 import { PROJECT_FAILURES } from "./failures";
 import { HeaderTitleContent, PageTitle, type ReadAddress } from "./navigation";
 import type { PageThread, PageTicket, WorkstreamPage } from "./reader";
@@ -75,7 +76,7 @@ export function OpenedWorkstream({ opened: { projectId, number }, address: { vie
   );
 }
 
-function WorkstreamPageContent({ page: { workstream, kindName, tickets, closedSubTicketsPending, closedSubTicketsFailure, threads, links } }: { page: WorkstreamPage }) {
+function WorkstreamPageContent({ page: { workstream, kindName, lastAgentMessage, tickets, closedSubTicketsPending, closedSubTicketsFailure, threads, links } }: { page: WorkstreamPage }) {
   const awaitingCount = tickets.filter(({ state }) => state === "awaitingAnswer").length;
   const closedCount = tickets.filter(({ state }) => state === "closed").length;
   const firstCount = Math.max(SHOWN_TICKETS, awaitingCount);
@@ -85,10 +86,15 @@ function WorkstreamPageContent({ page: { workstream, kindName, tickets, closedSu
   return (
     <>
       <section aria-label={workstream.title} className={cn(CARD, "flex flex-col items-start gap-1.5 px-3 py-2.5")}>
-        <WorkstreamSummary workstream={workstream} tag={workstream.stepName} heading={<span className="text-muted-foreground">{kindName}</span>}>
+        <WorkstreamSummary workstream={workstream} tag={stepTag(workstream)} heading={<span className="text-muted-foreground">{kindName}</span>}>
           <h2 className="font-medium wrap-anywhere">{workstream.title}</h2>
         </WorkstreamSummary>
       </section>
+      {lastAgentMessage !== null && (
+        <PageSection name="Dernier message">
+          <AgentMessage text={lastAgentMessage} foldedLines={10} />
+        </PageSection>
+      )}
       {(tickets.length > 0 || closedSubTicketsPending || closedSubTicketsFailure !== null) && (
         <PageSection name="Tickets" count={closedSubTicketsPending || closedSubTicketsFailure !== null ? counted(tickets.length - closedCount, "ouvert", "ouverts") : `${closedCount} sur ${tickets.length}`}>
           {closedSubTicketsFailure !== null && <Notice role="status">Les tickets fermés ne se lisent pas : {PROJECT_FAILURES[closedSubTicketsFailure]}.</Notice>}
@@ -187,7 +193,7 @@ function ThreadRows({ threads }: { threads: PageThread[] }) {
   const openThread = useOpenThread();
   return (
     <Rows>
-      {threads.map(({ id, title, state, lastActiveAt, place }) => (
+      {threads.map(({ id, title, state, usageLimitRetryAt, lastActiveAt, place }) => (
         <RowFrame
           key={id}
           title={title}
@@ -197,7 +203,9 @@ function ThreadRows({ threads }: { threads: PageThread[] }) {
             </Button>
           }
         >
-          <p className="text-muted-foreground">{threadDetail(state, lastActiveAt)}</p>
+          {/* Une réponse attendue se dit aussi : l'humain n'a pas à attendre bb pour la donner. */}
+          {(usageLimitRetryAt === null || state === "awaitingHuman") && <p className="text-muted-foreground">{threadDetail(state, lastActiveAt)}</p>}
+          <UsageLimit retryAt={usageLimitRetryAt} />
         </RowFrame>
       ))}
     </Rows>

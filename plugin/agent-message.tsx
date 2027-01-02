@@ -1,11 +1,14 @@
 // Un texte de l'agent : ce qu'il a écrit avant ou après les questions de la série en cours, montré quand le panneau couvre le
-// thread, ou sa réponse sous un élément de la revue guidée.
+// thread, sa réponse sous un élément de la revue guidée, ou son dernier message sur la page d'un chantier.
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { cn } from "@/lib/utils";
 
-/** Un texte de l'agent, réduit au-delà de trois lignes, que seul l'humain déplie ou replie, ou entier avec `whole` ; rien pour un texte vide. */
-export function AgentMessage({ label, text, whole = false }: { label: string; text: string; whole?: boolean }) {
+/** La hauteur d'un texte réduit : elle borne aussi un tableau, dont `line-clamp` ne compte pas les lignes, et laisse place aux marges entre ses paragraphes. */
+const FOLDED_CLASSES = { 3: "line-clamp-3 max-h-[calc(3lh+1.5rem)]", 10: "line-clamp-10 max-h-[calc(10lh+3rem)]" };
+
+/** Un texte de l'agent, réduit au-delà de `foldedLines` lignes, que seul l'humain déplie ou replie, ou entier avec `whole` ; rien pour un texte vide. Sans `label`, ce qui l'entoure le nomme. */
+export function AgentMessage({ label, text, whole = false, foldedLines = 3 }: { label?: string; text: string; whole?: boolean; foldedLines?: keyof typeof FOLDED_CLASSES }) {
   const content = useRef<HTMLDivElement>(null);
   const [unfolded, setUnfolded] = useState(whole);
   const [foldable, setFoldable] = useState(false);
@@ -31,16 +34,17 @@ export function AgentMessage({ label, text, whole = false }: { label: string; te
   if (text === "") return null;
   return (
     <div className="flex flex-col items-start gap-1.5 rounded-lg bg-surface-recessed-solid px-3 py-2.5">
-      <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <MessageIcon />
-        {label}
-      </div>
-      {/* La hauteur borne aussi un tableau, dont `line-clamp` ne compte pas les lignes ; elle laisse place aux marges entre trois paragraphes. */}
+      {label !== undefined && (
+        <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <MessageIcon />
+          {label}
+        </div>
+      )}
       <div
         ref={content}
         className={cn(
           "w-full text-sm leading-(--text-sm--line-height) text-foreground",
-          !unfolded && "line-clamp-3 max-h-[calc(3lh+1.5rem)]",
+          !unfolded && FOLDED_CLASSES[foldedLines],
         )}
       >
         <Markdown content={text} className="text-sm leading-(--text-sm--line-height)" />

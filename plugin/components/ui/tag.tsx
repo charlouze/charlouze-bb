@@ -5,6 +5,7 @@ const TONES = {
   success: "bg-success/10 text-success-foreground",
   attention: "bg-surface-attention text-warning-text",
   inProgress: "bg-timeline-accent/10 text-muted-foreground",
+  failure: "bg-destructive/6 text-muted-foreground",
   accent: "bg-timeline-accent text-primary-foreground",
   neutral: "bg-secondary text-muted-foreground",
 };

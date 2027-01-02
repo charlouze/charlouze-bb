@@ -1,0 +1,19 @@
+La change spec est publiée : [#159, Voir les chantiers et lancer simplement](https://github.com/charlouze/charlouze-bb/issues/159). Elle a les labels `change-spec`, `ready-for-agent` et `enhancement`, et elle est rattachée à la [carte #11](https://github.com/charlouze/charlouze-bb/issues/11), dont la liste renvoie maintenant vers elle.
+
+- **Numéros :** les blocs vont maintenant de D1 à D62 sans trou. Ceux de notre relecture ne correspondent donc plus à partir de D11.
+- **Seul ajout depuis ta relecture :** un point des *Implementation Decisions* explique pourquoi le glossaire est court, pour qu'une prochaine revue ne redemande pas ces définitions.
+
+La suite est le découpage en tickets, dans un nouveau thread :
+
+```text
+/mattpocock-skills:to-tickets 159
+```
+
+Le renommage de Plugin en Séances y sera un ticket à part, livré en premier.
+
+**À surveiller pendant le développement**, car je ne l'ai pas essayé :
+- le lancement d'une vraie commande du framework par le plugin ;
+- la lecture des tickets qu'un agent crée dans son thread ;
+- l'affichage sur un vrai téléphone.
+
+**Nettoyage :** mes fichiers temporaires et le brouillon sont supprimés, et le dépôt n'a pas changé. Je garde seulement le document de relecture, affiché plus haut dans ce thread. Rien ne tourne.

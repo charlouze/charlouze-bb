@@ -5,8 +5,8 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NARROW_WINDOW_QUERY } from "../lib/narrow-window";
 import { DASHBOARD_CHANGED } from "./channel";
-import type { DashboardView, ProjectTriage, Workstream, WorkstreamPage, WorkstreamPageReading } from "./reader";
-import type { LaunchResult } from "./rpc-contract";
+import type { LaunchResult } from "./model";
+import type { DashboardView, ProjectTriage, ThreadWithoutStartedWorkstream, Workstream, WorkstreamPage, WorkstreamPageReading } from "./reader";
 
 const app = await loadPluginApp(() => import("../app"));
 const panel = app.navPanels[0]!;
@@ -33,9 +33,12 @@ const workstream = (facts: Partial<Workstream> = {}): Workstream => ({
   reference: "#12",
   title: "Le boss de l'enjeu",
   whoActs: "human",
+  brokenOff: null,
   detail: null,
+  usageLimitRetryAt: null,
+  queued: null,
   action: null,
-  relaunch: null,
+  secondAction: null,
   stepName: "Prêt à développer",
   url: "https://github.com/moi/rocca/issues/12",
   blockedBy: [],
@@ -46,7 +49,10 @@ const view = (facts: Partial<DashboardView> = {}): DashboardView => ({
   awaitingHuman: [workstream()],
   withoutHuman: [],
   kanban: [],
+  launchQueues: [],
+  onlyInQueueCount: 0,
   backlog: [],
+  finishedWorkstreams: { workstreams: [], pending: false, unreadable: [] },
   projects: [{ id: "proj_1", name: "rocca-ventura" }, { id: "proj_2", name: "charlouze-bb" }],
   unreadable: [],
   firstReadingPending: false,
@@ -54,7 +60,7 @@ const view = (facts: Partial<DashboardView> = {}): DashboardView => ({
 });
 
 /** La page et sa barre de titre, à cette adresse, et le nombre de fois où elle a demandé sa vue. */
-function render(getDashboard: () => DashboardView, subPath = "", search?: string, launchStep: (request: unknown) => Promise<LaunchResult> = async () => ({ kind: "refused", reason: "" }), getWorkstreamPage: (request: unknown) => WorkstreamPageReading = () => ({ kind: "gone" })) {
+function render(getDashboard: () => DashboardView, subPath = "", search?: string, launchStep: (request: unknown) => Promise<LaunchResult> = async () => ({ kind: "refused", reason: "" }), getWorkstreamPage: (request: unknown) => WorkstreamPageReading = () => ({ kind: "gone" }), withdrawLaunch: (request: unknown) => Promise<null> = async () => null) {
   const rpc = vi.fn(getDashboard);
   const { component: Page, headerContent: Buttons, experimental_headerTitle: Title } = panel as Required<typeof panel>;
   const component = (address: { subPath: string }) => (
@@ -64,7 +70,7 @@ function render(getDashboard: () => DashboardView, subPath = "", search?: string
       <Page {...address} />
     </>
   );
-  const slot = renderSlot({ component }, { subPath, experimental_search: search }, { rpc: { getDashboard: rpc, launchStep, getWorkstreamPage } as never });
+  const slot = renderSlot({ component }, { subPath, experimental_search: search }, { rpc: { getDashboard: rpc, launchStep, getWorkstreamPage, withdrawLaunch } as never });
   return { ...slot, rpc };
 }
 const links = (element: HTMLElement) => within(element).getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
@@ -81,7 +87,7 @@ describe("l'accueil du téléphone", () => {
           workstream({ id: "proj_2/9", projectName: "charlouze-bb", reference: "PR #9", title: "Prévenir", stepName: "À fusionner", detail: "Approuvée", url: "u9", action: { label: "Fusionner", target: { kind: "github", url: "u9" } } }),
           workstream({ stepName: "En cadrage", detail: "Une série de 3 questions t'attend", action: { label: "Répondre", target: { kind: "thread", threadId: "thr_1", place: "currentSeries" } } }),
         ],
-        kanban: [{ name: "Fusion", workstreams: [] }],
+        kanban: [{ name: "Fusion", cards: [] }],
       }),
     );
 
@@ -156,14 +162,55 @@ it("montre à part les chantiers en cours, avec leur étape, et ramène à l'acc
   expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "" } }]);
 });
 
+describe("les chantiers finis", () => {
+  const done = workstream({ whoActs: "waiting", stepName: "Fini", detail: "Change spec" });
+
+  it.each(["phone", "desktop"] as const)("s'ouvrent par un bouton à côté de « Backlog » (%s)", async (device) => {
+    setWidth(device);
+    const slot = render(() => view());
+
+    const button = await slot.findByRole("button", { name: "Finis" });
+    expect(button.nextElementSibling?.textContent).toBe("Backlog 0");
+    fireEvent.click(button);
+    expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "finis", replace: false } }]);
+  });
+
+  it("se montrent dans une liste, sans action, et ramènent à l'accueil par leur titre", async () => {
+    const slot = render(() => view({ finishedWorkstreams: { workstreams: [done, { ...done, id: "proj_1/9", title: "Plus ancien" }], pending: false, unreadable: [] } }), "finis");
+
+    expect((await slot.findAllByRole("listitem")).map(({ textContent }) => textContent)).toEqual([
+      "rocca-ventura#12FiniLe boss de l'enjeuChange specGitHub ↗",
+      "rocca-ventura#12FiniPlus ancienChange specGitHub ↗",
+    ]);
+    fireEvent.click(slot.getByRole("button", { name: "Le boss de l'enjeu" }));
+    fireEvent.click(slot.getByRole("button", { name: "Finis, revenir à l'accueil" }));
+    expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "proj_1/12", experimental_search: "vue=finis" } }, { options: { subPath: "" } }]);
+  });
+
+  it("disent qu'il n'y en a pas, mais pas avant d'avoir tout lu, ni quand un projet ne se lit pas", async () => {
+    let finishedWorkstreams: DashboardView["finishedWorkstreams"] = { workstreams: [], pending: true, unreadable: [] };
+    const slot = render(() => view({ finishedWorkstreams }), "finis");
+    await slot.findByText("Lecture des chantiers finis…");
+
+    finishedWorkstreams = { workstreams: [], pending: false, unreadable: [{ id: "proj_1", name: "rocca-ventura", failure: "noAnswer" }] };
+    await act(() => slot.behavior.emitRealtime(DASHBOARD_CHANGED, {}));
+    expect((await slot.findByRole("status")).textContent).toBe("Les chantiers finis de rocca-ventura ne se lisent pas : GitHub ne répond pas.");
+    expect(slot.queryByText(/Aucun chantier/)).toBeNull();
+
+    finishedWorkstreams = { workstreams: [], pending: false, unreadable: [] };
+    await act(() => slot.behavior.emitRealtime(DASHBOARD_CHANGED, {}));
+    await slot.findByText("Aucun chantier fini ces 15 derniers jours.");
+  });
+});
+
 it("montre sur bureau un kanban, colonnes vides comprises, où l'étiquette dit qui doit agir", async () => {
   setWidth("desktop");
   const slot = render(() =>
     view({
       withoutHuman: [workstream()],
       kanban: [
-        { name: "Cadrage", workstreams: [workstream(), workstream({ id: "proj_1/13", whoActs: "agent" }), workstream({ id: "proj_1/14", whoActs: "waiting" })] },
-        { name: "Prêt", workstreams: [] },
+        { name: "Cadrage", cards: [workstream(), workstream({ id: "proj_1/13", whoActs: "agent" }), workstream({ id: "proj_1/14", whoActs: "waiting" })] },
+        { name: "Prêt", cards: [] },
       ],
       backlog: [{ name: "À trier", workstreams: [workstream(), workstream()] }, { name: "À cadrer", workstreams: [workstream()] }],
     }),
@@ -176,6 +223,47 @@ it("montre sur bureau un kanban, colonnes vides comprises, où l'étiquette dit 
 
   fireEvent.click(slot.getByRole("button", { name: "Backlog 3" }));
   expect(slot.navigateCalls).toMatchObject([{ options: { subPath: "backlog", replace: false } }]);
+});
+
+describe("la carte d'un thread sans chantier commencé", () => {
+  const thread = (facts: Partial<ThreadWithoutStartedWorkstream> = {}): ThreadWithoutStartedWorkstream => ({
+    threadId: "thr_7",
+    projectName: "rocca-ventura",
+    title: "Cadrer une idée",
+    whoActs: "human",
+    detail: "Une série de 2 questions t'attend",
+    action: { label: "Répondre", target: { kind: "thread", threadId: "thr_7", place: "currentSeries" } },
+    usageLimitRetryAt: null,
+    stepName: "En cadrage",
+    ...facts,
+  });
+  const working = thread({ whoActs: "agent", detail: null, action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_7", place: "conversation" } } });
+
+  it("porte son nom, et son action l'ouvre, sans page de chantier ni lien vers GitHub", async () => {
+    const slot = render(() => view({ awaitingHuman: [thread()] }));
+
+    const card = await slot.findByRole("listitem");
+    expect(card.textContent).toBe("rocca-venturaEn cadrageCadrer une idéeUne série de 2 questions t'attendRépondre");
+    expect(within(card).queryByRole("link")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Répondre Cadrer une idée" }));
+    expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_7" }]);
+  });
+
+  it("est comptée dans le bandeau du téléphone, et se retrouve dans « En cours »", async () => {
+    await render(() => view({ withoutHuman: [workstream({ whoActs: "agent" }), working] })).findByText("L'agent travaille sur 2 chantiers");
+    cleanup();
+
+    const slot = render(() => view({ withoutHuman: [working] }), "en-cours");
+    expect(await slot.findByRole("button", { name: "Ouvrir le thread Cadrer une idée" })).toBeTruthy();
+  });
+
+  it("est sur bureau dans la colonne de son étape, et dit qui doit agir", async () => {
+    setWidth("desktop");
+    const slot = render(() => view({ kanban: [{ name: "Cadrage", cards: [workstream(), { ...working, detail: "En cadrage" }] }] }));
+
+    const cards = within(await slot.findByRole("region", { name: "Cadrage 2" })).getAllByRole("listitem");
+    expect(cards[1]!.textContent).toBe("rocca-venturaAgentCadrer une idéeEn cadrageOuvrir le thread");
+  });
 });
 
 describe("le Backlog", () => {
@@ -241,8 +329,9 @@ describe("le Backlog", () => {
       projectName: "rocca-ventura",
       tickets: [{ reference: "#1", url: "u1" }, { reference: "#4", url: "u4" }],
       working: false,
+      usageLimitRetryAt: null,
       whoActs: "human",
-      action: { label: "Trier les 2", target: { kind: "launch", request: { projectId: "proj_1", step: "triage" }, inactive: false } },
+      action: { label: "Trier les 2", target: { kind: "launch", request: { projectId: "proj_1", step: "triage" } } },
       ...facts,
     });
     const toTriage = (...projectTriages: ProjectTriage[]) => () =>
@@ -357,9 +446,82 @@ it("garde ce qu'elle montrait quand le serveur ne répond plus, et le dit", asyn
   expect(slot.queryByRole("alert")).toBeNull();
 });
 
+describe("l'heure où bb relancera un thread qui attend une limite d'usage", () => {
+  beforeEach(() => void vi.setSystemTime(new Date(2027, 0, 1, 12)));
+  const usageLimitRetryAt = new Date(2027, 0, 1, 14, 5).getTime();
+  const expected = "Limite d'usage atteinte · bb relance à 14 h 05";
+  const usageLimited = workstream({ whoActs: "agent", stepName: "En reprise", detail: "Change spec", usageLimitRetryAt });
+
+  it("se lit sur la carte du chantier, avant son détail, et disparaît quand bb le relance", async () => {
+    let current = view({ withoutHuman: [usageLimited] });
+    const slot = render(() => current, "en-cours");
+
+    expect((await slot.findByRole("listitem")).textContent).toBe(`rocca-ventura#12En repriseLe boss de l'enjeu${expected}Change specGitHub ↗`);
+
+    current = view({ withoutHuman: [{ ...usageLimited, usageLimitRetryAt: null }] });
+    await act(() => slot.behavior.emitRealtime(DASHBOARD_CHANGED, {}));
+    await waitFor(() => expect(slot.queryByText(expected)).toBeNull());
+  });
+
+  it("donne aussi le jour quand ce n'est pas aujourd'hui", async () => {
+    const tomorrow = workstream({ usageLimitRetryAt: new Date(2027, 0, 2, 2, 5).getTime() });
+
+    await render(() => view({ awaitingHuman: [tomorrow] })).findByText("Limite d'usage atteinte · bb relance le 2 janvier à 02 h 05");
+  });
+
+  it("se lit dans le Backlog, sur un chantier et sur le tri d'un projet", async () => {
+    setWidth("desktop");
+    const triage: ProjectTriage = { projectId: "proj_1", projectName: "rocca-ventura", tickets: [], working: true, usageLimitRetryAt, whoActs: "agent", action: null };
+    const slot = render(() => view({ backlog: [{ name: "À trier", workstreams: [], projectTriages: [triage] }, { name: "À cadrer", workstreams: [usageLimited] }] }), "backlog");
+
+    for (const row of await slot.findAllByRole("listitem")) expect(row.textContent).toContain(expected);
+  });
+
+  it("se lit sur la carte d'un thread sans chantier commencé", async () => {
+    const thread: ThreadWithoutStartedWorkstream = { threadId: "thr_7", projectName: "rocca-ventura", title: "Une idée", whoActs: "agent", detail: null, usageLimitRetryAt, stepName: "En cadrage", action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_7", place: "conversation" } } };
+    const slot = render(() => view({ withoutHuman: [thread] }), "en-cours");
+
+    expect((await slot.findByRole("listitem")).textContent).toBe(`rocca-venturaEn cadrageUne idée${expected}Ouvrir le thread`);
+  });
+
+  it("se lit sur la page du chantier, sur sa carte et à la ligne du thread", async () => {
+    const thread = { id: "thr_1", title: "Reprise", state: "working" as const, usageLimitRetryAt, lastActiveAt: 1, place: "conversation" as const };
+    const page: WorkstreamPage = { workstream: usageLimited, kindName: "Change spec", tickets: [], closedSubTicketsPending: false, closedSubTicketsFailure: null, lastAgentMessage: null, threads: [thread], links: [] };
+    const slot = render(() => view(), "proj_1/12", undefined, undefined, () => ({ kind: "read", page }));
+
+    expect((await slot.findByRole("region", { name: "Le boss de l'enjeu" })).textContent).toContain(expected);
+    expect(within(slot.getByRole("region", { name: "Threads" })).getByRole("listitem").textContent).toBe(`Reprise${expected}Ouvrir`);
+  });
+});
+
+describe("un échec", () => {
+  const message = "« L'éditeur Unity ne répond pas. »";
+  const brokenOff = workstream({ stepName: "En développement", brokenOff: "Développement", detail: message });
+
+  it("se lit sur téléphone à la place de l'étape, avec la fin du dernier message de l'agent", async () => {
+    const slot = render(() => view({ awaitingHuman: [brokenOff] }));
+
+    expect((await slot.findByRole("listitem")).textContent).toBe(`rocca-ventura#12Échec · développementLe boss de l'enjeu${message}GitHub ↗`);
+  });
+
+  it("se lit sur bureau à la place de qui doit agir, dans la colonne de son étape", async () => {
+    setWidth("desktop");
+    const slot = render(() => view({ kanban: [{ name: "Développement", cards: [brokenOff] }] }));
+
+    expect((await slot.findByRole("listitem")).textContent).toBe(`rocca-ventura#12ÉchecLe boss de l'enjeu${message}GitHub ↗`);
+  });
+
+  it("se lit sur la page du chantier", async () => {
+    const page: WorkstreamPage = { workstream: brokenOff, kindName: "Lot", tickets: [], closedSubTicketsPending: false, closedSubTicketsFailure: null, lastAgentMessage: null, threads: [], links: [] };
+    const slot = render(() => view(), "proj_1/12", undefined, undefined, () => ({ kind: "read", page }));
+
+    expect((await slot.findByRole("region", { name: "Le boss de l'enjeu" })).textContent).toBe(`LotÉchec · développementLe boss de l'enjeu${message}GitHub ↗`);
+  });
+});
+
 describe("lancer une étape", () => {
   const request = { projectId: "proj_1", workstreamId: "proj_1/12", step: "framing" as const };
-  const toFrame = () => view({ awaitingHuman: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request, inactive: false } } })] });
+  const toFrame = () => view({ awaitingHuman: [workstream({ stepName: "À cadrer", action: { label: "Cadrer", target: { kind: "launch", request } } })] });
 
   it("demande l'étape du chantier, montre que le lancement est en cours, puis ouvre le thread", async () => {
     let answer!: (result: LaunchResult) => void;
@@ -378,23 +540,24 @@ describe("lancer une étape", () => {
     expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_neuf" }]);
   });
 
-  it("montre une action inactive, sans rien demander au serveur, quand un autre développement l'empêche", async () => {
-    const launchStep = vi.fn();
-    const action = { label: "Développer", target: { kind: "launch" as const, request, inactive: true } };
-    const slot = render(() => view({ backlog: [{ name: "Prêts à développer", workstreams: [workstream({ whoActs: "waiting", detail: "Développement de #2 en cours sur le projet", action })] }] }), "backlog", undefined, launchStep);
+  it("met en file, le dit, et reste sur le dashboard", async () => {
+    const success = vi.spyOn(toast, "success").mockReturnValue("");
+    const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "queued" }));
+    const action = { label: "Mettre en file", target: { kind: "launch" as const, request } };
+    const slot = render(() => view({ backlog: [{ name: "Prêts à développer", workstreams: [workstream({ detail: "Développement de #2 en cours sur le projet", action })] }] }), "backlog", undefined, launchStep);
 
-    const button = await slot.findByRole("button", { name: "Développer #12" });
-    expect(button.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(button);
-    expect(launchStep).not.toHaveBeenCalled();
-    expect(slot.getByText("#12 · Développement de #2 en cours sur le projet")).toBeTruthy();
+    fireEvent.click(await slot.findByRole("button", { name: "Mettre en file #12" }));
+
+    await waitFor(() => expect(success).toHaveBeenCalledWith("#12 est en file"));
+    expect(launchStep.mock.calls).toEqual([[request]]);
+    expect(slot.navigateCalls).toEqual([]);
   });
 
   it("propose de relancer à côté d'ouvrir le thread arrêté, et mène au nouveau thread", async () => {
     const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "launched", threadId: "thr_neuf" }));
     const stopped = workstream({
       action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } },
-      relaunch: { label: "Relancer", target: { kind: "launch", request, inactive: false } },
+      secondAction: { label: "Relancer", target: { kind: "launch", request } },
     });
     const slot = render(() => view({ awaitingHuman: [stopped] }), "", undefined, launchStep);
 
@@ -404,6 +567,24 @@ describe("lancer une étape", () => {
     fireEvent.click(slot.getByRole("button", { name: "Relancer #12" }));
 
     await waitFor(() => expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_neuf" }]));
+    expect(launchStep.mock.calls).toEqual([[request]]);
+  });
+
+  it("met la commande suivante devant l'ouverture du thread arrêté, et mène à l'un comme à l'autre", async () => {
+    const launchStep = vi.fn(async (): Promise<LaunchResult> => ({ kind: "launched", threadId: "thr_neuf" }));
+    const stopped = workstream({
+      action: { label: "Découper", target: { kind: "launch", request } },
+      secondAction: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } },
+    });
+    const slot = render(() => view({ awaitingHuman: [stopped] }), "", undefined, launchStep);
+
+    expect(within(await slot.findByRole("listitem")).getAllByRole("button", { name: /#12/ }).map(({ textContent }) => textContent)).toEqual(["Découper", "Ouvrir le thread"]);
+    fireEvent.click(slot.getByRole("button", { name: "Ouvrir le thread #12" }));
+    expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_1" }]);
+    expect(launchStep).not.toHaveBeenCalled();
+
+    fireEvent.click(slot.getByRole("button", { name: "Découper #12" }));
+    await waitFor(() => expect(slot.navigateCalls.at(-1)).toEqual({ method: "toThread", threadId: "thr_neuf" }));
     expect(launchStep.mock.calls).toEqual([[request]]);
   });
 
@@ -422,6 +603,69 @@ describe("lancer une étape", () => {
   });
 });
 
+describe("la file", () => {
+  const queued = (number: number, rank: number, reason: string | null = null) => {
+    const action = { label: "Retirer", target: { kind: "withdraw" as const, withdrawal: { projectId: "proj_1", workstreamId: `proj_1/${number}` } } };
+    return workstream({ id: `proj_1/${number}`, reference: `#${number}`, title: `Chantier ${number}`, whoActs: "waiting", queued: { rank, reason, action }, action });
+  };
+  const launchQueues = [{ projectId: "proj_1", projectName: "rocca-ventura", workstreams: [queued(538, 1, "il est bloqué par #3"), queued(310, 2)] }];
+  const rowsOf = (section: HTMLElement) => within(section).getAllByRole("listitem").map(({ textContent }) => textContent);
+
+  it("se lit sur bureau sous les développements : le rang, et pourquoi un chantier ne part pas", async () => {
+    setWidth("desktop");
+    const slot = render(() => view({ launchQueues, kanban: [{ name: "Prêt", cards: [] }, { name: "Développement", cards: [workstream()], withLaunchQueues: true }] }));
+
+    const column = await slot.findByRole("region", { name: "Développement 1" });
+    expect(rowsOf(within(column).getByRole("region", { name: "En file 2" }))).toEqual(["1Chantier 538#538 · il est bloqué par #3Retirer", "2Chantier 310#310Retirer"]);
+    expect(slot.getAllByRole("region", { name: /En file/ })).toHaveLength(1);
+
+    fireEvent.click(slot.getByRole("button", { name: "Chantier 310" }));
+    expect(slot.navigateCalls).toMatchObject([{ method: "toPluginPanel" }]);
+  });
+
+  it("se compte dans le bandeau du téléphone, et se lit dans « En cours », même seule", async () => {
+    const home = render(() => view({ onlyInQueueCount: 2, withoutHuman: [workstream({ id: "proj_1/1", whoActs: "agent" })] }));
+    expect((await home.findByRole("button", { name: "Voir les chantiers en cours" })).parentElement!.textContent).toBe("L'agent travaille sur 1 chantier2 autres en fileVoir");
+    cleanup();
+
+    const awaiting = render(() => view({ onlyInQueueCount: 1 }));
+    expect((await awaiting.findByRole("button", { name: "Voir les chantiers en cours" })).parentElement!.textContent).toBe("1 chantier en fileVoir");
+    cleanup();
+
+    const underway = render(() => view({ launchQueues }), "en-cours");
+    expect(rowsOf(await underway.findByRole("region", { name: "En file 2" }))).toHaveLength(2);
+    expect(underway.queryByText(/Aucun chantier n'avance/)).toBeNull();
+  });
+
+  it("laisse retirer un chantier, et dit pourquoi si le serveur ne répond pas", async () => {
+    const error = vi.spyOn(toast, "error").mockReturnValue("");
+    const withdrawLaunch = vi.fn<(request: unknown) => Promise<null>>(async () => null);
+    const slot = render(() => view({ launchQueues }), "en-cours", undefined, undefined, undefined, withdrawLaunch);
+
+    fireEvent.click(await slot.findByRole("button", { name: "Retirer #310" }));
+    await waitFor(() => expect(withdrawLaunch.mock.calls).toEqual([[{ projectId: "proj_1", workstreamId: "proj_1/310" }]]));
+    expect(error).not.toHaveBeenCalled();
+
+    withdrawLaunch.mockRejectedValueOnce(new Error("bb redémarre"));
+    fireEvent.click(slot.getByRole("button", { name: "Retirer #538" }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith("#538 n'est pas retiré de la file : bb redémarre"));
+  });
+
+  it("se dit aussi au Backlog, avec le rang, la raison et de quoi en sortir", async () => {
+    const slot = render(() => view({ backlog: [{ name: "Prêts à développer", workstreams: [queued(310, 2, "bb a refusé de créer le thread (machine éteinte)")] }] }), "backlog");
+
+    await slot.findByText("En file au rang 2 · bb a refusé de créer le thread (machine éteinte)");
+    expect(slot.getByRole("button", { name: "Retirer #310" })).toBeTruthy();
+  });
+
+  it("ne répète pas sur une carte le ticket qui la bloque", async () => {
+    const slot = render(() => view({ awaitingHuman: [{ ...queued(538, 1, "il est bloqué par #3"), blockedBy: [{ reference: "#3", url: "u3" }] }] }));
+
+    await slot.findByText("En file au rang 1");
+    expect(slot.queryByText(/il est bloqué/)).toBeNull();
+  });
+});
+
 describe("la page d'un chantier", () => {
   const ticket = (number: number, state: WorkstreamPage["tickets"][number]["state"] = "open", detail: string | null = null) => ({ reference: `#${number}`, url: `u${number}`, title: `Ticket ${number}`, state, detail });
   const page = (facts: Partial<WorkstreamPage> = {}): WorkstreamPageReading => ({
@@ -429,6 +673,7 @@ describe("la page d'un chantier", () => {
     page: {
       workstream: workstream({ stepName: "En développement" }),
       kindName: "Change spec",
+      lastAgentMessage: null,
       tickets: [],
       closedSubTicketsPending: false,
       closedSubTicketsFailure: null,
@@ -451,9 +696,9 @@ describe("la page d'un chantier", () => {
         workstream: workstream({ stepName: "En développement", detail: "Le thread s'est arrêté", action: { label: "Ouvrir le thread", target: { kind: "thread", threadId: "thr_1", place: "conversation" } } }),
         tickets: [ticket(401, "awaitingAnswer", "il manque ta réponse"), ticket(400, "inPullRequest", "dans la pull request"), ticket(402, "open", "après #400"), ticket(403), ticket(404, "closed", "fermé")],
         threads: [
-          { id: "thr_1", title: "Développement", state: "stopped", lastActiveAt: now - 2 * 3_600_000, place: "conversation" },
-          { id: "thr_2", title: "Revue", state: "awaitingHuman", lastActiveAt: now - 20 * 60_000, place: "guidedReview" },
-          { id: "thr_3", title: "Grilling", state: "archived", lastActiveAt: 1, place: "conversation" },
+          { id: "thr_1", title: "Développement", state: "stopped", usageLimitRetryAt: null, lastActiveAt: now - 2 * 3_600_000, place: "conversation" },
+          { id: "thr_2", title: "Revue", state: "awaitingHuman", usageLimitRetryAt: null, lastActiveAt: now - 20 * 60_000, place: "guidedReview" },
+          { id: "thr_3", title: "Grilling", state: "archived", usageLimitRetryAt: null, lastActiveAt: 1, place: "conversation" },
         ],
       }),
     );
@@ -476,6 +721,51 @@ describe("la page d'un chantier", () => {
     expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_3" }]);
 
     expect(links(slot.getByRole("region", { name: "Sur GitHub" }))).toEqual([["Lire ↗", "u12"]]);
+  });
+
+  describe("le dernier message de l'agent", () => {
+    // Le nombre de lignes du message, que jsdom ne sait pas mesurer, et la place qu'il a, replié.
+    const measure = (lineCount: number) => {
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(lineCount);
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(Math.min(lineCount, 10));
+      vi.stubGlobal("ResizeObserver", class { constructor(private onResize: () => void) {} observe() { this.onResize(); } unobserve() {} disconnect() {} });
+      Element.prototype.scrollIntoView = () => {};
+    };
+
+    it("se lit en entier quand il est court, avant les tickets", async () => {
+      measure(10);
+      const slot = renderPage(() => page({ lastAgentMessage: "Découpée en 5 tickets", tickets: [ticket(1)] }));
+
+      const section = await slot.findByRole("region", { name: "Dernier message" });
+      expect(within(section).getByText("Découpée en 5 tickets")).toBeTruthy();
+      expect(within(section).queryByRole("button")).toBeNull();
+      expect(slot.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual(["Le boss de l'enjeu", "Dernier message", "Tickets", "Sur GitHub"]);
+    });
+
+    it("se replie quand il est long, se déplie et se replie à la demande", async () => {
+      measure(11);
+      const slot = renderPage(() => page({ lastAgentMessage: "Un long compte rendu" }));
+
+      const fold = await slot.findByRole("button", { name: "Lire la suite" });
+      expect(fold.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(fold);
+      fireEvent.click(slot.getByRole("button", { name: "Réduire", expanded: true }));
+      expect(slot.getByRole("button", { name: "Lire la suite", expanded: false })).toBeTruthy();
+    });
+
+    it("n'a pas de section sans thread arrêté", async () => {
+      const slot = renderPage(() => page());
+
+      await slot.findByRole("region", { name: "Sur GitHub" });
+      expect(slot.queryByRole("region", { name: "Dernier message" })).toBeNull();
+    });
+  });
+
+  it("se lit pour un chantier fini, sans action à lancer", async () => {
+    const slot = renderPage(() => page({ workstream: workstream({ whoActs: "waiting", stepName: "Fini" }), lastAgentMessage: "Il reste à relire la doc" }));
+
+    expect((await slot.findByRole("region", { name: "Le boss de l'enjeu" })).textContent).toBe("Change specFiniLe boss de l'enjeuGitHub ↗");
+    expect(within(slot.getByRole("region", { name: "Dernier message" })).getByText("Il reste à relire la doc")).toBeTruthy();
   });
 
   it("montre tous les tickets où il manque une réponse, et n'en replie pas un seul", async () => {
@@ -519,7 +809,7 @@ describe("la page d'un chantier", () => {
 
   it.each(["phone", "desktop"] as const)("s'ouvre depuis une carte de l'accueil et du Backlog, dont elle garde le filtre (%s)", async (device) => {
     setWidth(device);
-    const home = render(() => view({ kanban: [{ name: "Cadrage", workstreams: [workstream()] }] }));
+    const home = render(() => view({ kanban: [{ name: "Cadrage", cards: [workstream()] }] }));
     fireEvent.click(await home.findByRole("button", { name: "Le boss de l'enjeu" }));
     expect(home.navigateCalls).toMatchObject([{ options: { subPath: "proj_1/12", experimental_search: undefined, replace: false } }]);
     cleanup();

@@ -1,7 +1,7 @@
 // Le seul endroit qui connaît le framework tel qu'il s'écrit : sur GitHub, ses labels, la section de ses consignes, et la façon dont
 // l'agent signe ses messages et y répond ; dans un thread, ses commandes et les tickets qu'il crée. Un label ou une commande
 // renommés ne se changent qu'ici.
-import type { GithubNumber, Step, Ticket } from "./model";
+import type { GithubNumber, Step, StepCommand, Ticket } from "./model";
 
 const INSTRUCTIONS_SECTION = /^## charlouze-skills\s*$/m;
 const SET_ASIDE_LABEL = "wontfix";
@@ -9,18 +9,19 @@ const KIND_BY_LABEL = { "change-spec": "changeSpec", lot: "batch", "wayfinder:ma
 /** Dans l'ordre des étapes : si un ticket a plusieurs de ces labels, le premier compte. */
 const STEP_BY_LABEL = { "needs-triage": "triage", "needs-info": "clarification", "ready-for-human": "framing", "ready-for-agent": "development" } as const;
 
-const STEP_BY_COMMAND = new Map<string, Step>([
-  ["triage", "triage"],
-  ["grill-with-docs", "framing"],
-  ["wayfinder", "framing"],
-  ["to-spec", "framing"],
-  ["to-tickets", "framing"],
-  ["implement", "development"],
-  ["implement-spec", "development"],
-  ["guided-review", "review"],
-  ["rework-pr", "rework"],
+/** Les commandes d'étape : l'étape dont chacune fait le travail, le libellé de l'action qui la lance, et si l'agent la mène sans l'humain. */
+const STEP_COMMANDS = new Map<string, { step: Step; label: string; ledByAgentAlone?: true }>([
+  ["triage", { step: "triage", label: "Trier" }],
+  ["grill-with-docs", { step: "framing", label: "Cadrer" }],
+  ["wayfinder", { step: "framing", label: "Continuer" }],
+  ["to-spec", { step: "framing", label: "Écrire" }],
+  ["to-tickets", { step: "framing", label: "Découper", ledByAgentAlone: true }],
+  ["implement", { step: "development", label: "Développer", ledByAgentAlone: true }],
+  ["implement-spec", { step: "development", label: "Développer", ledByAgentAlone: true }],
+  ["guided-review", { step: "review", label: "Relire" }],
+  ["rework-pr", { step: "rework", label: "Reprendre", ledByAgentAlone: true }],
 ]);
-/** Les commandes que lance le dashboard, préfixe de leur plugin compris. */
+/** Les commandes que lance le dashboard quand aucun thread n'en donne, préfixe de leur plugin compris. */
 export const LAUNCHED_COMMANDS = {
   triage: "/mattpocock-skills:triage",
   grilling: "/mattpocock-skills:grill-with-docs",
@@ -31,10 +32,15 @@ export const LAUNCHED_COMMANDS = {
   guidedReview: "/charlouze-skills:guided-review",
   rework: "/charlouze-skills:rework-pr",
 };
-/** Une commande au tout début d'un message, avec ou sans le préfixe de son plugin, et la première ligne de ses arguments. */
-const COMMAND = /^\s*\/(?:(?:mattpocock|charlouze)-skills:)?([\w-]+)(?!\S)\s*(.*)/;
+/** Ce que le message d'une commande menée sans l'humain demande en plus. Il ne cite aucun ticket : le rattachement lit tout le message. */
+const DECIDE_ALONE =
+  "Tranche seul, sans me poser de question. Si tu découpes, publie les tickets sans attendre mon accord. Rapporte tes choix sur la pull request ou en commentaire de la change spec. Ne t'arrête que dans les cas où le framework met un ticket de côté, ou si du travail risque d'être perdu.";
+/** Une commande au tout début d'un message, avec ou sans le préfixe de son plugin, et ses arguments. */
+const COMMAND = /^\s*\/(?:(?:mattpocock|charlouze)-skills:)?([\w-]+)(?!\S)\s*([\s\S]*)/;
 /** Un numéro ou une adresse GitHub, à la suite des précédents. « 3px » et « 1.5 » ne citent rien. */
 const CITED = /[\s,]*(?:#?(\d+)|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)[^\s,]*)(?![\w-]|\.\d)/y;
+/** Au milieu d'une phrase, un numéro ne cite que précédé de « # » : ni « 12 », ni « moi/projet#12 ». Mêmes groupes que `CITED`. */
+const CITED_LATER = /(?<![\w/&-])#(\d+)(?![\w-]|\.\d)|https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/;
 
 /** Dans une commande shell, les textes qu'elle passe : ils citent des numéros sans agir dessus. */
 const SHELL_TEXTS = /<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\s*\2(?!\S)|"(?:\\.|[^"\\])*"|'[^']*'/g;
@@ -61,19 +67,46 @@ export const isAgentText = (text: string) => [AGENT_MARK, TRIAGE_DISCLAIMER].som
 /** Le lien du message auquel ce commentaire de l'agent répond, sur sa première ligne, ou `null`. */
 export const answeredUrl = (comment: string) => new RegExp(`^${AGENT_MARK} (\\S+)\\s*$`, "mu").exec(comment.split("\n")[0]!)?.[1] ?? null;
 
-/** La commande d'étape qu'est ce message de l'humain, et ce qu'il cite au début de ses arguments ; `null` s'il n'en est pas une. */
-export function readStepCommand(message: string): { step: Step; cited: GithubNumber[] } | null {
-  const [, name = "", firstLine = ""] = COMMAND.exec(message) ?? [];
-  const step = STEP_BY_COMMAND.get(name);
-  if (step === undefined) return null;
-  const args = firstLine.replace(/^sur\s+/i, "");
+const toGithubNumber = ([, number, repositoryName, numberInUrl]: RegExpExecArray): GithubNumber => ({ repositoryName: repositoryName ?? null, number: Number(number ?? numberInUrl) });
+
+/** La commande d'étape qu'est ce message de l'humain, ou cette ligne d'un message de l'agent, et ce qu'il cite ; `null` s'il n'en est pas une. */
+export function readStepCommand(message: string): Omit<StepCommand, "at"> | null {
+  const [, name = "", args = ""] = COMMAND.exec(message) ?? [];
+  const known = STEP_COMMANDS.get(name);
+  if (known === undefined) return null;
+  const { step, ledByAgentAlone = false } = known;
+  const opening = args.split("\n", 1)[0]!.replace(/^sur\s+/i, "");
   const cited: GithubNumber[] = [];
   CITED.lastIndex = 0;
-  for (let match = CITED.exec(args); match !== null; match = CITED.exec(args)) {
-    cited.push({ repositoryName: match[2] ?? null, number: Number(match[1] ?? match[3]) });
-  }
-  return { step, cited };
+  for (let match = CITED.exec(opening); match !== null; match = CITED.exec(opening)) cited.push(toGithubNumber(match));
+  const later = cited.length === 0 ? CITED_LATER.exec(args) : null;
+  return { step, cited, citedLater: later && toGithubNumber(later), ledByAgentAlone };
 }
+
+/** La première commande d'étape qui ouvre une ligne de ce message de l'agent et que `accepts` retient, telle qu'il l'a écrite ; `null` sans elle. */
+export function readGivenCommand(message: string, accepts: (command: Omit<StepCommand, "at">) => boolean): string | null {
+  const lines = message.split("\n").map((line) => line.trim());
+  return lines.find((line) => {
+    const command = readStepCommand(line);
+    return command !== null && accepts(command);
+  }) ?? null;
+}
+
+/** Une ligne qui ne donne qu'une commande et ce qu'elle cite, habillée ou non de Markdown : une phrase qui s'ouvre sur une commande n'en est pas une. */
+const COMMAND_ALONE = /^[\s`>*-]*(\/[\w:-]+(?:[\s,]+(?:sur\s+)?(?:#?\d+|https:\/\/[^\s`]+))*)[\s`*.]*$/i;
+/** Ce message de l'agent sans ses lignes qui ne donnent qu'une commande d'étape, ni ses marques de bloc de code. */
+export const withoutGivenCommands = (message: string) =>
+  message
+    .split("\n")
+    .filter((line) => !/^\s*(?:```|~~~)/.test(line) && readStepCommand(COMMAND_ALONE.exec(line)?.[1] ?? "") === null)
+    .join("\n");
+
+const stepCommandFacts = (command: string) => STEP_COMMANDS.get(COMMAND.exec(command)?.[1] ?? "")!;
+/** Le libellé de l'action qui lance cette commande d'étape. */
+export const launchLabel = (command: string) => stepCommandFacts(command).label;
+
+/** Le message qui lance cette commande d'étape : elle reste seule sur sa ligne, suivie de la demande de trancher seul si l'agent la mène sans l'humain. */
+export const launchMessage = (command: string) => (stepCommandFacts(command).ledByAgentAlone ? `${command}\n\n${DECIDE_ALONE}` : command);
 
 /** Les tickets et les pull requests que crée cette commande shell de l'agent. */
 export function readCreations(command: string, output: string): GithubNumber[] {

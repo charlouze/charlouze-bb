@@ -1,7 +1,7 @@
 // Ce que le serveur demande à l'entrée hôte pour le dashboard. L'entrée hôte s'exécute sur la machine du projet.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { closedSubTicketsReadingSchema, projectReadingSchema } from "./model";
+import { closedSubTicketsReadingSchema, numbersReadingSchema, projectReadingSchema } from "./model";
 
 const repositorySchema = z.object({ owner: z.string().min(1), name: z.string().min(1) }).strict();
 /** Un dépôt de GitHub. */
@@ -31,6 +31,12 @@ export const workstreamsHostContract = defineRpcContract({
   readClosedSubTickets: {
     input: z.object({ repository: repositorySchema, mainTickets: z.array(z.number().int().positive()) }).strict(),
     output: closedSubTicketsReadingSchema,
+    experimental_retryable: true,
+  },
+  /** Les tickets et les pull requests de ces numéros, ouverts ou fermés. */
+  readNumbers: {
+    input: z.object({ repository: repositorySchema, numbers: z.array(z.number()) }).strict(),
+    output: numbersReadingSchema,
     experimental_retryable: true,
   },
 });
