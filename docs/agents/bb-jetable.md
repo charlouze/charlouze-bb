@@ -34,6 +34,8 @@ Il le fait dans un second bb, avec ses propres données et ses propres ports, ja
 
 Toute autre commande est passée au `bb` jetable : `bb-jetable.sh thread show <id>`, `bb-jetable.sh plugin logs charlouze`.
 
+`serie`, `page` et ces commandes refusent d'agir tant que le bb de ton `BB_JETABLE_DIR` n'écoute pas sur ton `BB_JETABLE_PORT` : garde les deux mêmes que pour `serve`.
+
 ## À savoir
 
 - `accueil.js` décoche les projets que bb propose d'importer : ne les importe pas.
