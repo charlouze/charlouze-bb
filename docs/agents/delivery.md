@@ -13,6 +13,7 @@ The subagents you launch for the run do not inherit this conversation. Give each
 
 When you run `/implement-spec`, deliver the change spec in one pull request, as this section says. This replaces the skill's steps 3, 4, 5, 7 and 8: no merger subagent, no merge per ticket, and no final commit of corrections. The rest holds: the task graph, the frontier, `tdd`, and implementer subagents in parallel in their own worktrees, each launched with a fresh context, never forked from this conversation.
 
+- **Models.** Launch each implementer and each run fixer with the model and effort `docs/agents/subagent-models.md` gives the `Implementer` role, at a relaunch too.
 - **Launch.** One change spec per run. Its tickets are its open tickets labelled with the `ready-for-agent` role's label, or those the human names. Do not assign a ticket when it starts.
 - **Integration branch.** One per run, even with a single ticket. At launch, `git fetch`, then create it from the top of the trunk, the repository's default branch, under a name not yet taken that gives the change spec's number, and push it. Nobody rewrites it while implementers work on it (`Git history`).
 - **One pull request.** One per run, from the integration branch to the trunk, whatever its size. The implementer of the first ticket pushed opens it, as a draft; give it its title, which sums up the whole run: the merge commit takes it. It stays a draft until `End of the run`.
@@ -45,7 +46,7 @@ When you run `/implement-spec`, deliver the change spec in one pull request, as 
 - **Run corrections.** Launch a single run fixer, a subagent with a fresh context, never forked from this conversation, with the report, the integration branch and the fixed point. Launch it even without a remark, as soon as the branch holds a `fixup!` or an `amend!`: it then goes straight to step 4. Do not fix the remarks yourself, nor resume the implementers: their context is long, and their cache most often expired. Locally, pushing nothing before step 4, the run fixer:
   1. finds, for each remark, the commit that wrote the code it targets, and splits a remark that touches several;
   2. commits each fix as a `fixup!` or an `amend!` of that commit, and a fix that is a change of its own as an ordinary commit, as `Git history` says, then runs the tests;
-  3. runs `code-review` once, without grids, on the diff between the old top and the new one, and fixes what it raises by going through step 2 again, without a second review; then runs one agent check, as `docs/agents/agent-check.md` says, on what its corrections change, and fixes what it finds the same way. It runs alone, so it takes no turn, even for the main repository;
+  3. runs `code-review` once, without grids, on the diff between the old top and the new one, its axes launched with the model and effort `docs/agents/subagent-models.md` gives the `Review` role, and fixes what it raises by going through step 2 again, without a second review; then runs one agent check, as `docs/agents/agent-check.md` says, on what its corrections change, and fixes what it finds the same way. It runs alone, so it takes no turn, even for the main repository;
   4. folds its corrections and every `fixup!` and `amend!` the implementers pushed into the commits they target, then pushes, by `Folding a correction` of `Git history`;
   5. adds to the pull request's body its evidence, its manual checks and its points of attention, as `Pull request body` says, each naming the ticket it concerns.
 
@@ -60,7 +61,7 @@ When you run `/implement-spec`, deliver the change spec in one pull request, as 
   The run fixer works in a worktree of its own, on a local branch from the top of the integration branch, and in the main repository for a fix that touches a reserved zone or an agent check that shows only there. There it follows `Note` of `Main repository`, when you had noted nothing yet, and `Set aside`, and leaves the return to you: it hands the main repository back with no changes, and gives you what it noted and the commit of each stash it set aside.
 
   When done, the run fixer hands back the new top; for each grid, the remarks fixed and those turned into points of attention, an earlier run fixer's included; any other point of attention it added; and which points are design choices.
-- **Design survey.** Look once for the design choices that no point of attention declares. Launch the survey subagent, with a fresh context, never forked from this conversation, on the session's model. It covers the run review's diff, from the same fixed point to the corrected top.
+- **Design survey.** Look once for the design choices that no point of attention declares. Launch the survey subagent, with a fresh context, never forked from this conversation, with the model and effort `docs/agents/subagent-models.md` gives the `Review` role. It covers the run review's diff, from the same fixed point to the corrected top.
   - **What its prompt gives it to read**: the pull request, for its commit messages and the points of attention in its body and, at a relaunch, in its review threads; the diff, file by file (`git diff <fixed point> <top> -- <file>`, with two commits and no dots, since folding may have rewritten the fixed point), since a whole diff soon overflows a command's output; the ADRs; the change spec, when there is one, and the tickets.
   - **What it does**: it takes stock of the design choices, as `docs/agents/design-choices.md` defines them, without judging how good they are, and changes nothing, in the code or on GitHub.
   - **What it hands back**, for each undeclared choice: its tickets, by the `Refs` of the commits that make it; its range, if it has one, with line numbers at the top; and what `The point of a design choice`, in the `Points of attention` clause of `docs/agents/ticket-work.md`, asks for. With the reason, it says where it found it: the commits, the change spec or the tickets. When the reason is written nowhere, it says so and offers none. Last, what it did not read.
@@ -83,10 +84,10 @@ When you run `/implement-spec`, deliver the change spec in one pull request, as 
   - the pull request, by its link, and the title of each ticket it delivers;
   - each point of attention, with its tickets;
   - each ticket with many points of attention, beyond about five, design choices not counted: it was likely too big, or underspecified;
-  - the lines `docs/agents/subagent-models.md` asks of the end-of-run report;
+  - the lines `docs/agents/subagent-models.md` asks for, about the subagents you launched, those the implementers and the run fixer handed back included;
   - for each grid of the run review: the remarks fixed, those turned into points of attention, the number discarded, and what its subagent says it did not read;
   - for the design survey: the number of choices it found, and what its subagent says it did not read;
-  - the stopped tickets: each one's question and the link to its branch;
+  - the stopped tickets: each one's question, the link to its branch and the model its implementer ran on;
   - what became of the changes set aside in the main repository: put back, or the name and commit of each stash kept; and any stash an interrupted session left.
 
   Then, what comes next:
