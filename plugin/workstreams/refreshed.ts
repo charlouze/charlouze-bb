@@ -3,10 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { useRealtime } from "@get-bb/plugin-sdk/app";
 import { errorMessage } from "@/lib/error-message";
 import { DASHBOARD_CHANGED } from "./channel";
+import { ASK_PERIOD_MS } from "./freshness";
 
-const REFRESH_MS = 60_000;
-
-/** Ce que rend `ask`, redemandé chaque minute et à chaque signal du serveur, sauf page cachée. */
+/** Ce que rend `ask`, redemandé toutes les `ASK_PERIOD_MS` et à chaque signal du serveur, sauf page cachée. */
 export function useRefreshed<View>(ask: () => Promise<View>) {
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -27,7 +26,7 @@ export function useRefreshed<View>(ask: () => Promise<View>) {
   useEffect(() => {
     const onVisible = () => void refresh();
     onVisible();
-    const timer = setInterval(onVisible, REFRESH_MS);
+    const timer = setInterval(onVisible, ASK_PERIOD_MS);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearInterval(timer);

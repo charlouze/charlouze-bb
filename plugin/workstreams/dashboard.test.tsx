@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NARROW_WINDOW_QUERY } from "../lib/narrow-window";
 import { DASHBOARD_CHANGED } from "./channel";
+import { ASK_PERIOD_MS } from "./freshness";
 import type { LaunchResult } from "./model";
 import type { DashboardView, ProjectTriage, ThreadWithoutStartedWorkstream, Workstream, WorkstreamPage, WorkstreamPageReading } from "./reader";
 
@@ -408,15 +409,15 @@ it("dit quel projet ne se lit pas, pourquoi, et de quand date ce qu'elle en mont
   expect(slot.getByText("Le boss de l'enjeu")).toBeTruthy();
 });
 
-it("redemande sa vue chaque minute tant qu'elle est affichée, et dès qu'elle l'est de nouveau", async () => {
+it("redemande sa vue à son rythme tant qu'elle est affichée, et dès qu'elle l'est de nouveau", async () => {
   const slot = render(() => view());
   await waitFor(() => expect(slot.rpc).toHaveBeenCalledTimes(1));
 
-  await act(() => vi.advanceTimersByTimeAsync(60_000));
+  await act(() => vi.advanceTimersByTimeAsync(ASK_PERIOD_MS));
   expect(slot.rpc).toHaveBeenCalledTimes(2);
 
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-  await act(() => vi.advanceTimersByTimeAsync(180_000));
+  await act(() => vi.advanceTimersByTimeAsync(3 * ASK_PERIOD_MS));
   expect(slot.rpc).toHaveBeenCalledTimes(2);
 
   hidden.mockReturnValue(false);
@@ -424,7 +425,7 @@ it("redemande sa vue chaque minute tant qu'elle est affichée, et dès qu'elle l
   expect(slot.rpc).toHaveBeenCalledTimes(3);
 
   slot.unmount();
-  await vi.advanceTimersByTimeAsync(120_000);
+  await vi.advanceTimersByTimeAsync(2 * ASK_PERIOD_MS);
   expect(slot.rpc).toHaveBeenCalledTimes(3);
 });
 

@@ -2,15 +2,17 @@ import { createFakePluginHost, makeQueueEntry, makeThreadResponse } from "@get-b
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import plugin from "../server";
 import { DASHBOARD_CHANGED } from "./channel";
+import { ASK_PERIOD_MS } from "./freshness";
 import type { RemoteReading } from "./host-contract";
 import type { ClosedSubTicketsReading, LaunchResult, NumbersReading, ProjectReading, Step, Ticket, TicketOrPullRequest } from "./model";
 import type { DashboardView, WorkstreamPageReading } from "./reader";
 
 const QUESTIONS = [1, 2].map((number) => `❓ **Q${number}** - **Titre** : Corps ?\n\n➡️ Oui.`).join("\n\n---\n\n");
 
+const START = 1_000_000;
 let now: number;
 beforeEach(() => {
-  now = 1_000_000;
+  now = START;
   vi.spyOn(Date, "now").mockImplementation(() => now);
 });
 afterEach(() => vi.restoreAllMocks());
@@ -206,6 +208,70 @@ it("partage une lecture entre plusieurs écrans, pendant qu'elle dure puis penda
   later(1);
   expect(titles(await settled())).toEqual(["Après"]);
   expect(calls).toHaveLength(2);
+});
+
+describe("dashboard affiché, un changement sur GitHub", () => {
+  /** Ce que montre, à `until` secondes, un dashboard affiché depuis le début du test : il redemande sa vue à son rythme, et à chaque signal. */
+  const shownAt = async (until: number, { getDashboard, signals }: Pick<Awaited<ReturnType<typeof load>>, "getDashboard" | "signals">) => {
+    let view: DashboardView | null = null;
+    for (let at = START; at <= START + until * 1000; at += ASK_PERIOD_MS) {
+      if (at <= now) continue;
+      now = at;
+      for (let before = -1; before < signals(); ) {
+        before = signals();
+        view = await getDashboard();
+        await nothingMore();
+      }
+    }
+    return titles(view!);
+  };
+
+  it("y apparaît en une minute, même si un signal a fait relire le projet juste avant", async () => {
+    let title = "Avant";
+    const loaded = await load([project("a", "https://github.com/moi/un")], { un: () => read(title) });
+    await loaded.settled();
+    later(35);
+    await loaded.settled();
+    later(1);
+    title = "Après";
+
+    expect(await shownAt(36 + 60, loaded)).toEqual(["Après"]);
+  });
+
+  it("y apparaît en une minute, lectures de 5 secondes comprises, à quelque moment que parte la lecture qui le manque de peu", async () => {
+    const readingSeconds = 5;
+    const late: number[] = [];
+    for (let readAt = 1; readAt <= 60; readAt++) {
+      now = START;
+      let title = "Avant";
+      const loaded = await load([project("a", "https://github.com/moi/un")], {
+        un: () => {
+          const seen = title;
+          title = "Après";
+          later(readingSeconds);
+          return read(seen);
+        },
+      });
+      later(readAt);
+      await loaded.getDashboard();
+      await nothingMore();
+      // La dernière demande qui laisse à sa lecture le temps de finir dans la minute.
+      if ((await shownAt(readAt + 60 - readingSeconds, loaded))[0] !== "Après") late.push(readAt);
+    }
+
+    expect(late).toEqual([]);
+  });
+
+  it("y apparaît en une minute quand c'est un remote ajouté au dépôt", async () => {
+    const loaded = await load([project("b", null)], { deux: () => read("Deux") });
+    await loaded.getPage(1, "b");
+    later(35);
+    await loaded.getPage(1, "b");
+    later(1);
+    loaded.remotes["/b"] = () => ({ kind: "read", url: "https://github.com/moi/deux.git" });
+
+    expect(await shownAt(36 + 60, loaded)).toEqual(["Deux"]);
+  });
 });
 
 it("ne lit rien tant qu'aucune page ne le demande", async () => {
