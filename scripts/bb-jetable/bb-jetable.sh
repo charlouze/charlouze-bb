@@ -3,7 +3,7 @@
 # Mode d'emploi : docs/agents/bb-jetable.md
 set -euo pipefail
 ici="$(cd "$(dirname "$0")" && pwd)"
-dossier="${BB_JETABLE_DIR:?donne un dossier à toi, par exemple /tmp/grilling-97}"
+dossier="$(realpath -m "${BB_JETABLE_DIR:?donne un dossier à toi, par exemple /tmp/grilling-97}")"
 port="${BB_JETABLE_PORT:-39886}" # le port suivant sert au démon
 url="http://127.0.0.1:$port"
 
@@ -12,6 +12,18 @@ jetable() {
   local v args=()
   while IFS= read -r v; do args+=(-u "$v"); done < <(compgen -e | grep '^BB_' || true)
   env "${args[@]}" BB_DATA_DIR="$dossier/bb" BB_SERVER_URL="$url" BB_HOST_DAEMON_PORT="$((port + 1))" "$@"
+}
+
+# Refuse d'agir si le serveur qui écoute sur le port n'est pas celui de ce dossier. On lit son
+# environnement plutôt que les arguments de bb-app, qui existe aussi quand un autre tient le port.
+exige_mon_bb() {
+  local pid
+  for pid in $(lsof -t -iTCP@127.0.0.1:"$port" -sTCP:LISTEN); do
+    grep -qzxF "BB_DATA_DIR=$dossier/bb" "/proc/$pid/environ" &&
+      grep -qzxF "BB_SERVER_PORT=$port" "/proc/$pid/environ" && return
+  done
+  echo "le bb de $dossier ne tourne pas sur le port $port : lance serve, ou attends « verrou pris » puis que le port réponde" >&2
+  exit 1
 }
 
 case "${1:-}" in
@@ -24,6 +36,7 @@ serve)
     --server-port "$port" --host-daemon-port "$((port + 1))" --no-in-app-updates
   ;;
 serie) # installe le plugin de ce dépôt et pose une série ; écrit l'adresse du thread
+  exige_mon_bb
   jetable bb plugin build "$ici/../../plugin" >/dev/null
   jetable bb plugin install "$ici/../../plugin" --yes >/dev/null
   if [ ! -f "$dossier/projet.id" ]; then
@@ -37,12 +50,16 @@ serie) # installe le plugin de ce dépôt et pose une série ; écrit l'adresse 
   echo "$url/projects/$projet/threads/$thread" | tee "$dossier/adresse"
   ;;
 page) # page <session de navigateur> <accueil|captures> : passe par le bb en service
-  { echo "const adresse = \"$(cat "$dossier/adresse")\";"; cat "$ici/$3.js"; } >"$dossier/page.js"
+  exige_mon_bb
+  # L'adresse retenue peut porter le port d'un essai précédent : seul son chemin compte.
+  chemin="$(cut -d/ -f4- "$dossier/adresse")"
+  { echo "const adresse = \"$url/$chemin\";"; cat "$ici/$3.js"; } >"$dossier/page.js"
   bb browser-automation run "$2" --timeout 60s --json --script "$(cat "$dossier/page.js")"
   ;;
 stop) # le dossier est unique : aucun autre bb n'est visé
-  pkill -f -- "--data-dir $dossier/bb --server-bind-host"
+  # pkill lit une expression régulière : on échappe le dossier.
+  pkill -f -- "--data-dir $(sed 's/[][\.*^$+?(){}|]/\\&/g' <<<"$dossier")/bb --server-bind-host"
   ;;
 "") echo "usage : bb-jetable.sh serve | stop | serie [prompt.md] | page <session> <accueil|captures> | <commande bb…>" >&2; exit 2 ;;
-*) jetable bb "$@" ;;
+*) exige_mon_bb; jetable bb "$@" ;;
 esac
