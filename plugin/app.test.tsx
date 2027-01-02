@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { ComponentType } from "react";
 import type { ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VIEW_CHANGED } from "./channel";
 import { readGrilling, unsentAnswerPatch, unvalidatedTextPatch, type Answer } from "./grilling/reader";
@@ -210,7 +211,10 @@ describe("liste des questions", () => {
 });
 
 describe("réponse encore en train de s'enregistrer", () => {
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 
   /** Un serveur dont l'enregistrement d'une réponse n'aboutit qu'à l'appel de `finish`. */
   function slowServer(server: Server) {
@@ -260,7 +264,9 @@ describe("réponse encore en train de s'enregistrer", () => {
       if (!readable) throw new Error("Hors ligne");
       return server.getView();
     };
+    const error = vi.spyOn(toast, "error").mockReturnValue("");
     const slot = await renderList({ ...server, getView });
+    const readCount = () => slot.inspection.rpcCalls.filter(({ method }) => method === "getView").length;
     fireEvent.click(toggle(slot, "Q18"));
     type(slot, "Q18", "non");
     // requestAnimationFrame reste vrai : jsdom, qui le démarrerait sous une fausse horloge, ne le rendrait plus aux tests suivants.
@@ -273,11 +279,86 @@ describe("réponse encore en train de s'enregistrer", () => {
     // Seul l'envoi attend : la question se referme, et ce que l'humain y récrit reste.
     fireEvent.click(toggle(slot, "Q18"));
     type(slot, "Q18", "peut-être");
+    // L'envoi qui attend n'ajoute ni lecture ni message à ceux de la vue, redemandée toutes les deux secondes.
+    const before = readCount();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(readCount() - before).toBeLessThanOrEqual(5);
+    expect(error).toHaveBeenCalledTimes(1);
 
     readable = true;
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(sendButton(slot).disabled).toBe(false);
     expect(field(slot, "Q18").value).toBe("peut-être");
+  });
+
+  /** La bannière et l'onglet du même thread, chacun lisant le serveur tant que `readable` le permet, et la réponse à Q18 validée dans l'onglet. */
+  async function answerFromTab(readable: { banner: boolean; tab: boolean }) {
+    const server = complete();
+    const serverFor = (surface: "banner" | "tab") => ({
+      ...server,
+      getView: () => {
+        if (!readable[surface]) throw new Error("Hors ligne");
+        return server.getView();
+      },
+    });
+    const error = vi.spyOn(toast, "error").mockReturnValue("");
+    const cut = { ...readable };
+    readable.banner = readable.tab = true;
+    const bannerSlot = await renderList(serverFor("banner"));
+    setWidth("phone");
+    const tabSlot = renderTab(serverFor("tab"));
+    fireEvent.click(await tabSlot.findByRole("button", { name: /^Q18 · / }));
+    type(tabSlot, "Q18", "non");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    Object.assign(readable, cut);
+    validate(tabSlot);
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(error).toHaveBeenCalled();
+    setWidth("desktop");
+    return { bannerSlot, tabSlot };
+  }
+
+  it("empêche l'envoi depuis une bannière pas encore relue, même quand l'onglet l'est", async () => {
+    const readable = { banner: false, tab: true };
+    const { bannerSlot } = await answerFromTab(readable);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(sendButton(bannerSlot).disabled).toBe(true);
+
+    readable.banner = true;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(sendButton(bannerSlot).disabled).toBe(false);
+    expect(bannerSlot.getByRole("button", { name: /^Q18 · .* répondue : non$/ })).toBeTruthy();
+  });
+
+  it("empêche l'envoi depuis la bannière pas encore relue quand l'onglet se ferme, puis le rend", async () => {
+    const readable = { banner: false, tab: false };
+    const { bannerSlot, tabSlot } = await answerFromTab(readable);
+    tabSlot.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(sendButton(bannerSlot).disabled).toBe(true);
+
+    readable.banner = true;
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(sendButton(bannerSlot).disabled).toBe(false);
+  });
+
+  it("rend l'envoi au retour de la connexion, même si la lecture coupée ne finit jamais", async () => {
+    const server = complete();
+    let hanging = false;
+    const getView = () => (hanging ? new Promise(() => {}) : server.getView());
+    const slot = await renderList({ ...server, getView: getView as never });
+    fireEvent.click(toggle(slot, "Q18"));
+    type(slot, "Q18", "non");
+    hanging = true;
+    validate(slot);
+    await saving(slot);
+    await act(async () => {});
+    expect(sendButton(slot).disabled).toBe(true);
+
+    hanging = false;
+    await slot.behavior.setRealtimeConnectionState("reconnecting");
+    await slot.behavior.setRealtimeConnectionState("connected");
+    await waitFor(() => expect(sendButton(slot).disabled).toBe(false));
   });
 
   it("laisse l'humain sur la question qu'il a ouverte entre-temps", async () => {
