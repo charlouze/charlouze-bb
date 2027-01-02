@@ -7,6 +7,7 @@ import type { BbPluginApi, PluginRpcHandlers } from "@get-bb/plugin-sdk";
 import { errorMessage } from "../lib/error-message";
 import type { SittingExpectation } from "../sitting";
 import { DASHBOARD_CHANGED } from "./channel";
+import { FRESH_MS } from "./freshness";
 import type { RemoteReading, Repository } from "./host-contract";
 import { keepLaunchQueues, type UpToDateProject } from "./launch-queue";
 import type { ClosedNumbers, ClosedSubTickets, ClosedSubTicketsReading, DashboardProject, DashboardThread, LaunchRequest, NumbersReading, ProjectReading, WorkstreamLaunchRequest } from "./model";
@@ -24,8 +25,6 @@ import {
 import type { workstreamsRpcContract } from "./rpc-contract";
 import { followThreads, type FollowedThreads, type TimelineRow } from "./threads";
 
-/** Une lecture plus récente sert à tous les écrans. */
-const FRESH_MS = 30_000;
 /** Avec quoi part tout thread que lance le dashboard. Sans provider, bb prendrait le dernier choisi, et Codex n'interprète pas la commande. */
 const LAUNCH_SETTINGS = { providerId: "claude-code", model: "claude-opus-5-6", reasoningLevel: "medium" };
 
